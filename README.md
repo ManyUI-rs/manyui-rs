@@ -20,4 +20,6 @@ The tree example combines groups, text and choices. Project a document with `Doc
 
 Public fields distinguish a known value, an unknown value and a value not provided; checks distinguish passed, failed, skipped and pending. Applications supply translated labels. The `public_views` example uses synthetic data: it is not an adapter to KmsConsole or Installer. Documents and their `Debug` output contain public text; product adapters must exclude secrets and one-time recovery material before constructing them.
 
+An independent [Installer screen projection demo](adapters/installer/README.md) tests a very limited in-memory subset against `installer-frontend` 047a8b1. It refuses unsupported or sensitive screens and is not an Installer frontend or intended for a medium.
+
 The TUI adapter renders into a Ratatui frame and maps abstract navigation keys to the same selection events as the CLI. A caller must still manage terminal input. A focused choice that cannot fit is reported as an error; wrapping and interactive scrolling remain future work. See the [roadmap](ROADMAP.md).
