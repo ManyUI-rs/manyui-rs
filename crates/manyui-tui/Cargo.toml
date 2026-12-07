@@ -8,3 +8,6 @@ rust-version.workspace = true
 [dependencies]
 manyui-core.workspace = true
 ratatui.workspace = true
+
+[dev-dependencies]
+manyui-cli = { path = "../manyui-cli" }

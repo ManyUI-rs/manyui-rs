@@ -192,6 +192,7 @@ version = "0.1.0"
 name = "manyui-tui"
 version = "0.1.0"
 dependencies = [
+ "manyui-cli",
  "manyui-core",
  "ratatui",
 ]
