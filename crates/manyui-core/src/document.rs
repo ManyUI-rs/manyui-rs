@@ -3,6 +3,70 @@ use std::collections::HashSet;
 
 use crate::{Choice, Screen};
 
+/// A public display value. Absence and an unknown value are distinct.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FieldValue {
+    Known(String),
+    Unknown,
+    NotProvided,
+}
+
+/// A check outcome; a skipped check is not a successful check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckState {
+    Passed,
+    Failed,
+    Skipped,
+    Pending,
+}
+
+/// Localized labels supplied by the embedding application.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Labels<'a> {
+    pub unknown: &'a str,
+    pub not_provided: &'a str,
+    pub passed: &'a str,
+    pub failed: &'a str,
+    pub skipped: &'a str,
+    pub pending: &'a str,
+    pub unavailable: &'a str,
+}
+
+impl Labels<'static> {
+    pub const fn english() -> Self {
+        Self {
+            unknown: "unknown",
+            not_provided: "not provided",
+            passed: "passed",
+            failed: "failed",
+            skipped: "skipped",
+            pending: "pending",
+            unavailable: "unavailable",
+        }
+    }
+}
+
+impl FieldValue {
+    pub fn display<'a>(&'a self, labels: &'a Labels<'_>) -> &'a str {
+        match self {
+            Self::Known(value) => value,
+            Self::Unknown => labels.unknown,
+            Self::NotProvided => labels.not_provided,
+        }
+    }
+}
+
+impl CheckState {
+    pub fn display<'a>(self, labels: &'a Labels<'_>) -> &'a str {
+        match self {
+            Self::Passed => labels.passed,
+            Self::Failed => labels.failed,
+            Self::Skipped => labels.skipped,
+            Self::Pending => labels.pending,
+        }
+    }
+}
+
 /// One node. Groups preserve child order; only choices can be selected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Widget {
@@ -15,13 +79,28 @@ pub enum Widget {
         id: String,
         text: String,
     },
+    /// Public information only: product adapters must exclude secrets.
+    Field {
+        id: String,
+        label: String,
+        value: FieldValue,
+    },
+    /// A status provided by the product, not inferred from rendering.
+    Check {
+        id: String,
+        label: String,
+        state: CheckState,
+    },
     Choice(Choice),
 }
 
 impl Widget {
     fn id(&self) -> &str {
         match self {
-            Self::Group { id, .. } | Self::Text { id, .. } => id,
+            Self::Group { id, .. }
+            | Self::Text { id, .. }
+            | Self::Field { id, .. }
+            | Self::Check { id, .. } => id,
             Self::Choice(choice) => &choice.id,
         }
     }
@@ -35,7 +114,11 @@ pub enum DocumentError {
     DuplicateWidgetId,
 }
 
-/// A validated, read-only document. Screen IDs identify instances, not types.
+/// A validated, read-only public document. Screen IDs identify instances, not types.
+///
+/// This type is not a secret container: source adapters must omit passwords,
+/// one-time recovery keys and other sensitive content before construction.
+/// Its `Debug` output includes public labels and values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Document {
     screen_id: String,
@@ -106,7 +189,10 @@ impl Document {
                 .into_iter()
                 .filter_map(|entry| match entry.widget {
                     Widget::Choice(choice) => Some(choice.clone()),
-                    Widget::Group { .. } | Widget::Text { .. } => None,
+                    Widget::Group { .. }
+                    | Widget::Text { .. }
+                    | Widget::Field { .. }
+                    | Widget::Check { .. } => None,
                 })
                 .collect(),
         }
@@ -221,6 +307,40 @@ mod tests {
         assert_eq!(
             Document::new(String::new(), "Title".into(), tree()),
             Err(DocumentError::EmptyScreenId)
+        );
+    }
+
+    #[test]
+    fn informational_nodes_never_become_choices() {
+        let doc = Document::new(
+            "screen".into(),
+            "Info".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: "Info".into(),
+                children: vec![
+                    Widget::Field {
+                        id: "version".into(),
+                        label: "Version".into(),
+                        value: FieldValue::Unknown,
+                    },
+                    Widget::Check {
+                        id: "verify".into(),
+                        label: "Verify".into(),
+                        state: CheckState::Skipped,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        assert_eq!(doc.choice_screen().choices.len(), 0);
+        let mut interaction = Interaction::new(doc.choice_screen()).unwrap();
+        assert_eq!(
+            interaction.select(&Select {
+                screen_id: "screen".into(),
+                choice_id: "verify".into()
+            }),
+            Err(Error::UnknownChoice)
         );
     }
 }

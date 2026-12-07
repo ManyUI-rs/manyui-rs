@@ -4,6 +4,7 @@
 
 ### Added
 
+- Public fields, distinct check outcomes and application-supplied localized labels for document renderers. Assisted-by: AI.
 - Validated ordered trees of groups, text and choices, with CLI/TUI projections and a read-only example. Assisted-by: AI.
 - Explicit CLI choice parsing and TUI navigation projected to the same core event, with focused-viewport checks. Assisted-by: AI.
 - Read-only choice core and separate CLI and Ratatui renderers. Assisted-by: AI.

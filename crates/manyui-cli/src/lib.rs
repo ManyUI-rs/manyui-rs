@@ -1,5 +1,5 @@
 //! Plain-text and command-line projection of a read-only screen.
-use manyui_core::{Document, Screen, Select, Widget};
+use manyui_core::{Document, Labels, Screen, Select, Widget};
 
 /// The result of parsing command-line arguments; no operation has executed.
 #[derive(Debug, PartialEq, Eq)]
@@ -49,14 +49,29 @@ pub fn render(screen: &Screen) -> String {
 
 /// Render the document in preorder; group and text nodes are not choices.
 pub fn render_document(document: &Document) -> String {
+    render_document_with_labels(document, &Labels::english())
+}
+
+/// Render public information using labels supplied by the application.
+pub fn render_document_with_labels(document: &Document, labels: &Labels<'_>) -> String {
     let mut result = format!("{}\n", document.title());
     for entry in document.entries() {
         let indent = "  ".repeat(entry.depth);
         match entry.widget {
             Widget::Group { label, .. } => result.push_str(&format!("{indent}{label}\n")),
             Widget::Text { text, .. } => result.push_str(&format!("{indent}{text}\n")),
+            Widget::Field { label, value, .. } => {
+                result.push_str(&format!("{indent}{label}: {}\n", value.display(labels)))
+            }
+            Widget::Check { label, state, .. } => {
+                result.push_str(&format!("{indent}{label}: {}\n", state.display(labels)))
+            }
             Widget::Choice(choice) => {
-                let suffix = if choice.enabled { "" } else { " [unavailable]" };
+                let suffix = if choice.enabled {
+                    String::new()
+                } else {
+                    format!(" [{}]", labels.unavailable)
+                };
                 result.push_str(&format!(
                     "{indent}- {} ({}){suffix}\n",
                     choice.label, choice.id
@@ -70,7 +85,7 @@ pub fn render_document(document: &Document) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manyui_core::{Choice, Error, Interaction};
+    use manyui_core::{CheckState, Choice, Error, FieldValue, Interaction};
 
     fn screen() -> Screen {
         Screen {
@@ -174,5 +189,65 @@ mod tests {
                 choice_id: "a".into()
             }))
         );
+    }
+
+    #[test]
+    fn information_states_are_distinct_and_localizable() {
+        let labels = Labels {
+            unknown: "inconnu",
+            not_provided: "absent",
+            passed: "réussi",
+            failed: "échoué",
+            skipped: "ignoré",
+            pending: "en attente",
+            unavailable: "indisponible",
+        };
+        let doc = Document::new(
+            "s".into(),
+            "Informations".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: "Résultats".into(),
+                children: vec![
+                    Widget::Field {
+                        id: "known".into(),
+                        label: "Nom".into(),
+                        value: FieldValue::Known("Produit".into()),
+                    },
+                    Widget::Field {
+                        id: "unknown".into(),
+                        label: "Révision".into(),
+                        value: FieldValue::Unknown,
+                    },
+                    Widget::Field {
+                        id: "missing".into(),
+                        label: "Profil".into(),
+                        value: FieldValue::NotProvided,
+                    },
+                    Widget::Check {
+                        id: "ok".into(),
+                        label: "A".into(),
+                        state: CheckState::Passed,
+                    },
+                    Widget::Check {
+                        id: "fail".into(),
+                        label: "B".into(),
+                        state: CheckState::Failed,
+                    },
+                    Widget::Check {
+                        id: "skip".into(),
+                        label: "C".into(),
+                        state: CheckState::Skipped,
+                    },
+                    Widget::Check {
+                        id: "wait".into(),
+                        label: "D".into(),
+                        state: CheckState::Pending,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        assert_eq!(render_document_with_labels(&doc, &labels), "Informations\nRésultats\n  Nom: Produit\n  Révision: inconnu\n  Profil: absent\n  A: réussi\n  B: échoué\n  C: ignoré\n  D: en attente\n");
     }
 }

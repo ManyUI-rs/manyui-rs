@@ -1,5 +1,5 @@
 //! Ratatui projection and toolkit-independent keyboard navigation.
-use manyui_core::{Document, Screen, Select, Widget};
+use manyui_core::{Document, Labels, Screen, Select, Widget};
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
@@ -156,6 +156,17 @@ pub fn render_document(
     document: &Document,
     focused_choice: Option<&str>,
 ) -> Result<(), RenderError> {
+    render_document_with_labels(frame, area, document, focused_choice, &Labels::english())
+}
+
+/// Render public information using labels supplied by the application.
+pub fn render_document_with_labels(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    document: &Document,
+    focused_choice: Option<&str>,
+    labels: &Labels<'_>,
+) -> Result<(), RenderError> {
     if area.height < 3 || area.width < 3 {
         return Err(RenderError::AreaTooSmall);
     }
@@ -167,8 +178,22 @@ pub fn render_document(
             match entry.widget {
                 Widget::Group { label, .. } => (format!("{indent}{label}"), None, true),
                 Widget::Text { text, .. } => (format!("{indent}{text}"), None, true),
+                Widget::Field { label, value, .. } => (
+                    format!("{indent}{label}: {}", value.display(labels)),
+                    None,
+                    true,
+                ),
+                Widget::Check { label, state, .. } => (
+                    format!("{indent}{label}: {}", state.display(labels)),
+                    None,
+                    true,
+                ),
                 Widget::Choice(choice) => {
-                    let suffix = if choice.enabled { "" } else { " [unavailable]" };
+                    let suffix = if choice.enabled {
+                        String::new()
+                    } else {
+                        format!(" [{}]", labels.unavailable)
+                    };
                     (
                         format!("{indent}{} ({}){suffix}", choice.label, choice.id),
                         Some(choice.id.as_str()),
@@ -224,7 +249,7 @@ pub fn render_document(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manyui_core::{Choice, Interaction};
+    use manyui_core::{CheckState, Choice, FieldValue, Interaction};
     use ratatui::{backend::TestBackend, Terminal};
 
     fn screen() -> Screen {
@@ -342,6 +367,51 @@ mod tests {
                 )
             })
             .unwrap();
+    }
+
+    #[test]
+    fn public_information_and_skipped_checks_have_localized_output() {
+        let labels = Labels {
+            unknown: "inconnu",
+            not_provided: "absent",
+            passed: "réussi",
+            failed: "échoué",
+            skipped: "ignoré",
+            pending: "en attente",
+            unavailable: "indisponible",
+        };
+        let doc = Document::new(
+            "screen".into(),
+            "Informations".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: "Contrôles".into(),
+                children: vec![
+                    Widget::Field {
+                        id: "revision".into(),
+                        label: "Révision".into(),
+                        value: FieldValue::Unknown,
+                    },
+                    Widget::Check {
+                        id: "verify".into(),
+                        label: "Vérification".into(),
+                        state: CheckState::Skipped,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_document_with_labels(frame, frame.area(), &doc, None, &labels).unwrap()
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let revision: String = (0..40).map(|x| buffer[(x, 2)].symbol()).collect();
+        let check: String = (0..40).map(|x| buffer[(x, 3)].symbol()).collect();
+        assert!(revision.contains("Révision: inconnu"), "{revision}");
+        assert!(check.contains("Vérification: ignoré"), "{check}");
     }
 
     #[test]
