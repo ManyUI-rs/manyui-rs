@@ -1,7 +1,7 @@
 # Roadmap
 
 - Shared read-only choice with CLI and TUI renderers and explicit selection events: implemented for the prototype.
-- Add a TUI terminal input loop, text wrapping and scrolling. Extend CLI parsing to typed actions and arguments after specifying their behavior and exit status.
+- Explicit document pagination and grapheme-safe wrapping with a pinned choice are prototyped. Add a TUI terminal input loop, scroll-key mapping and qualified real-terminal behavior. Extend CLI parsing to typed actions and arguments after specifying their behavior and exit status.
 - Minimal ordered widget tree and CLI/TUI projections: implemented for the prototype. Explore semantic action descriptions and a headless target, guided by the specification's ManyUI.jl design note.
 - Public fields, unknown/absent values and distinct check states can be localized in the document renderers. Explore typed operation results, errors and progress, cancellation and accessibility with an actual adopter.
 - A standalone experimental projection from a narrow public subset of `installer-frontend::Screen` is fail-closed; it is not a frontend and cannot be used on a medium. Before adoption, retain Installer's session, protocol, input, confirmation and secret handling, and coordinate boundaries with the future ConsoleHub core.

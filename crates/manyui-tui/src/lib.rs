@@ -1,4 +1,8 @@
 //! Ratatui projection and toolkit-independent keyboard navigation.
+mod paging;
+
+pub use paging::{render_document_paged, PageInfo};
+
 use manyui_core::{Document, Labels, Screen, Select, Widget};
 use ratatui::{
     layout::Rect,
@@ -93,6 +97,8 @@ pub enum RenderError {
     ContentDoesNotFit,
     /// Control characters require a safe representation that is not implemented.
     UnsupportedControl,
+    /// A grapheme is wider than the available content area.
+    GraphemeTooWide,
 }
 
 /// Draw without focus. The caller owns terminal lifetime and input handling.
@@ -174,39 +180,7 @@ pub fn render_document_with_labels(
     if area.height < 3 || area.width < 3 {
         return Err(RenderError::AreaTooSmall);
     }
-    let rows: Vec<_> = document
-        .entries()
-        .into_iter()
-        .map(|entry| {
-            let indent = "  ".repeat(entry.depth);
-            match entry.widget {
-                Widget::Group { label, .. } => (format!("{indent}{label}"), None, true),
-                Widget::Text { text, .. } => (format!("{indent}{text}"), None, true),
-                Widget::Field { label, value, .. } => (
-                    format!("{indent}{label}: {}", value.display(labels)),
-                    None,
-                    true,
-                ),
-                Widget::Check { label, state, .. } => (
-                    format!("{indent}{label}: {}", state.display(labels)),
-                    None,
-                    true,
-                ),
-                Widget::Choice(choice) => {
-                    let suffix = if choice.enabled {
-                        String::new()
-                    } else {
-                        format!(" [{}]", labels.unavailable)
-                    };
-                    (
-                        format!("{indent}{} ({}){suffix}", choice.label, choice.id),
-                        Some(choice.id.as_str()),
-                        choice.enabled,
-                    )
-                }
-            }
-        })
-        .collect();
+    let rows = document_rows(document, labels);
     let focus_index = match focused_choice {
         Some(id) => Some(
             rows.iter()
@@ -264,6 +238,44 @@ pub fn render_document_with_labels(
         area,
     );
     Ok(())
+}
+
+type DocumentRow<'a> = (String, Option<&'a str>, bool);
+
+fn document_rows<'a>(document: &'a Document, labels: &Labels<'_>) -> Vec<DocumentRow<'a>> {
+    document
+        .entries()
+        .into_iter()
+        .map(|entry| {
+            let indent = "  ".repeat(entry.depth);
+            match entry.widget {
+                Widget::Group { label, .. } => (format!("{indent}{label}"), None, true),
+                Widget::Text { text, .. } => (format!("{indent}{text}"), None, true),
+                Widget::Field { label, value, .. } => (
+                    format!("{indent}{label}: {}", value.display(labels)),
+                    None,
+                    true,
+                ),
+                Widget::Check { label, state, .. } => (
+                    format!("{indent}{label}: {}", state.display(labels)),
+                    None,
+                    true,
+                ),
+                Widget::Choice(choice) => {
+                    let suffix = if choice.enabled {
+                        String::new()
+                    } else {
+                        format!(" [{}]", labels.unavailable)
+                    };
+                    (
+                        format!("{indent}{} ({}){suffix}", choice.label, choice.id),
+                        Some(choice.id.as_str()),
+                        choice.enabled,
+                    )
+                }
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

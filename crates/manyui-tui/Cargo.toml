@@ -8,6 +8,8 @@ rust-version.workspace = true
 [dependencies]
 manyui-core.workspace = true
 ratatui.workspace = true
+unicode-segmentation = "1.13"
+unicode-width = "0.2"
 
 [dev-dependencies]
 manyui-cli = { path = "../manyui-cli" }

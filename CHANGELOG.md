@@ -4,6 +4,7 @@
 
 ### Added
 
+- Add explicit grapheme-safe document pagination with a visible focused choice and reported scroll bounds. Assisted-by: AI.
 - Reject document rendering when the viewport cannot show all content or contains unsupported control characters. Assisted-by: AI.
 - Standalone fail-closed Installer screen projection demo, limited to a simple public connecting screen. Assisted-by: AI.
 - Public fields, distinct check outcomes and application-supplied localized labels for document renderers. Assisted-by: AI.
