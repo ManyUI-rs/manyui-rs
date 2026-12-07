@@ -89,6 +89,10 @@ pub enum RenderError {
     AreaTooSmall,
     InvalidFocus,
     FocusedChoiceTooWide,
+    /// Full public document does not fit; scrolling and wrapping are not yet implemented.
+    ContentDoesNotFit,
+    /// Control characters require a safe representation that is not implemented.
+    UnsupportedControl,
 }
 
 /// Draw without focus. The caller owns terminal lifetime and input handling.
@@ -217,6 +221,22 @@ pub fn render_document_with_labels(
         }
     }
     let height = usize::from(area.height - 2);
+    let width = usize::from(area.width - 2);
+    if document.title().chars().any(char::is_control)
+        || rows
+            .iter()
+            .any(|(text, _, _)| text.chars().any(char::is_control))
+    {
+        return Err(RenderError::UnsupportedControl);
+    }
+    if rows.len() > height
+        || Line::from(document.title()).width() > width
+        || rows
+            .iter()
+            .any(|(text, _, _)| Line::from(text.as_str()).width() > width)
+    {
+        return Err(RenderError::ContentDoesNotFit);
+    }
     let start = focus_index.map_or(0, |index| index.saturating_add(1).saturating_sub(height));
     let lines: Vec<Line<'_>> = rows
         .iter()
@@ -412,6 +432,55 @@ mod tests {
         let check: String = (0..40).map(|x| buffer[(x, 3)].symbol()).collect();
         assert!(revision.contains("Révision: inconnu"), "{revision}");
         assert!(check.contains("Vérification: ignoré"), "{check}");
+    }
+
+    #[test]
+    fn document_overflow_and_control_characters_are_reported() {
+        let doc = Document::new(
+            "screen".into(),
+            "Title".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: "Group".into(),
+                children: vec![
+                    Widget::Text {
+                        id: "one".into(),
+                        text: "Line one".into(),
+                    },
+                    Widget::Text {
+                        id: "two".into(),
+                        text: "Line two".into(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        let unsafe_doc = Document::new(
+            "other".into(),
+            "Title".into(),
+            Widget::Text {
+                id: "bad".into(),
+                text: "line\nother".into(),
+            },
+        )
+        .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(30, 6)).unwrap();
+        terminal
+            .draw(|frame| {
+                assert_eq!(
+                    render_document(frame, Rect::new(0, 0, 30, 4), &doc, None),
+                    Err(RenderError::ContentDoesNotFit)
+                );
+                assert_eq!(
+                    render_document(frame, Rect::new(0, 0, 6, 6), &doc, None),
+                    Err(RenderError::ContentDoesNotFit)
+                );
+                assert_eq!(
+                    render_document(frame, frame.area(), &unsafe_doc, None),
+                    Err(RenderError::UnsupportedControl)
+                );
+            })
+            .unwrap();
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 ### Added
 
+- Reject document rendering when the viewport cannot show all content or contains unsupported control characters. Assisted-by: AI.
 - Standalone fail-closed Installer screen projection demo, limited to a simple public connecting screen. Assisted-by: AI.
 - Public fields, distinct check outcomes and application-supplied localized labels for document renderers. Assisted-by: AI.
 - Validated ordered trees of groups, text and choices, with CLI/TUI projections and a read-only example. Assisted-by: AI.
