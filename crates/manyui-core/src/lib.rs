@@ -2,6 +2,10 @@
 //!
 //! This prototype does not execute the chosen intent or handle secrets.
 
+mod document;
+
+pub use document::{Document, DocumentError, Entry, Widget};
+
 use std::collections::HashSet;
 
 /// One action presented to the user. IDs are distinct from display labels.

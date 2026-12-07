@@ -1,5 +1,5 @@
 //! Plain-text and command-line projection of a read-only screen.
-use manyui_core::{Screen, Select};
+use manyui_core::{Document, Screen, Select, Widget};
 
 /// The result of parsing command-line arguments; no operation has executed.
 #[derive(Debug, PartialEq, Eq)]
@@ -43,6 +43,26 @@ pub fn render(screen: &Screen) -> String {
             "- {} ({}){}\n",
             choice.label, choice.id, availability
         ));
+    }
+    result
+}
+
+/// Render the document in preorder; group and text nodes are not choices.
+pub fn render_document(document: &Document) -> String {
+    let mut result = format!("{}\n", document.title());
+    for entry in document.entries() {
+        let indent = "  ".repeat(entry.depth);
+        match entry.widget {
+            Widget::Group { label, .. } => result.push_str(&format!("{indent}{label}\n")),
+            Widget::Text { text, .. } => result.push_str(&format!("{indent}{text}\n")),
+            Widget::Choice(choice) => {
+                let suffix = if choice.enabled { "" } else { " [unavailable]" };
+                result.push_str(&format!(
+                    "{indent}- {} ({}){suffix}\n",
+                    choice.label, choice.id
+                ));
+            }
+        }
     }
     result
 }
@@ -113,6 +133,46 @@ mod tests {
         assert_eq!(
             parse(&s, &["a".into(), "b".into()]),
             Err(ArgumentError::ExtraArguments)
+        );
+    }
+
+    #[test]
+    fn document_projection_preserves_groups_text_and_order() {
+        let document = Document::new(
+            "screen".into(),
+            "Title".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: "Group".into(),
+                children: vec![
+                    Widget::Text {
+                        id: "help".into(),
+                        text: "Details".into(),
+                    },
+                    Widget::Choice(Choice {
+                        id: "a".into(),
+                        label: "First".into(),
+                        enabled: true,
+                    }),
+                    Widget::Choice(Choice {
+                        id: "b".into(),
+                        label: "Second".into(),
+                        enabled: false,
+                    }),
+                ],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            render_document(&document),
+            "Title\nGroup\n  Details\n  - First (a)\n  - Second (b) [unavailable]\n"
+        );
+        assert_eq!(
+            parse(&document.choice_screen(), &["a".into()]),
+            Ok(Input::Select(Select {
+                screen_id: "screen".into(),
+                choice_id: "a".into()
+            }))
         );
     }
 }

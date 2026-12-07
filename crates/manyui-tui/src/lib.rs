@@ -1,5 +1,5 @@
 //! Ratatui projection and toolkit-independent keyboard navigation.
-use manyui_core::{Screen, Select};
+use manyui_core::{Document, Screen, Select, Widget};
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
@@ -148,6 +148,79 @@ pub fn render_focused(
     Ok(())
 }
 
+/// Render a document in preorder, keeping the focused choice visible.
+/// Input navigation can use `Navigation` with `document.choice_screen()`.
+pub fn render_document(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    document: &Document,
+    focused_choice: Option<&str>,
+) -> Result<(), RenderError> {
+    if area.height < 3 || area.width < 3 {
+        return Err(RenderError::AreaTooSmall);
+    }
+    let rows: Vec<_> = document
+        .entries()
+        .into_iter()
+        .map(|entry| {
+            let indent = "  ".repeat(entry.depth);
+            match entry.widget {
+                Widget::Group { label, .. } => (format!("{indent}{label}"), None, true),
+                Widget::Text { text, .. } => (format!("{indent}{text}"), None, true),
+                Widget::Choice(choice) => {
+                    let suffix = if choice.enabled { "" } else { " [unavailable]" };
+                    (
+                        format!("{indent}{} ({}){suffix}", choice.label, choice.id),
+                        Some(choice.id.as_str()),
+                        choice.enabled,
+                    )
+                }
+            }
+        })
+        .collect();
+    let focus_index = match focused_choice {
+        Some(id) => Some(
+            rows.iter()
+                .position(|(_, choice_id, enabled)| *choice_id == Some(id) && *enabled)
+                .ok_or(RenderError::InvalidFocus)?,
+        ),
+        None => None,
+    };
+    if let Some(index) = focus_index {
+        if Line::from(rows[index].0.as_str()).width() > usize::from(area.width - 2) {
+            return Err(RenderError::FocusedChoiceTooWide);
+        }
+    }
+    let height = usize::from(area.height - 2);
+    let start = focus_index.map_or(0, |index| index.saturating_add(1).saturating_sub(height));
+    let lines: Vec<Line<'_>> = rows
+        .iter()
+        .enumerate()
+        .skip(start)
+        .take(height)
+        .map(|(index, (text, _, enabled))| {
+            let mut style = if *enabled {
+                Style::default()
+            } else {
+                Style::default().add_modifier(Modifier::DIM)
+            };
+            if Some(index) == focus_index {
+                style = style.add_modifier(Modifier::REVERSED);
+            }
+            Line::styled(text.clone(), style)
+        })
+        .collect();
+    frame.render_widget(
+        Paragraph::new(lines).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(document.title()),
+        ),
+        area,
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,6 +291,57 @@ mod tests {
         let tui_event = nav.handle(&screen, Key::Activate).unwrap().unwrap();
         let cli = manyui_cli::parse(&screen, &["c".into()]).unwrap();
         assert_eq!(cli, manyui_cli::Input::Select(tui_event));
+    }
+
+    #[test]
+    fn document_projection_preserves_order_and_same_choice_event() {
+        let document = Document::new(
+            "screen".into(),
+            "Title".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: "Group".into(),
+                children: vec![
+                    Widget::Text {
+                        id: "help".into(),
+                        text: "Details".into(),
+                    },
+                    Widget::Choice(Choice {
+                        id: "a".into(),
+                        label: "First".into(),
+                        enabled: true,
+                    }),
+                    Widget::Choice(Choice {
+                        id: "b".into(),
+                        label: "Second".into(),
+                        enabled: false,
+                    }),
+                ],
+            },
+        )
+        .unwrap();
+        let screen = document.choice_screen();
+        let mut nav = Navigation::new(&screen);
+        let event = nav.handle(&screen, Key::Activate).unwrap().unwrap();
+        assert_eq!(
+            manyui_cli::parse(&screen, &["a".into()]),
+            Ok(manyui_cli::Input::Select(event))
+        );
+        let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+        terminal
+            .draw(|frame| render_document(frame, frame.area(), &document, Some("a")).unwrap())
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let row: String = (0..40).map(|x| buffer[(x, 3)].symbol()).collect();
+        assert!(row.contains("First (a)"), "{row}");
+        terminal
+            .draw(|frame| {
+                assert_eq!(
+                    render_document(frame, frame.area(), &document, Some("b")),
+                    Err(RenderError::InvalidFocus)
+                )
+            })
+            .unwrap();
     }
 
     #[test]
