@@ -1,0 +1,174 @@
+//! Toolkit-independent read-only choice interaction.
+//!
+//! This prototype does not execute the chosen intent or handle secrets.
+
+use std::collections::HashSet;
+
+/// One action presented to the user. IDs are distinct from display labels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub id: String,
+    pub label: String,
+    pub enabled: bool,
+}
+
+/// A read-only screen that can be rendered by different adapters.
+///
+/// The application must give each screen instance an ID that is not reused
+/// while an earlier event could still arrive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Screen {
+    pub id: String,
+    pub title: String,
+    pub choices: Vec<Choice>,
+}
+
+/// A choice made against the screen that was displayed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Select {
+    pub screen_id: String,
+    pub choice_id: String,
+}
+
+/// The selected intent. The application still decides what, if anything, to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Intent {
+    pub screen_id: String,
+    pub choice_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    InvalidScreen,
+    InvalidChoiceIds,
+    StaleScreen,
+    UnknownChoice,
+    DisabledChoice,
+    Finished,
+}
+
+/// One choice interaction. A rejected event leaves the interaction unchanged.
+#[derive(Clone, Debug)]
+pub struct Interaction {
+    screen: Screen,
+    finished: bool,
+}
+
+impl Interaction {
+    pub fn new(screen: Screen) -> Result<Self, Error> {
+        if screen.id.is_empty() {
+            return Err(Error::InvalidScreen);
+        }
+        let mut ids = HashSet::new();
+        if screen
+            .choices
+            .iter()
+            .any(|c| c.id.is_empty() || !ids.insert(&c.id))
+        {
+            return Err(Error::InvalidChoiceIds);
+        }
+        Ok(Self {
+            screen,
+            finished: false,
+        })
+    }
+
+    pub fn screen(&self) -> &Screen {
+        &self.screen
+    }
+
+    pub fn select(&mut self, event: &Select) -> Result<Intent, Error> {
+        if self.finished {
+            return Err(Error::Finished);
+        }
+        if event.screen_id != self.screen.id {
+            return Err(Error::StaleScreen);
+        }
+        let choice = self
+            .screen
+            .choices
+            .iter()
+            .find(|c| c.id == event.choice_id)
+            .ok_or(Error::UnknownChoice)?;
+        if !choice.enabled {
+            return Err(Error::DisabledChoice);
+        }
+        self.finished = true;
+        Ok(Intent {
+            screen_id: self.screen.id.clone(),
+            choice_id: choice.id.clone(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen() -> Screen {
+        Screen {
+            id: "sample".into(),
+            title: "Choose".into(),
+            choices: vec![
+                Choice {
+                    id: "one".into(),
+                    label: "First".into(),
+                    enabled: true,
+                },
+                Choice {
+                    id: "two".into(),
+                    label: "Second".into(),
+                    enabled: false,
+                },
+            ],
+        }
+    }
+
+    fn event(screen: &str, choice: &str) -> Select {
+        Select {
+            screen_id: screen.into(),
+            choice_id: choice.into(),
+        }
+    }
+
+    #[test]
+    fn invalid_events_do_not_finish_the_interaction() {
+        let mut session = Interaction::new(screen()).unwrap();
+        assert_eq!(
+            session.select(&event("old", "one")),
+            Err(Error::StaleScreen)
+        );
+        assert_eq!(
+            session.select(&event("sample", "missing")),
+            Err(Error::UnknownChoice)
+        );
+        assert_eq!(
+            session.select(&event("sample", "two")),
+            Err(Error::DisabledChoice)
+        );
+        assert_eq!(
+            session.select(&event("sample", "one")),
+            Ok(Intent {
+                screen_id: "sample".into(),
+                choice_id: "one".into()
+            })
+        );
+        assert_eq!(
+            session.select(&event("sample", "one")),
+            Err(Error::Finished)
+        );
+    }
+
+    #[test]
+    fn rejects_empty_or_duplicate_identifiers() {
+        let mut s = screen();
+        s.choices[1].id = s.choices[0].id.clone();
+        assert!(matches!(Interaction::new(s), Err(Error::InvalidChoiceIds)));
+        let mut s = screen();
+        s.id.clear();
+        assert!(matches!(Interaction::new(s), Err(Error::InvalidScreen)));
+        let mut s = screen();
+        s.choices[0].id.clear();
+        assert!(matches!(Interaction::new(s), Err(Error::InvalidChoiceIds)));
+    }
+}

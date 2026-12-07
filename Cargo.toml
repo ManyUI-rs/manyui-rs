@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["crates/manyui-core", "crates/manyui-cli", "crates/manyui-tui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+
+[workspace.dependencies]
+manyui-core = { path = "crates/manyui-core" }
+ratatui = { version = "0.29", default-features = false }
