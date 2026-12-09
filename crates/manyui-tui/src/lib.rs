@@ -1,6 +1,10 @@
 //! Ratatui projection and toolkit-independent keyboard navigation.
+mod input;
 mod paging;
 
+#[cfg(feature = "crossterm")]
+pub use input::decode_key;
+pub use input::{DocumentController, DocumentKey, Outcome};
 pub use paging::{render_document_paged, PageInfo};
 
 use manyui_core::{Document, Labels, Screen, Select, Widget};
@@ -99,6 +103,8 @@ pub enum RenderError {
     UnsupportedControl,
     /// A grapheme is wider than the available content area.
     GraphemeTooWide,
+    /// The document is a different screen instance from the controller's.
+    StaleScreen,
 }
 
 /// Draw without focus. The caller owns terminal lifetime and input handling.

@@ -4,7 +4,7 @@ An experimental MIT Rust prototype for presenting the same interaction through s
 
 - `manyui-core`: validated trees of groups, public text, fields, check states and choices, plus choice events and intent; no I/O or toolkit.
 - `manyui-cli`: tree and text rendering, explicit choice-ID parsing, and read-only demonstrations.
-- `manyui-tui`: Ratatui tree rendering and focus navigation, without a terminal input loop yet.
+- `manyui-tui`: Ratatui tree rendering, focus navigation and a paged-document key controller; optional crossterm key decoding.
 
 A choice produces an intent, not an executed operation. There is no backend, networking, installer, secret input, authorization, GUI or web adapter. Names, API and format are not stable. This prototype does not integrate with KmsConsole or Installer.
 
@@ -13,7 +13,8 @@ cargo run -p manyui-cli --example read_only
 cargo run -p manyui-cli --example read_only -- first
 cargo run -p manyui-cli --example tree
 cargo run -p manyui-cli --example public_views
-cargo test --workspace
+cargo run -p manyui-tui --features crossterm --example paged_document
+cargo test --workspace --features manyui-tui/crossterm
 ```
 
 The tree example combines groups, text and choices. Project a document with `Document::choice_screen()` to feed the same choice interaction and navigation in either adapter. Widget IDs must be unique within the document, and screen instance IDs must not be reused while stale events can arrive.
@@ -22,4 +23,4 @@ Public fields distinguish a known value, an unknown value and a value not provid
 
 An independent [Installer screen projection demo](adapters/installer/README.md) tests a very limited in-memory subset against `installer-frontend` 047a8b1. It refuses unsupported or sensitive screens and is not an Installer frontend or intended for a medium.
 
-The TUI adapter renders into a Ratatui frame and maps abstract navigation keys to the same selection events as the CLI. `render_document` remains strict; `render_document_paged` wraps public text at grapheme boundaries, exposes scroll bounds and pins the focused choice. The title and focused choice must fit on one line, and unsupported controls are rejected. A caller must still manage terminal input, scroll commands and terminal lifecycle. This is not yet a qualified Installer frontend. See the [roadmap](ROADMAP.md).
+The TUI adapter renders into a Ratatui frame and maps abstract navigation keys to the same selection events as the CLI. `render_document` remains strict; `render_document_paged` wraps public text at grapheme boundaries, exposes scroll bounds and pins the focused choice. The title and focused choice must fit on one line, and unsupported controls are rejected. `DocumentController` maps abstract keys to focus, clamped scrolling, activation, cancellation and interruption without executing anything; the optional `crossterm` feature decodes terminal keys (Up/Down, Tab/Shift+Tab, Page Up/Down, Home/End, Enter, Escape, Ctrl+C), ignoring releases and printable characters. The `paged_document` example runs this loop on a real terminal with synthetic data. The caller still owns terminal lifecycle and what to do with an intent or cancellation. This is not yet a qualified Installer frontend: serial consoles, terminals without Page Up/Down and screen readers are untested. See the [roadmap](ROADMAP.md).

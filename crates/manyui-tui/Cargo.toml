@@ -13,3 +13,11 @@ unicode-width = "0.2"
 
 [dev-dependencies]
 manyui-cli = { path = "../manyui-cli" }
+
+[features]
+# Optional terminal key decoding and the interactive example.
+crossterm = ["ratatui/crossterm"]
+
+[[example]]
+name = "paged_document"
+required-features = ["crossterm"]
