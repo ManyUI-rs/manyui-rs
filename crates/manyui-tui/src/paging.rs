@@ -39,6 +39,41 @@ pub fn render_document_paged(
     requested_offset: usize,
     labels: &Labels<'_>,
 ) -> Result<PageInfo, RenderError> {
+    render(
+        frame,
+        area,
+        document,
+        focused_choice,
+        requested_offset,
+        labels,
+        false,
+    )
+}
+
+/// Render a document whose content must all be visible at once, wrapped.
+///
+/// Use this for screens where hiding any line behind a scroll position would
+/// be unsafe, such as a confirmation listing what will be erased. Returns
+/// `ContentDoesNotFit` before anything is drawn when scrolling would be needed.
+pub fn render_document_complete(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    document: &Document,
+    focused_choice: Option<&str>,
+    labels: &Labels<'_>,
+) -> Result<PageInfo, RenderError> {
+    render(frame, area, document, focused_choice, 0, labels, true)
+}
+
+fn render(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    document: &Document,
+    focused_choice: Option<&str>,
+    requested_offset: usize,
+    labels: &Labels<'_>,
+    complete: bool,
+) -> Result<PageInfo, RenderError> {
     if area.height < 3 || area.width < 3 {
         return Err(RenderError::AreaTooSmall);
     }
@@ -88,6 +123,9 @@ pub fn render_document_paged(
         return Err(RenderError::AreaTooSmall);
     }
     let max_offset = body.len().saturating_sub(body_height);
+    if complete && max_offset > 0 {
+        return Err(RenderError::ContentDoesNotFit);
+    }
     let offset = requested_offset.min(max_offset);
     let visible_content_rows = body.len().saturating_sub(offset).min(body_height);
     let mut lines: Vec<Line<'_>> = body
@@ -368,6 +406,44 @@ mod tests {
                     ),
                     Err(RenderError::UnsupportedControl)
                 )
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn complete_rendering_refuses_hidden_content_before_drawing() {
+        let doc = document();
+        let mut terminal = Terminal::new(TestBackend::new(24, 6)).unwrap();
+        terminal
+            .draw(|frame| {
+                assert_eq!(
+                    render_document_complete(
+                        frame,
+                        frame.area(),
+                        &doc,
+                        Some("back"),
+                        &Labels::english()
+                    ),
+                    Err(RenderError::ContentDoesNotFit)
+                );
+            })
+            .unwrap();
+        let blank: String = (0..24)
+            .map(|x| terminal.backend().buffer()[(x, 0)].symbol())
+            .collect();
+        assert_eq!(blank.trim(), "", "nothing drawn on refusal");
+        let mut terminal = Terminal::new(TestBackend::new(24, 12)).unwrap();
+        terminal
+            .draw(|frame| {
+                let page = render_document_complete(
+                    frame,
+                    frame.area(),
+                    &doc,
+                    Some("back"),
+                    &Labels::english(),
+                )
+                .unwrap();
+                assert_eq!(page.max_offset, 0);
             })
             .unwrap();
     }

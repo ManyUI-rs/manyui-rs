@@ -60,6 +60,9 @@ pub fn render_document_with_labels(document: &Document, labels: &Labels<'_>) -> 
         match entry.widget {
             Widget::Group { label, .. } => result.push_str(&format!("{indent}{label}\n")),
             Widget::Text { text, .. } => result.push_str(&format!("{indent}{text}\n")),
+            Widget::Warning { text, .. } => {
+                result.push_str(&format!("{indent}{}: {text}\n", labels.warning))
+            }
             Widget::Field { label, value, .. } => {
                 result.push_str(&format!("{indent}{label}: {}\n", value.display(labels)))
             }
@@ -201,6 +204,7 @@ mod tests {
             skipped: "ignoré",
             pending: "en attente",
             unavailable: "indisponible",
+            warning: "Attention",
         };
         let doc = Document::new(
             "s".into(),

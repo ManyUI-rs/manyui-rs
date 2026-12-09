@@ -30,6 +30,8 @@ pub struct Labels<'a> {
     pub skipped: &'a str,
     pub pending: &'a str,
     pub unavailable: &'a str,
+    /// Prefix that keeps a warning distinguishable without colour.
+    pub warning: &'a str,
 }
 
 impl Labels<'static> {
@@ -42,6 +44,7 @@ impl Labels<'static> {
             skipped: "skipped",
             pending: "pending",
             unavailable: "unavailable",
+            warning: "Warning",
         }
     }
 }
@@ -79,6 +82,12 @@ pub enum Widget {
         id: String,
         text: String,
     },
+    /// Text that must stay distinguishable, such as data that will be erased.
+    /// Renderers prefix it with `Labels::warning` so it survives without colour.
+    Warning {
+        id: String,
+        text: String,
+    },
     /// Public information only: product adapters must exclude secrets.
     Field {
         id: String,
@@ -99,6 +108,7 @@ impl Widget {
         match self {
             Self::Group { id, .. }
             | Self::Text { id, .. }
+            | Self::Warning { id, .. }
             | Self::Field { id, .. }
             | Self::Check { id, .. } => id,
             Self::Choice(choice) => &choice.id,
@@ -191,6 +201,7 @@ impl Document {
                     Widget::Choice(choice) => Some(choice.clone()),
                     Widget::Group { .. }
                     | Widget::Text { .. }
+                    | Widget::Warning { .. }
                     | Widget::Field { .. }
                     | Widget::Check { .. } => None,
                 })

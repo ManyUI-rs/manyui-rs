@@ -2,7 +2,7 @@
 
 An experimental MIT Rust prototype for presenting the same interaction through several interfaces. The independent [specification](../specification) is a draft; this repository implements only its first read-only choice example.
 
-- `manyui-core`: validated trees of groups, public text, fields, check states and choices, plus choice events and intent; no I/O or toolkit.
+- `manyui-core`: validated trees of groups, public text, warnings, fields, check states and choices, plus choice events and intent; no I/O or toolkit.
 - `manyui-cli`: tree and text rendering, explicit choice-ID parsing, and read-only demonstrations.
 - `manyui-tui`: Ratatui tree rendering, focus navigation and a paged-document key controller; optional crossterm key decoding.
 
@@ -21,6 +21,6 @@ The tree example combines groups, text and choices. Project a document with `Doc
 
 Public fields distinguish a known value, an unknown value and a value not provided; checks distinguish passed, failed, skipped and pending. Applications supply translated labels. The `public_views` example uses synthetic data: it is not an adapter to KmsConsole or Installer. Documents and their `Debug` output contain public text; product adapters must exclude secrets and one-time recovery material before constructing them.
 
-An independent [Installer screen projection demo](adapters/installer/README.md) tests a very limited in-memory subset against `installer-frontend` 047a8b1. It refuses unsupported or sensitive screens and is not an Installer frontend or intended for a medium.
+An independent [Installer screen projection demo](adapters/installer/README.md) projects every `installer-frontend` 047a8b1 screen kind for display only, against a real in-memory session in its tests. The Installer session keeps all input; on-screen-only content such as recovery keys and QR codes is refused. It is not an Installer frontend or intended for a medium.
 
 The TUI adapter renders into a Ratatui frame and maps abstract navigation keys to the same selection events as the CLI. `render_document` remains strict; `render_document_paged` wraps public text at grapheme boundaries, exposes scroll bounds and pins the focused choice. The title and focused choice must fit on one line, and unsupported controls are rejected. `DocumentController` maps abstract keys to focus, clamped scrolling, activation, cancellation and interruption without executing anything; the optional `crossterm` feature decodes terminal keys (Up/Down, Tab/Shift+Tab, Page Up/Down, Home/End, Enter, Escape, Ctrl+C), ignoring releases. For serial consoles without navigation keys, Space/`b`, `j`/`k` and `g`/`G` only scroll; no printable key activates, cancels or moves focus. The `paged_document` example runs this loop on a real terminal with synthetic data. The caller still owns terminal lifecycle and what to do with an intent or cancellation. This is not yet a qualified Installer frontend: serial consoles, terminals without Page Up/Down and screen readers are untested. See the [roadmap](ROADMAP.md).

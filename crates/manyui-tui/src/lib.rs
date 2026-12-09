@@ -5,7 +5,7 @@ mod paging;
 #[cfg(feature = "crossterm")]
 pub use input::decode_key;
 pub use input::{DocumentController, DocumentKey, Outcome};
-pub use paging::{render_document_paged, PageInfo};
+pub use paging::{render_document_complete, render_document_paged, PageInfo};
 
 use manyui_core::{Document, Labels, Screen, Select, Widget};
 use ratatui::{
@@ -257,6 +257,9 @@ fn document_rows<'a>(document: &'a Document, labels: &Labels<'_>) -> Vec<Documen
             match entry.widget {
                 Widget::Group { label, .. } => (format!("{indent}{label}"), None, true),
                 Widget::Text { text, .. } => (format!("{indent}{text}"), None, true),
+                Widget::Warning { text, .. } => {
+                    (format!("{indent}{}: {text}", labels.warning), None, true)
+                }
                 Widget::Field { label, value, .. } => (
                     format!("{indent}{label}: {}", value.display(labels)),
                     None,
@@ -417,6 +420,7 @@ mod tests {
             skipped: "ignoré",
             pending: "en attente",
             unavailable: "indisponible",
+            warning: "Attention",
         };
         let doc = Document::new(
             "screen".into(),
