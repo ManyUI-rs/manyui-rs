@@ -30,7 +30,7 @@ fn document() -> Document {
     }
     Document::new(
         "example-1".into(),
-        "Paged document (Up/Down, PgUp/PgDn, Home/End, Enter, Esc)".into(),
+        "Paged document (Up/Down, PgUp/PgDn or Space/b, Enter, Esc)".into(),
         Widget::Group {
             id: "root".into(),
             label: "Details".into(),

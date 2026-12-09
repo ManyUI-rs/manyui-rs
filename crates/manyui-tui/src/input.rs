@@ -162,8 +162,10 @@ impl DocumentController {
 /// Map a crossterm key event; returns `None` for releases and unmapped keys.
 ///
 /// Up/Shift+Tab and Down/Tab move focus, Page Up/Down, Home and End scroll,
-/// Enter activates, Escape cancels and Ctrl+C interrupts. Printable
-/// characters never activate a choice.
+/// Enter activates, Escape cancels and Ctrl+C interrupts. Serial consoles may
+/// not send navigation keys, so a few printable keys only scroll: Space/`b`
+/// page down/up, `j`/`k` one row down/up, `g`/`G` top/bottom. Printable
+/// characters never activate, cancel or move focus.
 #[cfg(feature = "crossterm")]
 pub fn decode_key(event: &ratatui::crossterm::event::KeyEvent) -> Option<DocumentKey> {
     use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
@@ -176,6 +178,21 @@ pub fn decode_key(event: &ratatui::crossterm::event::KeyEvent) -> Option<Documen
     }
     if event.code == KeyCode::BackTab && (modifiers - KeyModifiers::SHIFT).is_empty() {
         return Some(DocumentKey::Previous);
+    }
+    if let KeyCode::Char(ch) = event.code {
+        // Some terminals report Shift with an upper-case character.
+        if !(modifiers - KeyModifiers::SHIFT).is_empty() {
+            return None;
+        }
+        return match ch {
+            ' ' => Some(DocumentKey::PageDown),
+            'b' => Some(DocumentKey::PageUp),
+            'j' => Some(DocumentKey::LineDown),
+            'k' => Some(DocumentKey::LineUp),
+            'g' => Some(DocumentKey::Top),
+            'G' => Some(DocumentKey::Bottom),
+            _ => None,
+        };
     }
     if !modifiers.is_empty() {
         return None;
@@ -377,6 +394,30 @@ mod tests {
     fn crossterm_decoding_ignores_release_and_text() {
         use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
         let key = |code, modifiers| KeyEvent::new(code, modifiers);
+        for (ch, modifiers, expected) in [
+            (' ', KeyModifiers::NONE, DocumentKey::PageDown),
+            ('b', KeyModifiers::NONE, DocumentKey::PageUp),
+            ('j', KeyModifiers::NONE, DocumentKey::LineDown),
+            ('k', KeyModifiers::NONE, DocumentKey::LineUp),
+            ('g', KeyModifiers::NONE, DocumentKey::Top),
+            ('G', KeyModifiers::SHIFT, DocumentKey::Bottom),
+            ('G', KeyModifiers::NONE, DocumentKey::Bottom),
+        ] {
+            assert_eq!(
+                decode_key(&key(KeyCode::Char(ch), modifiers)),
+                Some(expected)
+            );
+        }
+        for ch in ['y', 'n', 'q', '\n', '\r'] {
+            assert_eq!(
+                decode_key(&key(KeyCode::Char(ch), KeyModifiers::NONE)),
+                None
+            );
+        }
+        assert_eq!(
+            decode_key(&key(KeyCode::Char('j'), KeyModifiers::ALT)),
+            None
+        );
         assert_eq!(
             decode_key(&key(KeyCode::Enter, KeyModifiers::NONE)),
             Some(DocumentKey::Activate)
@@ -396,10 +437,6 @@ mod tests {
         assert_eq!(
             decode_key(&key(KeyCode::Esc, KeyModifiers::NONE)),
             Some(DocumentKey::Cancel)
-        );
-        assert_eq!(
-            decode_key(&key(KeyCode::Char(' '), KeyModifiers::NONE)),
-            None
         );
         assert_eq!(
             decode_key(&key(KeyCode::Char('y'), KeyModifiers::NONE)),
