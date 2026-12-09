@@ -4,6 +4,7 @@
 
 ### Added
 
+- French key names for Installer hints, matching the Installer TUI. Assisted-by: AI.
 - Display-only Installer projection of every screen kind, with session-derived focus, complete-view requirement and end-to-end tests against a real in-memory session. Assisted-by: AI.
 - `Widget::Warning` with a localized prefix, and `render_document_complete`, which refuses before drawing when content would need scrolling. Assisted-by: AI.
 - Scroll-only printable key fallbacks (Space/b, j/k, g/G) for serial consoles. Assisted-by: AI.
