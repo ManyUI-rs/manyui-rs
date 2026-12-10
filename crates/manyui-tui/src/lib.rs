@@ -1,13 +1,18 @@
 //! Ratatui projection and toolkit-independent keyboard navigation.
 mod input;
 mod paging;
+mod present;
 
 #[cfg(feature = "crossterm")]
 pub use input::decode_key;
 pub use input::{DocumentController, DocumentKey, Outcome};
-pub use paging::{render_document_complete, render_document_paged, PageInfo};
+pub use paging::{
+    render_document_complete, render_document_complete_with, render_document_paged,
+    render_document_paged_with, PageInfo,
+};
+pub use present::{console_safe, nearest, Presentation, Theme};
 
-use manyui_core::{Document, Labels, Screen, Select, Widget};
+use manyui_core::{Document, Labels, Screen, Select};
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
@@ -186,17 +191,23 @@ pub fn render_document_with_labels(
     if area.height < 3 || area.width < 3 {
         return Err(RenderError::AreaTooSmall);
     }
-    let rows = document_rows(document, labels);
+    let presentation = Presentation::new(*labels);
+    let mut rows = present::rows(&document.display_entries(), &presentation, focused_choice);
+    rows.extend(present::rows(
+        &document.footer_entries(),
+        &presentation,
+        focused_choice,
+    ));
     let focus_index = match focused_choice {
         Some(id) => Some(
             rows.iter()
-                .position(|(_, choice_id, enabled)| *choice_id == Some(id) && *enabled)
+                .position(|row| row.choice == Some(id) && row.selectable())
                 .ok_or(RenderError::InvalidFocus)?,
         ),
         None => None,
     };
     if let Some(index) = focus_index {
-        if Line::from(rows[index].0.as_str()).width() > usize::from(area.width - 2) {
+        if Line::from(rows[index].text.as_str()).width() > usize::from(area.width - 2) {
             return Err(RenderError::FocusedChoiceTooWide);
         }
     }
@@ -205,7 +216,7 @@ pub fn render_document_with_labels(
     if document.title().chars().any(char::is_control)
         || rows
             .iter()
-            .any(|(text, _, _)| text.chars().any(char::is_control))
+            .any(|row| row.text.chars().any(char::is_control))
     {
         return Err(RenderError::UnsupportedControl);
     }
@@ -213,7 +224,7 @@ pub fn render_document_with_labels(
         || Line::from(document.title()).width() > width
         || rows
             .iter()
-            .any(|(text, _, _)| Line::from(text.as_str()).width() > width)
+            .any(|row| Line::from(row.text.as_str()).width() > width)
     {
         return Err(RenderError::ContentDoesNotFit);
     }
@@ -223,16 +234,11 @@ pub fn render_document_with_labels(
         .enumerate()
         .skip(start)
         .take(height)
-        .map(|(index, (text, _, enabled))| {
-            let mut style = if *enabled {
-                Style::default()
-            } else {
-                Style::default().add_modifier(Modifier::DIM)
-            };
-            if Some(index) == focus_index {
-                style = style.add_modifier(Modifier::REVERSED);
-            }
-            Line::styled(text.clone(), style)
+        .map(|(index, row)| {
+            Line::styled(
+                row.text.clone(),
+                row.style(&presentation, Some(index) == focus_index),
+            )
         })
         .collect();
     frame.render_widget(
@@ -246,51 +252,10 @@ pub fn render_document_with_labels(
     Ok(())
 }
 
-type DocumentRow<'a> = (String, Option<&'a str>, bool);
-
-fn document_rows<'a>(document: &'a Document, labels: &Labels<'_>) -> Vec<DocumentRow<'a>> {
-    document
-        .entries()
-        .into_iter()
-        .map(|entry| {
-            let indent = "  ".repeat(entry.depth);
-            match entry.widget {
-                Widget::Group { label, .. } => (format!("{indent}{label}"), None, true),
-                Widget::Text { text, .. } => (format!("{indent}{text}"), None, true),
-                Widget::Warning { text, .. } => {
-                    (format!("{indent}{}: {text}", labels.warning), None, true)
-                }
-                Widget::Field { label, value, .. } => (
-                    format!("{indent}{label}: {}", value.display(labels)),
-                    None,
-                    true,
-                ),
-                Widget::Check { label, state, .. } => (
-                    format!("{indent}{label}: {}", state.display(labels)),
-                    None,
-                    true,
-                ),
-                Widget::Choice(choice) => {
-                    let suffix = if choice.enabled {
-                        String::new()
-                    } else {
-                        format!(" [{}]", labels.unavailable)
-                    };
-                    (
-                        format!("{indent}{} ({}){suffix}", choice.label, choice.id),
-                        Some(choice.id.as_str()),
-                        choice.enabled,
-                    )
-                }
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manyui_core::{CheckState, Choice, FieldValue, Interaction};
+    use manyui_core::{CheckState, Choice, FieldValue, Interaction, Widget};
     use ratatui::{backend::TestBackend, Terminal};
 
     fn screen() -> Screen {

@@ -122,6 +122,8 @@ pub enum DocumentError {
     EmptyScreenId,
     EmptyWidgetId,
     DuplicateWidgetId,
+    /// Footer content is always visible and informational; it cannot hold choices.
+    ChoiceInFooter,
 }
 
 /// A validated, read-only public document. Screen IDs identify instances, not types.
@@ -134,6 +136,7 @@ pub struct Document {
     screen_id: String,
     title: String,
     root: Widget,
+    footer: Vec<Widget>,
 }
 
 /// A node in preorder, with its depth relative to the root.
@@ -149,24 +152,45 @@ impl Document {
         if screen_id.is_empty() {
             return Err(DocumentError::EmptyScreenId);
         }
-        let mut ids = HashSet::new();
-        let mut pending = vec![&root];
-        while let Some(node) = pending.pop() {
-            if node.id().is_empty() {
-                return Err(DocumentError::EmptyWidgetId);
-            }
-            if !ids.insert(node.id()) {
-                return Err(DocumentError::DuplicateWidgetId);
-            }
-            if let Widget::Group { children, .. } = node {
-                pending.extend(children.iter());
-            }
-        }
+        validate_ids(std::iter::once(&root))?;
         Ok(Self {
             screen_id,
             title,
             root,
+            footer: Vec::new(),
         })
+    }
+
+    /// Add content that renderers keep visible below the body, such as an
+    /// input line, refused-answer feedback or key hints. IDs stay unique
+    /// across the whole document; choices are not allowed in the footer.
+    pub fn with_footer(mut self, footer: Vec<Widget>) -> Result<Self, DocumentError> {
+        let mut pending: Vec<&Widget> = footer.iter().collect();
+        while let Some(node) = pending.pop() {
+            match node {
+                Widget::Choice(_) => return Err(DocumentError::ChoiceInFooter),
+                Widget::Group { children, .. } => pending.extend(children.iter()),
+                _ => {}
+            }
+        }
+        validate_ids(std::iter::once(&self.root).chain(footer.iter()))?;
+        self.footer = footer;
+        Ok(self)
+    }
+
+    pub fn footer(&self) -> &[Widget] {
+        &self.footer
+    }
+
+    /// Body nodes to display, in preorder. A group with an empty label is
+    /// purely structural: it produces no row and adds no indentation.
+    pub fn display_entries(&self) -> Vec<Entry<'_>> {
+        display(std::slice::from_ref(&self.root))
+    }
+
+    /// Footer nodes to display, with the same rule as `display_entries`.
+    pub fn footer_entries(&self) -> Vec<Entry<'_>> {
+        display(&self.footer)
     }
 
     pub fn title(&self) -> &str {
@@ -210,10 +234,112 @@ impl Document {
     }
 }
 
+fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), DocumentError> {
+    let mut ids = HashSet::new();
+    let mut pending: Vec<&Widget> = roots.collect();
+    while let Some(node) = pending.pop() {
+        if node.id().is_empty() {
+            return Err(DocumentError::EmptyWidgetId);
+        }
+        if !ids.insert(node.id()) {
+            return Err(DocumentError::DuplicateWidgetId);
+        }
+        if let Widget::Group { children, .. } = node {
+            pending.extend(children.iter());
+        }
+    }
+    Ok(())
+}
+
+fn display(roots: &[Widget]) -> Vec<Entry<'_>> {
+    let mut result = Vec::new();
+    let mut pending: Vec<(&Widget, usize)> = roots.iter().rev().map(|w| (w, 0)).collect();
+    while let Some((widget, depth)) = pending.pop() {
+        let mut child_depth = depth;
+        if let Widget::Group {
+            label, children, ..
+        } = widget
+        {
+            if !label.is_empty() {
+                result.push(Entry { depth, widget });
+                child_depth += 1;
+            }
+            pending.extend(children.iter().rev().map(|child| (child, child_depth)));
+        } else {
+            result.push(Entry { depth, widget });
+        }
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{Error, Interaction, Select};
+
+    #[test]
+    fn unlabelled_groups_are_structural_and_footer_excludes_choices() {
+        let root = Widget::Group {
+            id: "body".into(),
+            label: String::new(),
+            children: vec![
+                Widget::Text {
+                    id: "t".into(),
+                    text: "Text".into(),
+                },
+                Widget::Group {
+                    id: "list".into(),
+                    label: String::new(),
+                    children: vec![Widget::Choice(Choice {
+                        id: "a".into(),
+                        label: "A".into(),
+                        enabled: true,
+                    })],
+                },
+                Widget::Group {
+                    id: "named".into(),
+                    label: "Named".into(),
+                    children: vec![Widget::Text {
+                        id: "n".into(),
+                        text: "Inner".into(),
+                    }],
+                },
+            ],
+        };
+        let doc = Document::new("s".into(), "T".into(), root).unwrap();
+        let shown: Vec<_> = doc
+            .display_entries()
+            .iter()
+            .map(|e| (e.depth, e.widget.id()))
+            .collect();
+        assert_eq!(shown, [(0, "t"), (0, "a"), (0, "named"), (1, "n")]);
+        let hint = Widget::Text {
+            id: "hint".into(),
+            text: "Enter: confirm".into(),
+        };
+        let doc = doc.with_footer(vec![hint.clone()]).unwrap();
+        assert_eq!(doc.footer_entries().len(), 1);
+        assert_eq!(doc.choice_screen().choices.len(), 1);
+        assert_eq!(
+            doc.clone().with_footer(vec![Widget::Text {
+                id: "t".into(),
+                text: "dup".into()
+            }]),
+            Err(DocumentError::DuplicateWidgetId)
+        );
+        assert_eq!(
+            doc.with_footer(vec![Widget::Group {
+                id: "g".into(),
+                label: String::new(),
+                children: vec![Widget::Choice(Choice {
+                    id: "c".into(),
+                    label: "C".into(),
+                    enabled: true,
+                })],
+            }]),
+            Err(DocumentError::ChoiceInFooter)
+        );
+    }
 
     fn tree() -> Widget {
         Widget::Group {

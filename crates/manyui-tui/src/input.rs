@@ -284,10 +284,14 @@ mod tests {
         assert_eq!(c.offset(), page.max_offset);
         let page = draw(&mut terminal, &mut c, &doc);
         assert_eq!(page.offset, page.max_offset);
-        let row: String = (0..80)
-            .map(|x| terminal.backend().buffer()[(x, 22)].symbol())
+        let screen: String = (0..24)
+            .flat_map(|y| (0..80).map(move |x| (x, y)))
+            .map(|(x, y)| terminal.backend().buffer()[(x, y)].symbol().to_owned())
             .collect();
-        assert!(row.contains("BACK (back)"), "{row}");
+        assert!(
+            screen.contains("BACK (back)"),
+            "focus visible at the last page"
+        );
         c.handle(&doc, DocumentKey::PageUp).unwrap();
         assert_eq!(c.offset(), page.max_offset - page.visible_content_rows);
         c.handle(&doc, DocumentKey::Top).unwrap();

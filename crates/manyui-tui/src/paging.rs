@@ -1,9 +1,11 @@
 //! Explicit paging of public documents; the active choice remains visible.
-use crate::{document_rows, RenderError};
+use crate::{
+    present::{self, Presentation},
+    RenderError,
+};
 use manyui_core::{Document, Labels};
 use ratatui::{
     layout::Rect,
-    style::{Modifier, Style},
     text::Line,
     widgets::{Block, Borders, Paragraph},
     Frame,
@@ -28,9 +30,11 @@ pub struct PageInfo {
 ///
 /// Offset counts wrapped display rows. The caller owns scroll keys and can
 /// render offsets from zero through `PageInfo::max_offset`. An enabled focused
-/// choice is pinned at the bottom of the content area, independent of offset.
-/// Unsupported control characters, an invalid focus, insufficient space, or a
-/// grapheme wider than the viewport are reported before a frame is drawn.
+/// choice stays visible independent of offset: in reading order when its
+/// position is on the page, otherwise at the nearest edge of the body. The
+/// footer is pinned at the bottom. Unsupported control characters,
+/// an invalid focus, insufficient space, or a grapheme wider than the
+/// viewport are reported before a frame is drawn.
 pub fn render_document_paged(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -39,13 +43,33 @@ pub fn render_document_paged(
     requested_offset: usize,
     labels: &Labels<'_>,
 ) -> Result<PageInfo, RenderError> {
+    let presentation = Presentation::new(*labels);
+    render_document_paged_with(
+        frame,
+        area,
+        document,
+        focused_choice,
+        requested_offset,
+        &presentation,
+    )
+}
+
+/// `render_document_paged` with an explicit presentation.
+pub fn render_document_paged_with(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    document: &Document,
+    focused_choice: Option<&str>,
+    requested_offset: usize,
+    presentation: &Presentation<'_>,
+) -> Result<PageInfo, RenderError> {
     render(
         frame,
         area,
         document,
         focused_choice,
         requested_offset,
-        labels,
+        presentation,
         false,
     )
 }
@@ -62,7 +86,19 @@ pub fn render_document_complete(
     focused_choice: Option<&str>,
     labels: &Labels<'_>,
 ) -> Result<PageInfo, RenderError> {
-    render(frame, area, document, focused_choice, 0, labels, true)
+    let presentation = Presentation::new(*labels);
+    render_document_complete_with(frame, area, document, focused_choice, &presentation)
+}
+
+/// `render_document_complete` with an explicit presentation.
+pub fn render_document_complete_with(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    document: &Document,
+    focused_choice: Option<&str>,
+    presentation: &Presentation<'_>,
+) -> Result<PageInfo, RenderError> {
+    render(frame, area, document, focused_choice, 0, presentation, true)
 }
 
 fn render(
@@ -71,7 +107,7 @@ fn render(
     document: &Document,
     focused_choice: Option<&str>,
     requested_offset: usize,
-    labels: &Labels<'_>,
+    presentation: &Presentation<'_>,
     complete: bool,
 ) -> Result<PageInfo, RenderError> {
     if area.height < 3 || area.width < 3 {
@@ -79,48 +115,75 @@ fn render(
     }
     let width = usize::from(area.width - 2);
     let height = usize::from(area.height - 2);
-    if document.title().chars().any(char::is_control) {
+    let title = presentation.title(document);
+    if title.chars().any(char::is_control) {
         return Err(RenderError::UnsupportedControl);
     }
-    if Line::from(document.title()).width() > width {
+    if Line::from(title.as_str()).width() > width {
         return Err(RenderError::ContentDoesNotFit);
     }
-    let rows = document_rows(document, labels);
+    let rows = present::rows(&document.display_entries(), presentation, focused_choice);
+    let footer_rows = present::rows(&document.footer_entries(), presentation, focused_choice);
     if rows
         .iter()
-        .any(|(text, _, _)| text.chars().any(|ch| ch.is_control() && ch != '\n'))
+        .chain(&footer_rows)
+        .any(|row| row.text.chars().any(|ch| ch.is_control() && ch != '\n'))
     {
         return Err(RenderError::UnsupportedControl);
     }
     let focus_index = match focused_choice {
         Some(id) => Some(
             rows.iter()
-                .position(|(_, choice_id, enabled)| *choice_id == Some(id) && *enabled)
+                .position(|row| row.choice == Some(id) && row.selectable())
                 .ok_or(RenderError::InvalidFocus)?,
         ),
         None => None,
     };
     let mut body = Vec::new();
     let mut focused_line = None;
-    for (index, (text, _, enabled)) in rows.iter().enumerate() {
-        let wrapped = wrap(text, width)?;
-        if Some(index) == focus_index {
+    // Wrapped rows before the focused choice: its natural position.
+    let mut focus_position = 0;
+    for (index, row) in rows.iter().enumerate() {
+        let wrapped = wrap(&row.text, width)?;
+        let focused = Some(index) == focus_index;
+        if focused {
             if wrapped.len() != 1 {
                 return Err(RenderError::FocusedChoiceTooWide);
             }
-            focused_line = wrapped.into_iter().next();
+            focus_position = body.len();
+            focused_line = wrapped
+                .into_iter()
+                .next()
+                .map(|line| Line::styled(line, row.style(presentation, true)));
         } else {
-            let style = if *enabled {
-                Style::default()
-            } else {
-                Style::default().add_modifier(Modifier::DIM)
-            };
+            let style = row.style(presentation, false);
             body.extend(wrapped.into_iter().map(|line| Line::styled(line, style)));
         }
     }
-    let body_height = height - usize::from(focused_line.is_some());
+    let mut footer = Vec::new();
+    for row in &footer_rows {
+        let style = row.style(presentation, false);
+        footer.extend(
+            wrap(&row.text, width)?
+                .into_iter()
+                .map(|line| Line::styled(line, style)),
+        );
+    }
+    let pinned = footer.len() + usize::from(focused_line.is_some());
+    if pinned > height {
+        return Err(if complete {
+            RenderError::ContentDoesNotFit
+        } else {
+            RenderError::AreaTooSmall
+        });
+    }
+    let body_height = height - pinned;
     if body_height == 0 && !body.is_empty() {
-        return Err(RenderError::AreaTooSmall);
+        return Err(if complete {
+            RenderError::ContentDoesNotFit
+        } else {
+            RenderError::AreaTooSmall
+        });
     }
     let max_offset = body.len().saturating_sub(body_height);
     if complete && max_offset > 0 {
@@ -135,17 +198,30 @@ fn render(
         .cloned()
         .collect();
     if let Some(focus) = focused_line {
-        lines.resize(body_height, Line::default());
-        lines.push(Line::styled(
-            focus,
-            Style::default().add_modifier(Modifier::REVERSED),
-        ));
+        // In reading order when its position is on this page, otherwise
+        // pinned at the nearest edge so that it stays visible.
+        let at = if focus_position < offset {
+            0
+        } else if focus_position <= offset + lines.len() {
+            focus_position - offset
+        } else {
+            lines.len().max(body_height)
+        };
+        if at > lines.len() {
+            lines.resize(at, Line::default());
+        }
+        lines.insert(at, focus);
     }
+    if !footer.is_empty() {
+        lines.resize(body_height + pinned - footer.len(), Line::default());
+    }
+    lines.extend(footer);
     frame.render_widget(
         Paragraph::new(lines).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(document.title()),
+                .border_style(presentation.theme.border)
+                .title(title),
         ),
         area,
     );
@@ -157,27 +233,64 @@ fn render(
     })
 }
 
-/// Hard-wrap without breaking grapheme clusters, preserving all characters.
+/// Wrap at word boundaries, breaking a word only when it is wider than the
+/// line, and never inside a grapheme cluster. Whitespace at a break is
+/// dropped; every other character is kept in order.
 fn wrap(text: &str, width: usize) -> Result<Vec<String>, RenderError> {
     let mut result = Vec::new();
     for logical in text.split('\n') {
         let mut line = String::new();
         let mut cells = 0;
-        for grapheme in logical.graphemes(true) {
-            let size = grapheme.width();
-            if size > width {
-                return Err(RenderError::GraphemeTooWide);
-            }
-            if cells + size > width {
+        for token in tokens(logical) {
+            let size = token.width();
+            let blank = token.chars().all(char::is_whitespace);
+            if cells + size <= width {
+                line.push_str(token);
+                cells += size;
+            } else if blank {
                 result.push(std::mem::take(&mut line));
                 cells = 0;
+            } else if size <= width {
+                result.push(std::mem::take(&mut line).trim_end().to_owned());
+                line.push_str(token);
+                cells = size;
+            } else {
+                for grapheme in token.graphemes(true) {
+                    let size = grapheme.width();
+                    if size > width {
+                        return Err(RenderError::GraphemeTooWide);
+                    }
+                    if cells + size > width {
+                        result.push(std::mem::take(&mut line));
+                        cells = 0;
+                    }
+                    line.push_str(grapheme);
+                    cells += size;
+                }
             }
-            line.push_str(grapheme);
-            cells += size;
         }
         result.push(line);
     }
     Ok(result)
+}
+
+/// Alternating runs of whitespace and non-whitespace graphemes.
+fn tokens(text: &str) -> Vec<&str> {
+    let mut result = Vec::new();
+    let mut start = 0;
+    let mut blank = None;
+    for (index, grapheme) in text.grapheme_indices(true) {
+        let is_blank = grapheme.chars().all(char::is_whitespace);
+        if blank.is_some_and(|b| b != is_blank) {
+            result.push(&text[start..index]);
+            start = index;
+        }
+        blank = Some(is_blank);
+    }
+    if start < text.len() {
+        result.push(&text[start..]);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -231,6 +344,19 @@ mod tests {
         assert!(wrapped.iter().all(|line| line.width() <= 3));
         assert_eq!(wrap("界", 1), Err(RenderError::GraphemeTooWide));
         assert_eq!(wrap("a\n\nb", 4).unwrap(), ["a", "", "b"]);
+        assert_eq!(
+            wrap("could not be applied. Check what", 20).unwrap(),
+            ["could not be", "applied. Check what"]
+        );
+        assert_eq!(wrap("abcdefgh ij", 4).unwrap(), ["abcd", "efgh", "ij"]);
+        let text = "Keyboard layout fr: the console uses another layout. Check it.";
+        let wrapped = wrap(text, 17).unwrap();
+        assert!(wrapped.iter().all(|line| line.width() <= 17), "{wrapped:?}");
+        assert_eq!(
+            wrapped.concat().replace(' ', ""),
+            text.replace(' ', ""),
+            "only spaces at breaks are dropped"
+        );
     }
 
     #[test]
@@ -260,12 +386,19 @@ mod tests {
                 .unwrap();
             let page = info.unwrap();
             let buffer = terminal.backend().buffer();
-            let focused: String = (0..24).map(|x| buffer[(x, 4)].symbol()).collect();
-            assert!(focused.contains("Back (back)"), "{focused}");
-            for y in 1..=page.visible_content_rows as u16 {
-                let row: String = (1..23).map(|x| buffer[(x, y)].symbol()).collect();
-                all_rows.push(row);
-            }
+            let inner: Vec<String> = (1..5)
+                .map(|y| (1..23).map(|x| buffer[(x, y)].symbol()).collect())
+                .collect();
+            assert_eq!(
+                inner
+                    .iter()
+                    .filter(|row| row.contains("Back (back)"))
+                    .count(),
+                1,
+                "focus visible exactly once: {inner:?}"
+            );
+            assert_eq!(page.visible_content_rows, 3);
+            all_rows.extend(inner);
             if !first {
                 assert!(page.offset > previous);
             }

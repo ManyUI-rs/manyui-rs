@@ -55,11 +55,18 @@ pub fn render_document(document: &Document) -> String {
 /// Render public information using labels supplied by the application.
 pub fn render_document_with_labels(document: &Document, labels: &Labels<'_>) -> String {
     let mut result = format!("{}\n", document.title());
-    for entry in document.entries() {
+    for entry in document
+        .display_entries()
+        .into_iter()
+        .chain(document.footer_entries())
+    {
         let indent = "  ".repeat(entry.depth);
         match entry.widget {
             Widget::Group { label, .. } => result.push_str(&format!("{indent}{label}\n")),
             Widget::Text { text, .. } => result.push_str(&format!("{indent}{text}\n")),
+            Widget::Warning { text, .. } if labels.warning.is_empty() => {
+                result.push_str(&format!("{indent}{text}\n"))
+            }
             Widget::Warning { text, .. } => {
                 result.push_str(&format!("{indent}{}: {text}\n", labels.warning))
             }
