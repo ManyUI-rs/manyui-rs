@@ -4,7 +4,9 @@
 
 mod document;
 
-pub use document::{CheckState, Document, DocumentError, Entry, FieldValue, Labels, Widget};
+pub use document::{
+    progress_amount, CheckState, Document, DocumentError, Entry, FieldValue, Labels, Widget,
+};
 
 use std::collections::HashSet;
 

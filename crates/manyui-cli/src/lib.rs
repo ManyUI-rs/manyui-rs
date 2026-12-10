@@ -76,6 +76,20 @@ pub fn render_document_with_labels(document: &Document, labels: &Labels<'_>) -> 
             Widget::Check { label, state, .. } => {
                 result.push_str(&format!("{indent}{label}: {}\n", state.display(labels)))
             }
+            Widget::Progress {
+                label,
+                done,
+                total,
+                unit,
+                ..
+            } => {
+                let amount = manyui_core::progress_amount(*done, *total, unit.as_deref());
+                if label.is_empty() {
+                    result.push_str(&format!("{indent}{amount}\n"))
+                } else {
+                    result.push_str(&format!("{indent}{label}: {amount}\n"))
+                }
+            }
             Widget::Choice(choice) => {
                 let suffix = if choice.enabled {
                     String::new()

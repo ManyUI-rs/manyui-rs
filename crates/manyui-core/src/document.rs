@@ -59,6 +59,15 @@ impl FieldValue {
     }
 }
 
+/// `done/total unit`, or `done unit` without a total.
+pub fn progress_amount(done: u64, total: Option<u64>, unit: Option<&str>) -> String {
+    let total = total.map_or(String::new(), |t| format!("/{t}"));
+    match unit {
+        Some(unit) if !unit.is_empty() => format!("{done}{total} {unit}"),
+        _ => format!("{done}{total}"),
+    }
+}
+
 impl CheckState {
     pub fn display<'a>(self, labels: &'a Labels<'_>) -> &'a str {
         match self {
@@ -101,6 +110,14 @@ pub enum Widget {
         state: CheckState,
     },
     Choice(Choice),
+    /// Measured progress, such as paths copied. `total` is absent when unknown.
+    Progress {
+        id: String,
+        label: String,
+        done: u64,
+        total: Option<u64>,
+        unit: Option<String>,
+    },
 }
 
 impl Widget {
@@ -110,7 +127,8 @@ impl Widget {
             | Self::Text { id, .. }
             | Self::Warning { id, .. }
             | Self::Field { id, .. }
-            | Self::Check { id, .. } => id,
+            | Self::Check { id, .. }
+            | Self::Progress { id, .. } => id,
             Self::Choice(choice) => &choice.id,
         }
     }
@@ -227,7 +245,8 @@ impl Document {
                     | Widget::Text { .. }
                     | Widget::Warning { .. }
                     | Widget::Field { .. }
-                    | Widget::Check { .. } => None,
+                    | Widget::Check { .. }
+                    | Widget::Progress { .. } => None,
                 })
                 .collect(),
         }

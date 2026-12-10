@@ -8,6 +8,7 @@
 
 ### Added
 
+- `Widget::Progress` with an ASCII bar; on the Installer running screen, the hardware action and the warning not to switch off are pinned in the footer while steps and log lines scroll. Assisted-by: AI.
 - ASCII border mode for serial consoles without UTF-8 line drawing. Assisted-by: AI.
 - Installer review harness example driving a real in-memory session with a scripted engine, every screen drawn by the console presentation. Assisted-by: AI.
 - Console profile (MUI-023): `Presentation`, `Theme`, `console_safe`, `nearest`, document footers, structural unlabelled groups, word wrapping and in-order focus; Installer console parity tests against the Installer TUI with golden 80 x 24 buffers. Assisted-by: AI.

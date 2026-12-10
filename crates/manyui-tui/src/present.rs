@@ -176,6 +176,10 @@ impl<'a> Presentation<'a> {
     }
 }
 
+/// Width of a progress bar: ASCII `#` done and `.` remaining, readable
+/// without colour.
+const PROGRESS_CELLS: usize = 20;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RowKind {
     Normal,
@@ -240,6 +244,38 @@ pub(crate) fn rows<'a>(
                     None,
                     RowKind::Normal,
                 ),
+                Widget::Progress {
+                    label,
+                    done,
+                    total,
+                    unit,
+                    ..
+                } => {
+                    let amount = manyui_core::progress_amount(*done, *total, unit.as_deref());
+                    let bar = match total {
+                        Some(total) if *total > 0 => {
+                            let filled = (u128::from((*done).min(*total)) * PROGRESS_CELLS as u128
+                                / u128::from(*total))
+                                as usize;
+                            format!(
+                                "[{}{}] ",
+                                "#".repeat(filled),
+                                ".".repeat(PROGRESS_CELLS - filled)
+                            )
+                        }
+                        _ => String::new(),
+                    };
+                    let label = if label.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{label} ")
+                    };
+                    (
+                        format!("{indent}{label}{bar}{amount}"),
+                        None,
+                        RowKind::Normal,
+                    )
+                }
                 Widget::Choice(choice) => {
                     let marker = match (presentation.focus_marker, focused_choice) {
                         (false, _) => "",
@@ -287,6 +323,55 @@ mod tests {
         assert_eq!(
             console_safe("\u{2032}\u{2033}\u{2212}\u{202F}\u{2009}"),
             "'\"-  "
+        );
+    }
+
+    #[test]
+    fn progress_bar_is_ascii_and_proportional() {
+        let doc = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Group {
+                id: "g".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Progress {
+                        id: "p".into(),
+                        label: "Installing".into(),
+                        done: 120,
+                        total: Some(2400),
+                        unit: Some("paths".into()),
+                    },
+                    Widget::Progress {
+                        id: "q".into(),
+                        label: String::new(),
+                        done: 7,
+                        total: None,
+                        unit: None,
+                    },
+                    Widget::Progress {
+                        id: "r".into(),
+                        label: String::new(),
+                        done: 9,
+                        total: Some(4),
+                        unit: None,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        let presentation = Presentation::console(Labels::english(), Theme::plain());
+        let texts: Vec<_> = rows(&doc.display_entries(), &presentation, None)
+            .into_iter()
+            .map(|row| row.text)
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "Installing [#...................] 120/2400 paths",
+                "7",
+                "[####################] 9/4"
+            ]
         );
     }
 
