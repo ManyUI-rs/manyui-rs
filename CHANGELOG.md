@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Move the Installer demo's read-only pin to installer a04d8fe, with secret-policy fixtures. Assisted-by: AI.
+
 ### Added
 
 - French key names for Installer hints, matching the Installer TUI. Assisted-by: AI.
