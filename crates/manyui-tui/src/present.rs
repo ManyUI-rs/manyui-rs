@@ -107,6 +107,9 @@ pub struct Presentation<'a> {
     pub focus_marker: bool,
     /// Surround the frame title with one space on each side.
     pub pad_title: bool,
+    /// Draw the frame with `+`, `-` and `|` for terminals without UTF-8
+    /// line drawing, such as many serial consoles.
+    pub ascii_borders: bool,
 }
 
 impl<'a> Presentation<'a> {
@@ -121,6 +124,7 @@ impl<'a> Presentation<'a> {
             choice_ids: true,
             focus_marker: false,
             pad_title: false,
+            ascii_borders: false,
         }
     }
 
@@ -132,6 +136,25 @@ impl<'a> Presentation<'a> {
             choice_ids: false,
             focus_marker: true,
             pad_title: true,
+            ascii_borders: false,
+        }
+    }
+
+    /// The frame's line-drawing characters.
+    pub(crate) fn border_set(&self) -> ratatui::symbols::border::Set {
+        if self.ascii_borders {
+            ratatui::symbols::border::Set {
+                top_left: "+",
+                top_right: "+",
+                bottom_left: "+",
+                bottom_right: "+",
+                vertical_left: "|",
+                vertical_right: "|",
+                horizontal_top: "-",
+                horizontal_bottom: "-",
+            }
+        } else {
+            ratatui::symbols::border::PLAIN
         }
     }
 

@@ -220,6 +220,7 @@ fn render(
         Paragraph::new(lines).block(
             Block::default()
                 .borders(Borders::ALL)
+                .border_set(presentation.border_set())
                 .border_style(presentation.theme.border)
                 .title(title),
         ),

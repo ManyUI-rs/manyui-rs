@@ -8,6 +8,7 @@
 
 ### Added
 
+- ASCII border mode for serial consoles without UTF-8 line drawing. Assisted-by: AI.
 - Installer review harness example driving a real in-memory session with a scripted engine, every screen drawn by the console presentation. Assisted-by: AI.
 - Console profile (MUI-023): `Presentation`, `Theme`, `console_safe`, `nearest`, document footers, structural unlabelled groups, word wrapping and in-order focus; Installer console parity tests against the Installer TUI with golden 80 x 24 buffers. Assisted-by: AI.
 - French key names for Installer hints, matching the Installer TUI. Assisted-by: AI.
