@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Move the Installer demo's read-only pin to installer ad99e01: the choice confirmation names each plan target as a warning (PLAN-004), so it requires the complete view; catalogue names for the unlock step; the confirm-choice parity scenario now follows a plan. Assisted-by: AI.
 - Move the Installer demo's read-only pin to installer a04d8fe, with secret-policy fixtures. Assisted-by: AI.
 
 ### Added
