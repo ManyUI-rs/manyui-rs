@@ -10,6 +10,7 @@
 ### Added
 
 - `Widget::Muted` for secondary text, drawn dim (also in monochrome) by the TUI and plain by the CLI; Installer dim lines use it, with dim parity against the Installer TUI. Assisted-by: AI.
+- On-screen-only content, pending Installer security review (proposed MUI-018 amendment): `Widget::Slot`, `OnScreen` text or QR matrix and `PrivateView` in the core; CLI and public TUI renderers refuse slots (`render_document` now returns a `Result`); `render_private_view` draws a complete view with QR half blocks or a dimmed fallback; `PrivateTerminal` clears the terminal when the screen is left; Installer `project_private`, with QR parity against the Installer TUI. Assisted-by: AI.
 - `Widget::Progress` with an ASCII bar; on the Installer running screen, the hardware action and the warning not to switch off are pinned in the footer while steps and log lines scroll. Assisted-by: AI.
 - ASCII border mode for serial consoles without UTF-8 line drawing. Assisted-by: AI.
 - Installer review harness example driving a real in-memory session with a scripted engine, every screen drawn by the console presentation. Assisted-by: AI.

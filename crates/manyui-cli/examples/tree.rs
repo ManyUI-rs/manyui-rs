@@ -26,6 +26,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )
     .map_err(|error| format!("invalid document: {error:?}"))?;
-    print!("{}", manyui_cli::render_document(&document));
+    print!(
+        "{}",
+        manyui_cli::render_document(&document).expect("public document")
+    );
     Ok(())
 }

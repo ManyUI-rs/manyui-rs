@@ -1,5 +1,6 @@
 //! Presentation choices shared by the document renderers (MUI-023).
-use manyui_core::{Document, Entry, Labels, Widget};
+use crate::RenderError;
+use manyui_core::{Document, Entry, Exposed, Labels, PrivateView, Widget};
 use ratatui::style::{Color, Modifier, Style};
 
 /// Text the Linux console font can draw: typographic quotes, dashes,
@@ -180,8 +181,8 @@ impl<'a> Presentation<'a> {
 /// without colour.
 const PROGRESS_CELLS: usize = 20;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RowKind {
+#[derive(Clone, Copy)]
+pub(crate) enum RowKind<'a> {
     Normal,
     /// Secondary text, drawn dim.
     Muted,
@@ -189,14 +190,28 @@ pub(crate) enum RowKind {
     Choice {
         enabled: bool,
     },
+    /// Text shown on screen only: bold, never transliterated or altered.
+    OnScreen,
+    /// A QR module matrix shown on screen only; the row's text is the public
+    /// fallback drawn when the matrix does not fit.
+    Matrix {
+        width: usize,
+        modules: &'a [bool],
+    },
 }
 
-/// One logical row before wrapping.
-#[derive(Clone, Debug)]
+/// One logical row before wrapping. Not `Clone` or `Debug`, since it may hold
+/// on-screen-only text; that text is zeroized when the row is dropped.
 pub(crate) struct Row<'a> {
     pub text: String,
     pub choice: Option<&'a str>,
-    pub kind: RowKind,
+    pub kind: RowKind<'a>,
+}
+
+impl Drop for Row<'_> {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.text);
+    }
 }
 
 impl Row<'_> {
@@ -209,8 +224,11 @@ impl Row<'_> {
             return presentation.theme.selected;
         }
         match self.kind {
-            RowKind::Normal | RowKind::Choice { enabled: true } => Style::default(),
+            RowKind::Normal | RowKind::Choice { enabled: true } | RowKind::Matrix { .. } => {
+                Style::default()
+            }
             RowKind::Warning => presentation.theme.warning,
+            RowKind::OnScreen => Style::default().add_modifier(Modifier::BOLD),
             RowKind::Muted | RowKind::Choice { enabled: false } => {
                 Style::default().add_modifier(Modifier::DIM)
             }
@@ -219,17 +237,53 @@ impl Row<'_> {
 }
 
 /// Rows for displayed entries; `focused_choice` only changes the marker.
+///
+/// A slot takes its content from `view`; without one the document is refused
+/// (`OnScreenOnly`). On-screen text that the console font cannot draw exactly
+/// is refused rather than altered (`UnsupportedOnScreenText`): a recovery key
+/// with a `?` in place of a character would be silently wrong.
 pub(crate) fn rows<'a>(
     entries: &[Entry<'a>],
     presentation: &Presentation<'_>,
     focused_choice: Option<&str>,
-) -> Vec<Row<'a>> {
+    view: Option<&'a PrivateView>,
+) -> Result<Vec<Row<'a>>, RenderError> {
     let labels = &presentation.labels;
-    entries
-        .iter()
-        .map(|entry| {
-            let indent = "  ".repeat(entry.depth);
+    let mut result = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let indent = "  ".repeat(entry.depth);
+        if let Widget::Slot { id } = entry.widget {
+            let content = view
+                .and_then(|view| view.slot(id))
+                .ok_or(RenderError::OnScreenOnly)?;
+            result.push(match content.expose_for_display() {
+                Exposed::Text(text) => {
+                    if text.chars().any(char::is_control)
+                        || (presentation.console_font && console_safe(text) != text)
+                    {
+                        return Err(RenderError::UnsupportedOnScreenText);
+                    }
+                    Row {
+                        text: format!("{indent}{text}"),
+                        choice: None,
+                        kind: RowKind::OnScreen,
+                    }
+                }
+                Exposed::Matrix {
+                    width,
+                    modules,
+                    fallback,
+                } => Row {
+                    text: presentation.text(&format!("{indent}{fallback}")),
+                    choice: None,
+                    kind: RowKind::Matrix { width, modules },
+                },
+            });
+            continue;
+        }
+        result.push({
             let (text, choice, kind) = match entry.widget {
+                Widget::Slot { .. } => unreachable!("handled above"),
                 Widget::Group { label, .. } => (format!("{indent}{label}"), None, RowKind::Normal),
                 Widget::Text { text, .. } => (format!("{indent}{text}"), None, RowKind::Normal),
                 Widget::Muted { text, .. } => (format!("{indent}{text}"), None, RowKind::Muted),
@@ -313,8 +367,9 @@ pub(crate) fn rows<'a>(
                 choice,
                 kind,
             }
-        })
-        .collect()
+        });
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -333,7 +388,7 @@ mod tests {
         )
         .unwrap();
         let presentation = Presentation::console(Labels::english(), Theme::plain());
-        let rows = rows(&document.display_entries(), &presentation, None);
+        let rows = rows(&document.display_entries(), &presentation, None, None).unwrap();
         assert_eq!(rows[0].text, "e.g. host-1");
         let style = rows[0].style(&presentation, false);
         assert!(style.add_modifier.contains(Modifier::DIM));
@@ -387,9 +442,10 @@ mod tests {
         )
         .unwrap();
         let presentation = Presentation::console(Labels::english(), Theme::plain());
-        let texts: Vec<_> = rows(&doc.display_entries(), &presentation, None)
-            .into_iter()
-            .map(|row| row.text)
+        let texts: Vec<_> = rows(&doc.display_entries(), &presentation, None, None)
+            .unwrap()
+            .iter()
+            .map(|row| row.text.clone())
             .collect();
         assert_eq!(
             texts,

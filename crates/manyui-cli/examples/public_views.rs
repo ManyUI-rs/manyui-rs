@@ -58,7 +58,7 @@ fn main() -> Result<(), String> {
         let document = result.map_err(|error| format!("invalid document: {error:?}"))?;
         print!(
             "{}",
-            manyui_cli::render_document_with_labels(&document, &labels)
+            manyui_cli::render_document_with_labels(&document, &labels).expect("public document")
         );
     }
     Ok(())

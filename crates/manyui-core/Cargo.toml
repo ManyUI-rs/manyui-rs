@@ -4,3 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+
+[dependencies]
+# Zeroizes on-screen-only content on drop (MIT OR Apache-2.0).
+zeroize = "1.8"
+
+[dev-dependencies]
+# Compile-time proof that on-screen types are not Clone or Serialize.
+static_assertions = "1.1"
+serde = "1"

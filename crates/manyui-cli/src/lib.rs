@@ -47,13 +47,24 @@ pub fn render(screen: &Screen) -> String {
     result
 }
 
+/// A document cannot be rendered as a string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentRenderError {
+    /// It has a slot for content shown on screen only; a string could end up
+    /// in a log, a pipe or a history, so it is refused (MUI-018).
+    OnScreenOnly,
+}
+
 /// Render the document in preorder; group and text nodes are not choices.
-pub fn render_document(document: &Document) -> String {
+pub fn render_document(document: &Document) -> Result<String, DocumentRenderError> {
     render_document_with_labels(document, &Labels::english())
 }
 
 /// Render public information using labels supplied by the application.
-pub fn render_document_with_labels(document: &Document, labels: &Labels<'_>) -> String {
+pub fn render_document_with_labels(
+    document: &Document,
+    labels: &Labels<'_>,
+) -> Result<String, DocumentRenderError> {
     let mut result = format!("{}\n", document.title());
     for entry in document
         .display_entries()
@@ -92,6 +103,7 @@ pub fn render_document_with_labels(document: &Document, labels: &Labels<'_>) -> 
                     result.push_str(&format!("{indent}{label}: {amount}\n"))
                 }
             }
+            Widget::Slot { .. } => return Err(DocumentRenderError::OnScreenOnly),
             Widget::Choice(choice) => {
                 let suffix = if choice.enabled {
                     String::new()
@@ -105,11 +117,29 @@ pub fn render_document_with_labels(document: &Document, labels: &Labels<'_>) -> 
             }
         }
     }
-    result
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn documents_with_on_screen_slots_are_refused() {
+        let doc = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Group {
+                id: "g".into(),
+                label: String::new(),
+                children: vec![Widget::Slot { id: "key".into() }],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            render_document(&doc),
+            Err(DocumentRenderError::OnScreenOnly)
+        );
+    }
+
     use super::*;
     use manyui_core::{CheckState, Choice, Error, FieldValue, Interaction};
 
@@ -205,7 +235,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            render_document(&document),
+            render_document(&document).unwrap(),
             "Title\nGroup\n  Details\n  - First (a)\n  - Second (b) [unavailable]\n"
         );
         assert_eq!(
@@ -275,6 +305,6 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(render_document_with_labels(&doc, &labels), "Informations\nRésultats\n  Nom: Produit\n  Révision: inconnu\n  Profil: absent\n  A: réussi\n  B: échoué\n  C: ignoré\n  D: en attente\n");
+        assert_eq!(render_document_with_labels(&doc, &labels).unwrap(), "Informations\nRésultats\n  Nom: Produit\n  Révision: inconnu\n  Profil: absent\n  A: réussi\n  B: échoué\n  C: ignoré\n  D: en attente\n");
     }
 }

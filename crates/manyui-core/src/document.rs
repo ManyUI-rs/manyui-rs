@@ -117,6 +117,11 @@ pub enum Widget {
         state: CheckState,
     },
     Choice(Choice),
+    /// Placeholder for content shown on screen only. The document never holds
+    /// that content; a [`crate::PrivateView`] pairs the slot with it.
+    Slot {
+        id: String,
+    },
     /// Measured progress, such as paths copied. `total` is absent when unknown.
     Progress {
         id: String,
@@ -136,7 +141,8 @@ impl Widget {
             | Self::Warning { id, .. }
             | Self::Field { id, .. }
             | Self::Check { id, .. }
-            | Self::Progress { id, .. } => id,
+            | Self::Progress { id, .. }
+            | Self::Slot { id } => id,
             Self::Choice(choice) => &choice.id,
         }
     }
@@ -255,7 +261,8 @@ impl Document {
                     | Widget::Warning { .. }
                     | Widget::Field { .. }
                     | Widget::Check { .. }
-                    | Widget::Progress { .. } => None,
+                    | Widget::Progress { .. }
+                    | Widget::Slot { .. } => None,
                 })
                 .collect(),
         }

@@ -2,15 +2,17 @@
 mod input;
 mod paging;
 mod present;
+mod private;
 
 #[cfg(feature = "crossterm")]
 pub use input::decode_key;
 pub use input::{DocumentController, DocumentKey, Outcome};
 pub use paging::{
     render_document_complete, render_document_complete_with, render_document_paged,
-    render_document_paged_with, PageInfo,
+    render_document_paged_with, render_private_view, PageInfo,
 };
 pub use present::{console_safe, nearest, Presentation, Theme};
+pub use private::PrivateTerminal;
 
 use manyui_core::{Document, Labels, Screen, Select};
 use ratatui::{
@@ -110,6 +112,12 @@ pub enum RenderError {
     GraphemeTooWide,
     /// The document is a different screen instance from the controller's.
     StaleScreen,
+    /// The document has a slot for on-screen-only content; render it through
+    /// `render_private_view` with its `PrivateView`.
+    OnScreenOnly,
+    /// On-screen-only text that cannot be drawn exactly (control characters,
+    /// or characters outside the console font); it is never altered.
+    UnsupportedOnScreenText,
 }
 
 /// Draw without focus. The caller owns terminal lifetime and input handling.
@@ -192,12 +200,15 @@ pub fn render_document_with_labels(
         return Err(RenderError::AreaTooSmall);
     }
     let presentation = Presentation::new(*labels);
-    let mut rows = present::rows(&document.display_entries(), &presentation, focused_choice);
+    let entries = document.display_entries();
+    let footer_entries = document.footer_entries();
+    let mut rows = present::rows(&entries, &presentation, focused_choice, None)?;
     rows.extend(present::rows(
-        &document.footer_entries(),
+        &footer_entries,
         &presentation,
         focused_choice,
-    ));
+        None,
+    )?);
     let focus_index = match focused_choice {
         Some(id) => Some(
             rows.iter()

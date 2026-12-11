@@ -1,11 +1,12 @@
 //! Explicit paging of public documents; the active choice remains visible.
 use crate::{
-    present::{self, Presentation},
+    present::{self, Presentation, RowKind},
     RenderError,
 };
-use manyui_core::{Document, Labels};
+use manyui_core::{Document, Labels, PrivateView};
 use ratatui::{
     layout::Rect,
+    style::{Modifier, Style},
     text::Line,
     widgets::{Block, Borders, Paragraph},
     Frame,
@@ -67,10 +68,11 @@ pub fn render_document_paged_with(
         frame,
         area,
         document,
+        None,
         focused_choice,
         requested_offset,
         presentation,
-        false,
+        Mode::Paged,
     )
 }
 
@@ -98,18 +100,117 @@ pub fn render_document_complete_with(
     focused_choice: Option<&str>,
     presentation: &Presentation<'_>,
 ) -> Result<PageInfo, RenderError> {
-    render(frame, area, document, focused_choice, 0, presentation, true)
+    render(
+        frame,
+        area,
+        document,
+        None,
+        focused_choice,
+        0,
+        presentation,
+        Mode::Complete { qr: true },
+    )
 }
 
+/// Render a document with content shown on screen only (MUI-018 amendment).
+///
+/// Always complete: the view is refused rather than paged. A QR matrix is
+/// drawn in half blocks with a two-module quiet zone, light modules as blocks
+/// for a light-on-dark console, centred; when the view does not fit with it,
+/// its public fallback is drawn dimmed instead. On-screen text is bold and is
+/// never transliterated: text the console font cannot draw exactly is
+/// refused. The caller must clear the terminal once this screen is gone; see
+/// [`crate::PrivateTerminal`]. Only ManyUI's own rows are zeroized: the
+/// wrapped lines and QR rows built while drawing, Ratatui's buffers and the
+/// terminal's cells hold copies that are not.
+pub fn render_private_view(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    view: &PrivateView,
+    focused_choice: Option<&str>,
+    presentation: &Presentation<'_>,
+) -> Result<PageInfo, RenderError> {
+    let document = view.document();
+    match render(
+        frame,
+        area,
+        document,
+        Some(view),
+        focused_choice,
+        0,
+        presentation,
+        Mode::Complete { qr: true },
+    ) {
+        Err(RenderError::ContentDoesNotFit) => render(
+            frame,
+            area,
+            document,
+            Some(view),
+            focused_choice,
+            0,
+            presentation,
+            Mode::Complete { qr: false },
+        ),
+        other => other,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Paged,
+    /// Everything visible at once; `qr` draws matrices instead of fallbacks.
+    Complete {
+        qr: bool,
+    },
+}
+
+/// A QR matrix as half-block rows, two modules per cell vertically, with a
+/// quiet zone of two modules. Light modules are drawn as blocks, since the
+/// console draws light on dark; scanners then see dark modules on light.
+fn qr_lines(width: usize, modules: &[bool]) -> Vec<String> {
+    const QUIET: usize = 2;
+    let side = width + 2 * QUIET;
+    let dark = |x: usize, y: usize| {
+        (QUIET..QUIET + width).contains(&x)
+            && (QUIET..QUIET + width).contains(&y)
+            && modules
+                .get((y - QUIET) * width + (x - QUIET))
+                .copied()
+                .unwrap_or(false)
+    };
+    let light = |x: usize, y: usize| !dark(x, y);
+    (0..side.div_ceil(2))
+        .map(|row| {
+            (0..side)
+                .map(|x| {
+                    match (
+                        light(x, 2 * row),
+                        2 * row + 1 < side && light(x, 2 * row + 1),
+                    ) {
+                        (true, true) => '\u{2588}',
+                        (true, false) => '\u{2580}',
+                        (false, true) => '\u{2584}',
+                        (false, false) => ' ',
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render(
     frame: &mut Frame<'_>,
     area: Rect,
     document: &Document,
+    view: Option<&PrivateView>,
     focused_choice: Option<&str>,
     requested_offset: usize,
     presentation: &Presentation<'_>,
-    complete: bool,
+    mode: Mode,
 ) -> Result<PageInfo, RenderError> {
+    let complete = mode != Mode::Paged;
+    let draw_qr = mode == Mode::Complete { qr: true };
     if area.height < 3 || area.width < 3 {
         return Err(RenderError::AreaTooSmall);
     }
@@ -122,8 +223,10 @@ fn render(
     if Line::from(title.as_str()).width() > width {
         return Err(RenderError::ContentDoesNotFit);
     }
-    let rows = present::rows(&document.display_entries(), presentation, focused_choice);
-    let footer_rows = present::rows(&document.footer_entries(), presentation, focused_choice);
+    let entries = document.display_entries();
+    let footer_entries = document.footer_entries();
+    let rows = present::rows(&entries, presentation, focused_choice, view)?;
+    let footer_rows = present::rows(&footer_entries, presentation, focused_choice, view)?;
     if rows
         .iter()
         .chain(&footer_rows)
@@ -155,6 +258,26 @@ fn render(
                 .into_iter()
                 .next()
                 .map(|line| Line::styled(line, row.style(presentation, true)));
+        } else if let RowKind::Matrix {
+            width: side,
+            modules,
+        } = row.kind
+        {
+            let lines = qr_lines(side, modules);
+            let qr_width = lines.first().map_or(0, |line| line.chars().count());
+            if draw_qr && qr_width <= width {
+                // Centred as ratatui centres (and the Installer TUI draws):
+                // an odd spare column goes to the left.
+                let pad = " ".repeat(width / 2 - qr_width / 2);
+                body.extend(
+                    lines
+                        .into_iter()
+                        .map(|line| Line::from(format!("{pad}{line}"))),
+                );
+            } else {
+                let dim = Style::default().add_modifier(Modifier::DIM);
+                body.extend(wrapped.into_iter().map(|line| Line::styled(line, dim)));
+            }
         } else {
             let style = row.style(presentation, false);
             body.extend(wrapped.into_iter().map(|line| Line::styled(line, style)));

@@ -3,10 +3,12 @@
 //! This prototype does not execute the chosen intent or handle secrets.
 
 mod document;
+mod on_screen;
 
 pub use document::{
     progress_amount, CheckState, Document, DocumentError, Entry, FieldValue, Labels, Widget,
 };
+pub use on_screen::{Exposed, OnScreen, OnScreenError, PrivateView};
 
 use std::collections::HashSet;
 
