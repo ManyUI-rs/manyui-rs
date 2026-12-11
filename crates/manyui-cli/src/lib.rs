@@ -77,11 +77,12 @@ pub struct LineOptions<'a> {
     /// Terminal width for a QR code in a private view; `None` or too narrow
     /// writes its public fallback instead.
     pub columns: Option<usize>,
-    /// When set, a line of paragraph text (text, muted text, warnings) that
-    /// cannot be printed, or that reads like a numbered choice, is replaced
-    /// by this public placeholder instead of refusing the document. Only for
-    /// documents that ask for no decision: a hidden line must never be part
-    /// of what a person confirms.
+    /// When set, a line of paragraph text (text, muted text, warnings) in the
+    /// body that cannot be printed, or that reads like a numbered choice, is
+    /// replaced by this public placeholder instead of refusing the document.
+    /// Footer content, always shown (such as an action the person must take),
+    /// is never hidden. Only for documents that ask for no decision: a hidden
+    /// line must never be part of what a person confirms.
     pub hidden_line: Option<&'a str>,
 }
 
@@ -226,13 +227,14 @@ fn lay_out<'v>(
     let paragraph = |indent: &str,
                      prefix: &str,
                      text: &str,
+                     footer: bool,
                      lines: &mut Vec<Out<'v>>|
      -> Result<(), DocumentRenderError> {
         let continuation = " ".repeat(prefix.chars().count());
         for (index, part) in text.split('\n').enumerate() {
             let lead = if index == 0 { prefix } else { &continuation };
             let mut line = format!("{indent}{lead}{part}");
-            if let Some(hidden) = options.hidden_line {
+            if let Some(hidden) = options.hidden_line.filter(|_| !footer) {
                 if !is_printable_line(part) || (options.numbered && looks_like_choice(&line)) {
                     line = format!("{indent}{lead}{hidden}");
                 }
@@ -253,10 +255,16 @@ fn lay_out<'v>(
     }
     push(single(document.title())?.to_owned(), false, &mut lines);
     let mut number = 0;
-    for entry in document
+    for (entry, footer) in document
         .display_entries()
         .into_iter()
-        .chain(document.footer_entries())
+        .map(|entry| (entry, false))
+        .chain(
+            document
+                .footer_entries()
+                .into_iter()
+                .map(|entry| (entry, true)),
+        )
     {
         let indent = "  ".repeat(entry.depth);
         match entry.widget {
@@ -264,7 +272,7 @@ fn lay_out<'v>(
                 push(format!("{indent}{}", single(label)?), false, &mut lines)
             }
             Widget::Text { text, .. } | Widget::Muted { text, .. } => {
-                paragraph(&indent, "", text, &mut lines)?
+                paragraph(&indent, "", text, footer, &mut lines)?
             }
             Widget::Warning { text, .. } => {
                 let prefix = if labels.warning.is_empty() {
@@ -272,7 +280,7 @@ fn lay_out<'v>(
                 } else {
                     format!("{}: ", single(labels.warning)?)
                 };
-                paragraph(&indent, &prefix, text, &mut lines)?
+                paragraph(&indent, &prefix, text, footer, &mut lines)?
             }
             Widget::Field { label, value, .. } => push(
                 format!(
@@ -672,6 +680,33 @@ mod tests {
         assert_eq!(
             render_document_lines(&document, &labels, &options).unwrap(),
             "T\n[line not shown]\nkept\n[line not shown]\nWarning: Touch the security key\n"
+        );
+        // Footer content is never hidden: the document is refused.
+        let footed = one(Widget::Text {
+            id: "t".into(),
+            text: "x".into(),
+        })
+        .with_footer(vec![Widget::Warning {
+            id: "w".into(),
+            text: "Touch\u{1b}[8m the key".into(),
+        }])
+        .unwrap();
+        assert_eq!(
+            render_document_lines(&footed, &labels, &options),
+            Err(DocumentRenderError::UnsupportedControl)
+        );
+        let footed = one(Widget::Text {
+            id: "t".into(),
+            text: "x".into(),
+        })
+        .with_footer(vec![Widget::Text {
+            id: "w".into(),
+            text: "2) Touch the key".into(),
+        }])
+        .unwrap();
+        assert_eq!(
+            render_document_lines(&footed, &labels, &options),
+            Err(DocumentRenderError::AmbiguousChoice)
         );
         // Anything but paragraph text is still refused.
         let step = one(Widget::Step {
