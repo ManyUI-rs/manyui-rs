@@ -144,23 +144,32 @@ pub fn write_private_view(
 }
 
 /// Whether `text` can be printed as one line: no control character (a line
-/// break included) and no bidirectional formatting character. A frontend
-/// checks the prompts it prints itself with it.
+/// break included), no bidirectional formatting character and no zero-width
+/// character (U+200B to U+200D, U+2060, U+FEFF), which could hide what a line
+/// starts with. A frontend checks the prompts it prints itself with it.
 pub fn is_printable_line(text: &str) -> bool {
-    !text
-        .chars()
-        .any(|c| c.is_control() || manyui_core::is_bidi_control(c))
+    !text.chars().any(|c| {
+        c.is_control()
+            || manyui_core::is_bidi_control(c)
+            || matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')
+    })
 }
 
-/// The shape of a numbered choice after leading spaces: `2) …` or `> 2) …`.
+/// The shape of a numbered choice after any leading whitespace: `2) …` or
+/// `> 2) …`, also with full-width `＞`, digits or `）`, or with any Unicode
+/// space, as a person would read it.
 fn looks_like_choice(line: &str) -> bool {
-    let rest = line.trim_start_matches(' ');
+    let rest = line.trim_start();
     let rest = rest
-        .strip_prefix("> ")
+        .strip_prefix(['>', '\u{FF1E}'])
         .unwrap_or(rest)
-        .trim_start_matches(' ');
-    let digits = rest.chars().take_while(char::is_ascii_digit).count();
-    digits > 0 && rest[digits..].starts_with(')')
+        .trim_start();
+    let digits: usize = rest
+        .chars()
+        .take_while(|c| c.is_numeric())
+        .map(char::len_utf8)
+        .sum();
+    digits > 0 && rest[digits..].trim_start().starts_with([')', '\u{FF09}'])
 }
 
 enum LayoutError {
@@ -565,6 +574,8 @@ mod tests {
             );
         }
         assert!(!is_printable_line("Type S1\u{1b}[8m: "));
+        assert!(!is_printable_line("\u{200B}2) Proceed"));
+        assert!(!is_printable_line("Proceed\u{FEFF}"));
         assert!(is_printable_line("Type S1: "));
     }
 
@@ -622,7 +633,16 @@ mod tests {
             render_document_lines(&warning, &labels, &numbered()).unwrap(),
             "T\nWarning: First line\n         second line\n"
         );
-        for text in ["2) EXAMPLE SSD", "Model\n> 2) EXAMPLE SSD", "  12) x"] {
+        for text in [
+            "2) EXAMPLE SSD",
+            "Model\n> 2) EXAMPLE SSD",
+            "  12) x",
+            "\u{00A0}2) Proceed",
+            "\u{3000}2) Proceed",
+            "2\u{FF09} Proceed",
+            "\u{FF12}) Proceed",
+            "\u{FF1E} 2 ) Proceed",
+        ] {
             let doc = one(Widget::Text {
                 id: "t".into(),
                 text: text.into(),
