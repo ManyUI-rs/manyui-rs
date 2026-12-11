@@ -91,6 +91,13 @@ pub enum Widget {
         id: String,
         text: String,
     },
+    /// Secondary text, such as examples or plan steps: renderers that can
+    /// de-emphasise it do so without colour (the TUI uses the dim attribute,
+    /// which survives monochrome); others print it as plain text.
+    Muted {
+        id: String,
+        text: String,
+    },
     /// Text that must stay distinguishable, such as data that will be erased.
     /// Renderers prefix it with `Labels::warning` so it survives without colour.
     Warning {
@@ -125,6 +132,7 @@ impl Widget {
         match self {
             Self::Group { id, .. }
             | Self::Text { id, .. }
+            | Self::Muted { id, .. }
             | Self::Warning { id, .. }
             | Self::Field { id, .. }
             | Self::Check { id, .. }
@@ -243,6 +251,7 @@ impl Document {
                     Widget::Choice(choice) => Some(choice.clone()),
                     Widget::Group { .. }
                     | Widget::Text { .. }
+                    | Widget::Muted { .. }
                     | Widget::Warning { .. }
                     | Widget::Field { .. }
                     | Widget::Check { .. }

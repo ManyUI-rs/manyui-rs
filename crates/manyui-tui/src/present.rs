@@ -183,8 +183,12 @@ const PROGRESS_CELLS: usize = 20;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RowKind {
     Normal,
+    /// Secondary text, drawn dim.
+    Muted,
     Warning,
-    Choice { enabled: bool },
+    Choice {
+        enabled: bool,
+    },
 }
 
 /// One logical row before wrapping.
@@ -207,7 +211,9 @@ impl Row<'_> {
         match self.kind {
             RowKind::Normal | RowKind::Choice { enabled: true } => Style::default(),
             RowKind::Warning => presentation.theme.warning,
-            RowKind::Choice { enabled: false } => Style::default().add_modifier(Modifier::DIM),
+            RowKind::Muted | RowKind::Choice { enabled: false } => {
+                Style::default().add_modifier(Modifier::DIM)
+            }
         }
     }
 }
@@ -226,6 +232,7 @@ pub(crate) fn rows<'a>(
             let (text, choice, kind) = match entry.widget {
                 Widget::Group { label, .. } => (format!("{indent}{label}"), None, RowKind::Normal),
                 Widget::Text { text, .. } => (format!("{indent}{text}"), None, RowKind::Normal),
+                Widget::Muted { text, .. } => (format!("{indent}{text}"), None, RowKind::Muted),
                 Widget::Warning { text, .. } => {
                     let text = if labels.warning.is_empty() {
                         format!("{indent}{text}")
@@ -313,6 +320,25 @@ pub(crate) fn rows<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn muted_text_is_dim_without_colour() {
+        let document = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Muted {
+                id: "m".into(),
+                text: "e.g. host-1".into(),
+            },
+        )
+        .unwrap();
+        let presentation = Presentation::console(Labels::english(), Theme::plain());
+        let rows = rows(&document.display_entries(), &presentation, None);
+        assert_eq!(rows[0].text, "e.g. host-1");
+        let style = rows[0].style(&presentation, false);
+        assert!(style.add_modifier.contains(Modifier::DIM));
+        assert_eq!((style.fg, style.bg), (None, None));
+    }
 
     #[test]
     fn console_safe_matches_the_installer_table() {

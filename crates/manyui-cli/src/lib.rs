@@ -63,7 +63,9 @@ pub fn render_document_with_labels(document: &Document, labels: &Labels<'_>) -> 
         let indent = "  ".repeat(entry.depth);
         match entry.widget {
             Widget::Group { label, .. } => result.push_str(&format!("{indent}{label}\n")),
-            Widget::Text { text, .. } => result.push_str(&format!("{indent}{text}\n")),
+            Widget::Text { text, .. } | Widget::Muted { text, .. } => {
+                result.push_str(&format!("{indent}{text}\n"))
+            }
             Widget::Warning { text, .. } if labels.warning.is_empty() => {
                 result.push_str(&format!("{indent}{text}\n"))
             }

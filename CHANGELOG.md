@@ -9,6 +9,7 @@
 
 ### Added
 
+- `Widget::Muted` for secondary text, drawn dim (also in monochrome) by the TUI and plain by the CLI; Installer dim lines use it, with dim parity against the Installer TUI. Assisted-by: AI.
 - `Widget::Progress` with an ASCII bar; on the Installer running screen, the hardware action and the warning not to switch off are pinned in the footer while steps and log lines scroll. Assisted-by: AI.
 - ASCII border mode for serial consoles without UTF-8 line drawing. Assisted-by: AI.
 - Installer review harness example driving a real in-memory session with a scripted engine, every screen drawn by the console presentation. Assisted-by: AI.
