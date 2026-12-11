@@ -280,4 +280,48 @@ mod tests {
         private.finish().unwrap();
         assert!(!rows(terminal.backend().buffer()).concat().contains(KEY));
     }
+
+    #[test]
+    fn the_first_draw_after_the_guard_is_a_full_redraw() {
+        let view = view(KEY, 21);
+        let public = Document::new(
+            "next".into(),
+            "Next".into(),
+            Widget::Text {
+                id: "t".into(),
+                text: "Done.".into(),
+            },
+        )
+        .unwrap();
+        let draw_public = |terminal: &mut Terminal<TestBackend>| {
+            terminal
+                .draw(|frame| {
+                    render_document_complete(
+                        frame,
+                        frame.area(),
+                        &public,
+                        None,
+                        &Labels::english(),
+                    )
+                    .unwrap();
+                })
+                .unwrap();
+            terminal.backend().buffer().clone()
+        };
+        let expected = draw_public(&mut Terminal::new(TestBackend::new(80, 24)).unwrap());
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        {
+            let mut private = PrivateTerminal::new(&mut terminal);
+            private
+                .draw(|frame| {
+                    render_private_view(frame, frame.area(), &view, Some("ack"), &presentation())
+                        .unwrap();
+                })
+                .unwrap();
+        }
+        // Same cells as on a fresh terminal: nothing of the key survives the
+        // diff against the frame drawn before the clear.
+        assert_eq!(draw_public(&mut terminal), expected);
+    }
 }

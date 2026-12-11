@@ -40,26 +40,32 @@ pub enum Exposed<'a> {
     },
 }
 
-/// Why on-screen content or a private view was refused. Never contains content.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Why on-screen content or a private view was refused. Names at most the
+/// slot's ID, which is a public widget ID; never contains content.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OnScreenError {
     /// The module count is not `width * width`, or the width is zero.
     InvalidMatrix,
     /// A slot of the document has no content.
-    MissingContent,
+    MissingContent { slot: String },
     /// Content was given for an ID that is not a slot of the document.
-    UnknownSlot,
+    UnknownSlot { slot: String },
     /// Content was given twice for the same slot.
-    DuplicateContent,
+    DuplicateContent { slot: String },
 }
 
 impl OnScreen {
-    /// Take ownership of the text; it is zeroized when dropped.
+    /// Take ownership of the text; it is zeroized when dropped, including
+    /// spare capacity. Build it with its final capacity (for example
+    /// `String::with_capacity`, or a `clone`): allocations left behind while a
+    /// buffer grew cannot be zeroized.
     pub fn text(text: String) -> Self {
         Self(Content::Text(Zeroizing::new(text)))
     }
 
-    /// Take ownership of a square module matrix (`true` is dark), row by row.
+    /// Take ownership of a square module matrix (`true` is dark), row by row;
+    /// it is zeroized when dropped. As for [`OnScreen::text`], build it with
+    /// its exact capacity, for example by collecting an exact-size iterator.
     pub fn matrix(
         width: usize,
         modules: Vec<bool>,
@@ -121,15 +127,17 @@ impl PrivateView {
             .collect();
         for (index, (id, _)) in slots.iter().enumerate() {
             if slots[..index].iter().any(|(other, _)| other == id) {
-                return Err(OnScreenError::DuplicateContent);
+                return Err(OnScreenError::DuplicateContent { slot: id.clone() });
             }
             let Some(position) = expected.iter().position(|slot| slot == id) else {
-                return Err(OnScreenError::UnknownSlot);
+                return Err(OnScreenError::UnknownSlot { slot: id.clone() });
             };
             expected.swap_remove(position);
         }
-        if !expected.is_empty() {
-            return Err(OnScreenError::MissingContent);
+        if let Some(slot) = expected.first() {
+            return Err(OnScreenError::MissingContent {
+                slot: (*slot).to_owned(),
+            });
         }
         Ok(Self { document, slots })
     }
@@ -232,30 +240,39 @@ mod tests {
     fn slots_and_contents_must_match_exactly() {
         let text = || OnScreen::text(MARKER.into());
         let qr = || OnScreen::matrix(1, vec![true], String::new()).unwrap();
-        assert_eq!(
-            PrivateView::new(document(), vec![("key".into(), text())]).unwrap_err(),
-            OnScreenError::MissingContent
-        );
-        assert_eq!(
-            PrivateView::new(
-                document(),
-                vec![
-                    ("key".into(), text()),
-                    ("qr".into(), qr()),
-                    ("other".into(), text())
-                ]
-            )
-            .unwrap_err(),
-            OnScreenError::UnknownSlot
-        );
-        assert_eq!(
-            PrivateView::new(
-                document(),
-                vec![("key".into(), text()), ("key".into(), text())]
-            )
-            .unwrap_err(),
-            OnScreenError::DuplicateContent
-        );
+        let errors = [
+            (
+                PrivateView::new(document(), vec![("key".into(), text())]).unwrap_err(),
+                OnScreenError::MissingContent { slot: "qr".into() },
+            ),
+            (
+                PrivateView::new(
+                    document(),
+                    vec![
+                        ("key".into(), text()),
+                        ("qr".into(), qr()),
+                        ("other".into(), text()),
+                    ],
+                )
+                .unwrap_err(),
+                OnScreenError::UnknownSlot {
+                    slot: "other".into(),
+                },
+            ),
+            (
+                PrivateView::new(
+                    document(),
+                    vec![("key".into(), text()), ("key".into(), text())],
+                )
+                .unwrap_err(),
+                OnScreenError::DuplicateContent { slot: "key".into() },
+            ),
+        ];
+        for (error, expected) in errors {
+            // The error names the slot, never the content given for it.
+            assert!(!format!("{error:?}").contains(MARKER), "{error:?}");
+            assert_eq!(error, expected);
+        }
         assert_eq!(
             OnScreen::matrix(3, vec![true; 8], String::new()).unwrap_err(),
             OnScreenError::InvalidMatrix

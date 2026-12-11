@@ -22,6 +22,12 @@ pub fn console_safe(text: &str) -> String {
     safe
 }
 
+/// Whether [`console_safe`] keeps the character unchanged. Lets on-screen-only
+/// text be checked without building a copy of it.
+fn console_unchanged(c: char) -> bool {
+    u32::from(c) < 0x100 && c != '\u{00A0}'
+}
+
 /// The 16 colours of a Linux virtual console, with their VGA values.
 const CONSOLE: [(Color, [u8; 3]); 16] = [
     (Color::Black, [0x00, 0x00, 0x00]),
@@ -258,13 +264,17 @@ pub(crate) fn rows<'a>(
                 .ok_or(RenderError::OnScreenOnly)?;
             result.push(match content.expose_for_display() {
                 Exposed::Text(text) => {
-                    if text.chars().any(char::is_control)
-                        || (presentation.console_font && console_safe(text) != text)
-                    {
+                    if text.chars().any(|c| {
+                        c.is_control() || (presentation.console_font && !console_unchanged(c))
+                    }) {
                         return Err(RenderError::UnsupportedOnScreenText);
                     }
+                    // Exact capacity: growing would leave unzeroized copies.
+                    let mut owned = String::with_capacity(indent.len() + text.len());
+                    owned.push_str(&indent);
+                    owned.push_str(text);
                     Row {
-                        text: format!("{indent}{text}"),
+                        text: owned,
                         choice: None,
                         kind: RowKind::OnScreen,
                     }
@@ -393,6 +403,14 @@ mod tests {
         let style = rows[0].style(&presentation, false);
         assert!(style.add_modifier.contains(Modifier::DIM));
         assert_eq!((style.fg, style.bg), (None, None));
+    }
+
+    #[test]
+    fn console_unchanged_agrees_with_console_safe() {
+        for c in (0..0x3000).filter_map(char::from_u32) {
+            let s = c.to_string();
+            assert_eq!(console_unchanged(c), console_safe(&s) == s, "{c:?}");
+        }
     }
 
     #[test]

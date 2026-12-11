@@ -13,6 +13,7 @@ use ratatui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+use zeroize::Zeroizing;
 
 /// Scroll position and dimensions, containing no document text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,9 +121,13 @@ pub fn render_document_complete_with(
 /// its public fallback is drawn dimmed instead. On-screen text is bold and is
 /// never transliterated: text the console font cannot draw exactly is
 /// refused. The caller must clear the terminal once this screen is gone; see
-/// [`crate::PrivateTerminal`]. Only ManyUI's own rows are zeroized: the
-/// wrapped lines and QR rows built while drawing, Ratatui's buffers and the
-/// terminal's cells hold copies that are not.
+/// [`crate::PrivateTerminal`].
+///
+/// Copies made by ManyUI are zeroized: the row holding on-screen text is built
+/// at its exact capacity and zeroized on drop, the console check reads the
+/// text without copying it, wrapped lines borrow from that row, and QR rows
+/// are built at their exact capacity in `Zeroizing`. Ratatui's buffers and
+/// the terminal's cells receive copies that are overwritten, not zeroized.
 pub fn render_private_view(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -165,11 +170,18 @@ enum Mode {
 }
 
 /// A QR matrix as half-block rows, two modules per cell vertically, with a
-/// quiet zone of two modules. Light modules are drawn as blocks, since the
+/// quiet zone of two modules, centred in `area_width` columns as Ratatui
+/// centres (an odd spare column goes to the left, like the Installer TUI);
+/// `None` when it is wider. Light modules are drawn as blocks, since the
 /// console draws light on dark; scanners then see dark modules on light.
-fn qr_lines(width: usize, modules: &[bool]) -> Vec<String> {
+/// Every buffer has its exact capacity, so nothing is left behind unzeroized.
+fn qr_lines(width: usize, modules: &[bool], area_width: usize) -> Option<Zeroizing<Vec<String>>> {
     const QUIET: usize = 2;
     let side = width + 2 * QUIET;
+    if side > area_width {
+        return None;
+    }
+    let pad = area_width / 2 - side / 2;
     let dark = |x: usize, y: usize| {
         (QUIET..QUIET + width).contains(&x)
             && (QUIET..QUIET + width).contains(&y)
@@ -179,23 +191,25 @@ fn qr_lines(width: usize, modules: &[bool]) -> Vec<String> {
                 .unwrap_or(false)
     };
     let light = |x: usize, y: usize| !dark(x, y);
-    (0..side.div_ceil(2))
-        .map(|row| {
-            (0..side)
-                .map(|x| {
-                    match (
-                        light(x, 2 * row),
-                        2 * row + 1 < side && light(x, 2 * row + 1),
-                    ) {
-                        (true, true) => '\u{2588}',
-                        (true, false) => '\u{2580}',
-                        (false, true) => '\u{2584}',
-                        (false, false) => ' ',
-                    }
-                })
-                .collect()
-        })
-        .collect()
+    let mut lines = Zeroizing::new(Vec::with_capacity(side.div_ceil(2)));
+    for row in 0..side.div_ceil(2) {
+        // Each half block is three bytes in UTF-8.
+        let mut line = String::with_capacity(pad + 3 * side);
+        line.extend(std::iter::repeat_n(' ', pad));
+        line.extend((0..side).map(|x| {
+            match (
+                light(x, 2 * row),
+                2 * row + 1 < side && light(x, 2 * row + 1),
+            ) {
+                (true, true) => '\u{2588}',
+                (true, false) => '\u{2580}',
+                (false, true) => '\u{2584}',
+                (false, false) => ' ',
+            }
+        }));
+        lines.push(line);
+    }
+    Some(lines)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -242,6 +256,17 @@ fn render(
         ),
         None => None,
     };
+    // Built before the lines that borrow from them.
+    let qr: Vec<Option<Zeroizing<Vec<String>>>> = rows
+        .iter()
+        .map(|row| match row.kind {
+            RowKind::Matrix {
+                width: side,
+                modules,
+            } if draw_qr => qr_lines(side, modules, width),
+            _ => None,
+        })
+        .collect();
     let mut body = Vec::new();
     let mut focused_line = None;
     // Wrapped rows before the focused choice: its natural position.
@@ -258,26 +283,11 @@ fn render(
                 .into_iter()
                 .next()
                 .map(|line| Line::styled(line, row.style(presentation, true)));
-        } else if let RowKind::Matrix {
-            width: side,
-            modules,
-        } = row.kind
-        {
-            let lines = qr_lines(side, modules);
-            let qr_width = lines.first().map_or(0, |line| line.chars().count());
-            if draw_qr && qr_width <= width {
-                // Centred as ratatui centres (and the Installer TUI draws):
-                // an odd spare column goes to the left.
-                let pad = " ".repeat(width / 2 - qr_width / 2);
-                body.extend(
-                    lines
-                        .into_iter()
-                        .map(|line| Line::from(format!("{pad}{line}"))),
-                );
-            } else {
-                let dim = Style::default().add_modifier(Modifier::DIM);
-                body.extend(wrapped.into_iter().map(|line| Line::styled(line, dim)));
-            }
+        } else if let Some(lines) = &qr[index] {
+            body.extend(lines.iter().map(|line| Line::from(line.as_str())));
+        } else if matches!(row.kind, RowKind::Matrix { .. }) {
+            let dim = Style::default().add_modifier(Modifier::DIM);
+            body.extend(wrapped.into_iter().map(|line| Line::styled(line, dim)));
         } else {
             let style = row.style(presentation, false);
             body.extend(wrapped.into_iter().map(|line| Line::styled(line, style)));
@@ -359,24 +369,37 @@ fn render(
 
 /// Wrap at word boundaries, breaking a word only when it is wider than the
 /// line, and never inside a grapheme cluster. Whitespace at a break is
-/// dropped; every other character is kept in order.
-fn wrap(text: &str, width: usize) -> Result<Vec<String>, RenderError> {
+/// dropped; every other character is kept in order. Each line borrows from
+/// `text`, so wrapping copies nothing.
+fn wrap(text: &str, width: usize) -> Result<Vec<&str>, RenderError> {
+    // Byte offset of a part borrowed from `text`.
+    let at = |part: &str| part.as_ptr() as usize - text.as_ptr() as usize;
     let mut result = Vec::new();
     for logical in text.split('\n') {
-        let mut line = String::new();
+        // The current line is `text[start..end]`; empty when they are equal.
+        let (mut start, mut end) = (at(logical), at(logical));
         let mut cells = 0;
+        let append = |part: &str, start: &mut usize, end: &mut usize| {
+            if start == end {
+                *start = at(part);
+            }
+            *end = at(part) + part.len();
+        };
         for token in tokens(logical) {
             let size = token.width();
             let blank = token.chars().all(char::is_whitespace);
             if cells + size <= width {
-                line.push_str(token);
+                append(token, &mut start, &mut end);
                 cells += size;
             } else if blank {
-                result.push(std::mem::take(&mut line));
+                result.push(&text[start..end]);
+                start = at(token) + token.len();
+                end = start;
                 cells = 0;
             } else if size <= width {
-                result.push(std::mem::take(&mut line).trim_end().to_owned());
-                line.push_str(token);
+                result.push(text[start..end].trim_end());
+                start = at(token);
+                end = start + token.len();
                 cells = size;
             } else {
                 for grapheme in token.graphemes(true) {
@@ -385,15 +408,17 @@ fn wrap(text: &str, width: usize) -> Result<Vec<String>, RenderError> {
                         return Err(RenderError::GraphemeTooWide);
                     }
                     if cells + size > width {
-                        result.push(std::mem::take(&mut line));
+                        result.push(&text[start..end]);
+                        start = at(grapheme);
+                        end = start;
                         cells = 0;
                     }
-                    line.push_str(grapheme);
+                    append(grapheme, &mut start, &mut end);
                     cells += size;
                 }
             }
         }
-        result.push(line);
+        result.push(&text[start..end]);
     }
     Ok(result)
 }
@@ -473,6 +498,15 @@ mod tests {
             ["could not be", "applied. Check what"]
         );
         assert_eq!(wrap("abcdefgh ij", 4).unwrap(), ["abcd", "efgh", "ij"]);
+        // Every line borrows from the text: wrapping copies nothing.
+        let text = "  EXAMPLE RECOVERY-KEY-EXAMPLE\nnext  line";
+        let range = text.as_bytes().as_ptr_range();
+        for line in wrap(text, 7).unwrap() {
+            assert!(
+                range.contains(&line.as_ptr()) || line.is_empty(),
+                "{line:?}"
+            );
+        }
         let text = "Keyboard layout fr: the console uses another layout. Check it.";
         let wrapped = wrap(text, 17).unwrap();
         assert!(wrapped.iter().all(|line| line.width() <= 17), "{wrapped:?}");
