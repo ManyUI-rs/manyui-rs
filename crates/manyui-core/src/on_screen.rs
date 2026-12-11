@@ -99,6 +99,40 @@ impl OnScreen {
     }
 }
 
+/// Quiet zone around a QR matrix drawn in half blocks, in modules.
+pub const QR_QUIET_ZONE: usize = 2;
+
+/// Columns and rows of a `width`-module QR matrix drawn in half blocks, two
+/// modules per cell vertically, quiet zone included.
+pub fn qr_half_block_size(width: usize) -> (usize, usize) {
+    let side = width + 2 * QR_QUIET_ZONE;
+    (side, side.div_ceil(2))
+}
+
+/// The half block at column `x` of cell row `row` for a QR matrix (`true` is
+/// dark), quiet zone included. Light modules are drawn as blocks, since a
+/// console draws light on dark; scanners then see dark modules on light.
+/// Computed per cell so that callers can write it without building a copy.
+pub fn qr_half_block(width: usize, modules: &[bool], x: usize, row: usize) -> char {
+    let side = width + 2 * QR_QUIET_ZONE;
+    let inside = QR_QUIET_ZONE..QR_QUIET_ZONE + width;
+    let light = |y: usize| {
+        y < side
+            && !(inside.contains(&x)
+                && inside.contains(&y)
+                && modules
+                    .get((y - QR_QUIET_ZONE) * width + (x - QR_QUIET_ZONE))
+                    .copied()
+                    .unwrap_or(false))
+    };
+    match (light(2 * row), light(2 * row + 1)) {
+        (true, true) => '\u{2588}',
+        (true, false) => '\u{2580}',
+        (false, true) => '\u{2584}',
+        (false, false) => ' ',
+    }
+}
+
 impl fmt::Debug for OnScreen {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("OnScreen([on screen only])")

@@ -8,7 +8,9 @@ mod on_screen;
 pub use document::{
     progress_amount, CheckState, Document, DocumentError, Entry, FieldValue, Labels, Widget,
 };
-pub use on_screen::{Exposed, OnScreen, OnScreenError, PrivateView};
+pub use on_screen::{
+    qr_half_block, qr_half_block_size, Exposed, OnScreen, OnScreenError, PrivateView, QR_QUIET_ZONE,
+};
 
 use std::collections::HashSet;
 

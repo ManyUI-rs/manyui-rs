@@ -169,44 +169,22 @@ enum Mode {
     },
 }
 
-/// A QR matrix as half-block rows, two modules per cell vertically, with a
-/// quiet zone of two modules, centred in `area_width` columns as Ratatui
-/// centres (an odd spare column goes to the left, like the Installer TUI);
-/// `None` when it is wider. Light modules are drawn as blocks, since the
-/// console draws light on dark; scanners then see dark modules on light.
-/// Every buffer has its exact capacity, so nothing is left behind unzeroized.
+/// A QR matrix as half-block rows ([`manyui_core::qr_half_block`]), centred
+/// in `area_width` columns as Ratatui centres (an odd spare column goes to the
+/// left, like the Installer TUI); `None` when it is wider. Every buffer has
+/// its exact capacity, so nothing is left behind unzeroized.
 fn qr_lines(width: usize, modules: &[bool], area_width: usize) -> Option<Zeroizing<Vec<String>>> {
-    const QUIET: usize = 2;
-    let side = width + 2 * QUIET;
-    if side > area_width {
+    let (columns, rows) = manyui_core::qr_half_block_size(width);
+    if columns > area_width {
         return None;
     }
-    let pad = area_width / 2 - side / 2;
-    let dark = |x: usize, y: usize| {
-        (QUIET..QUIET + width).contains(&x)
-            && (QUIET..QUIET + width).contains(&y)
-            && modules
-                .get((y - QUIET) * width + (x - QUIET))
-                .copied()
-                .unwrap_or(false)
-    };
-    let light = |x: usize, y: usize| !dark(x, y);
-    let mut lines = Zeroizing::new(Vec::with_capacity(side.div_ceil(2)));
-    for row in 0..side.div_ceil(2) {
+    let pad = area_width / 2 - columns / 2;
+    let mut lines = Zeroizing::new(Vec::with_capacity(rows));
+    for row in 0..rows {
         // Each half block is three bytes in UTF-8.
-        let mut line = String::with_capacity(pad + 3 * side);
+        let mut line = String::with_capacity(pad + 3 * columns);
         line.extend(std::iter::repeat_n(' ', pad));
-        line.extend((0..side).map(|x| {
-            match (
-                light(x, 2 * row),
-                2 * row + 1 < side && light(x, 2 * row + 1),
-            ) {
-                (true, true) => '\u{2588}',
-                (true, false) => '\u{2580}',
-                (false, true) => '\u{2584}',
-                (false, false) => ' ',
-            }
-        }));
+        line.extend((0..columns).map(|x| manyui_core::qr_half_block(width, modules, x, row)));
         lines.push(line);
     }
     Some(lines)

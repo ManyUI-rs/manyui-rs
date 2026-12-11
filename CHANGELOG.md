@@ -4,12 +4,14 @@
 
 ### Changed
 
+- Move the Installer demo's read-only pin to installer 3a9e96f: once a notice is acknowledged the session shows a waiting screen, so the recovery key leaves the screen at once. Assisted-by: AI.
 - Move the Installer demo's read-only pin to installer 1f6c5c3 (UI-011 front-end kinds; screens and keys unchanged). The review harness forwards only Cancel while a screen is refused, so a plan or recovery key that does not fit is never answered unseen. Assisted-by: AI.
 - Move the Installer demo's read-only pin to installer ad99e01: the choice confirmation names each plan target as a warning (PLAN-004), so it requires the complete view; catalogue names for the unlock step; the confirm-choice parity scenario now follows a plan. Assisted-by: AI.
 - Move the Installer demo's read-only pin to installer a04d8fe, with secret-policy fixtures. Assisted-by: AI.
 
 ### Added
 
+- Line-oriented command line (step 3): `render_document_lines` with numbered choices, `write_private_view` writing on-screen-only content without a copy, refusal of control characters; Installer `project_lines`, `field_prompt`, `line_hint_line`, `line::submit_line` (number, empty line, `:back`, `:stop`, `::` escape, secrets refused), tests through a `cli` Session and a `cli` review harness. QR half blocks are shared from the core. Assisted-by: AI.
 - `Widget::Muted` for secondary text, drawn dim (also in monochrome) by the TUI and plain by the CLI; Installer dim lines use it, with dim parity against the Installer TUI. Assisted-by: AI.
 - On-screen-only content (MUI-018 amendment, design and implementation approved by Installer on 2026-12-11): `Widget::Slot`, `OnScreen` text or QR matrix and `PrivateView` in the core; CLI and public TUI renderers refuse slots (`render_document` now returns a `Result`); `render_private_view` draws a complete view with QR half blocks or a dimmed fallback; `PrivateTerminal` clears the terminal when the screen is left, and the next frame is a full redraw; errors name only slot IDs; on-screen text is never copied by wrapping or console checks, and QR rows are built at exact capacity and zeroized; Installer `project_private`, with QR parity against the Installer TUI. Assisted-by: AI.
 - `Widget::Progress` with an ASCII bar; on the Installer running screen, the hardware action and the warning not to switch off are pinned in the footer while steps and log lines scroll. Assisted-by: AI.
