@@ -77,6 +77,12 @@ pub struct LineOptions<'a> {
     /// Terminal width for a QR code in a private view; `None` or too narrow
     /// writes its public fallback instead.
     pub columns: Option<usize>,
+    /// When set, a line of paragraph text (text, muted text, warnings) that
+    /// cannot be printed, or that reads like a numbered choice, is replaced
+    /// by this public placeholder instead of refusing the document. Only for
+    /// documents that ask for no decision: a hidden line must never be part
+    /// of what a person confirms.
+    pub hidden_line: Option<&'a str>,
 }
 
 /// Why a private view was not written.
@@ -225,13 +231,26 @@ fn lay_out<'v>(
         let continuation = " ".repeat(prefix.chars().count());
         for (index, part) in text.split('\n').enumerate() {
             let lead = if index == 0 { prefix } else { &continuation };
+            let mut line = format!("{indent}{lead}{part}");
+            if let Some(hidden) = options.hidden_line {
+                if !is_printable_line(part) || (options.numbered && looks_like_choice(&line)) {
+                    line = format!("{indent}{lead}{hidden}");
+                }
+            } else {
+                single(part)?;
+            }
             lines.push(Out::Line {
-                text: format!("{indent}{lead}{}", single(part)?),
+                text: line,
                 choice: false,
             });
         }
         Ok(())
     };
+    if let Some(hidden) = options.hidden_line {
+        if looks_like_choice(single(hidden)?) {
+            return Err(DocumentRenderError::AmbiguousChoice.into());
+        }
+    }
     push(single(document.title())?.to_owned(), false, &mut lines);
     let mut number = 0;
     for entry in document
@@ -463,6 +482,7 @@ mod tests {
             numbered: true,
             focused_choice: Some("ack"),
             columns,
+            hidden_line: None,
         };
         let mut out = Vec::new();
         write_private_view(
@@ -623,6 +643,61 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_line_replaces_only_unprintable_paragraph_lines() {
+        let labels = Labels::english();
+        let options = LineOptions {
+            numbered: true,
+            hidden_line: Some("[line not shown]"),
+            ..LineOptions::default()
+        };
+        let document = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Group {
+                id: "g".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Muted {
+                        id: "a".into(),
+                        text: "1) error: no such device\nkept\n\u{1b}[31mred".into(),
+                    },
+                    Widget::Warning {
+                        id: "b".into(),
+                        text: "Touch the security key".into(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            render_document_lines(&document, &labels, &options).unwrap(),
+            "T\n[line not shown]\nkept\n[line not shown]\nWarning: Touch the security key\n"
+        );
+        // Anything but paragraph text is still refused.
+        let step = one(Widget::Step {
+            id: "s".into(),
+            label: "Copy\u{1b}[2J".into(),
+            state: StepState::Started,
+        });
+        assert_eq!(
+            render_document_lines(&step, &labels, &options),
+            Err(DocumentRenderError::UnsupportedControl)
+        );
+        // A placeholder must itself be printable and not read like a choice.
+        let text = one(Widget::Text {
+            id: "t".into(),
+            text: "x".into(),
+        });
+        for hidden in ["2) hidden", "\u{1b}[2J"] {
+            let options = LineOptions {
+                hidden_line: Some(hidden),
+                ..options
+            };
+            assert!(render_document_lines(&text, &labels, &options).is_err());
+        }
+    }
+
+    #[test]
     fn paragraphs_are_split_and_cannot_fake_a_numbered_choice() {
         let labels = Labels::english();
         let warning = one(Widget::Warning {
@@ -691,6 +766,7 @@ mod tests {
             numbered: true,
             focused_choice: Some("c"),
             columns: None,
+            hidden_line: None,
         };
         assert_eq!(
             render_document_lines(&doc("Blocked"), &Labels::english(), &options).unwrap(),
