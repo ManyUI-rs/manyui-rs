@@ -278,6 +278,25 @@ fn lay_out<'v>(
                 };
                 push(text, false, &mut lines)
             }
+            Widget::Step { label, state, .. } => push(
+                format!("{indent}{} {}", state.mark(), single(label)?),
+                false,
+                &mut lines,
+            ),
+            Widget::Elapsed {
+                label,
+                seconds,
+                running,
+                frame,
+                ..
+            } => push(
+                format!(
+                    "{indent}{}",
+                    manyui_core::elapsed_text(single(label)?, *seconds, *running, *frame)
+                ),
+                false,
+                &mut lines,
+            ),
             Widget::Slot { id } => {
                 let content = view
                     .and_then(|view| view.slot(id))
@@ -387,7 +406,7 @@ fn write_on_screen(
 
 #[cfg(test)]
 mod tests {
-    use manyui_core::{OnScreen, PrivateView};
+    use manyui_core::{OnScreen, PrivateView, StepState};
 
     fn notice(key: &str) -> PrivateView {
         let document = Document::new(
@@ -521,6 +540,24 @@ mod tests {
                 },
                 LineOptions::default(),
             ),
+            (
+                Widget::Step {
+                    id: "s".into(),
+                    label: "Copy\n[x] Verify".into(),
+                    state: StepState::Started,
+                },
+                LineOptions::default(),
+            ),
+            (
+                Widget::Elapsed {
+                    id: "e".into(),
+                    label: "Elapsed\u{1b}[2J".into(),
+                    seconds: 1,
+                    running: true,
+                    frame: 0,
+                },
+                LineOptions::default(),
+            ),
         ] {
             assert_eq!(
                 refused(widget, &options),
@@ -529,6 +566,49 @@ mod tests {
         }
         assert!(!is_printable_line("Type S1\u{1b}[8m: "));
         assert!(is_printable_line("Type S1: "));
+    }
+
+    #[test]
+    fn steps_and_elapsed_time_are_plain_lines() {
+        let document = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Group {
+                id: "g".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Step {
+                        id: "a".into(),
+                        label: "Copy".into(),
+                        state: StepState::Done,
+                    },
+                    Widget::Step {
+                        id: "b".into(),
+                        label: "Verify".into(),
+                        state: StepState::Failed,
+                    },
+                    Widget::Elapsed {
+                        id: "e".into(),
+                        label: "Elapsed".into(),
+                        seconds: 125,
+                        running: true,
+                        frame: 6,
+                    },
+                    Widget::Elapsed {
+                        id: "f".into(),
+                        label: "Total".into(),
+                        seconds: 9,
+                        running: false,
+                        frame: 0,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            render_document_with_labels(&document, &Labels::english()).unwrap(),
+            "T\n[x] Copy\n[!] Verify\n- Elapsed: 2:05\nTotal: 0:09\n"
+        );
     }
 
     #[test]

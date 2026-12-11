@@ -317,6 +317,30 @@ pub(crate) fn rows<'a>(
                     None,
                     RowKind::Normal,
                 ),
+                Widget::Step { label, state, .. } => (
+                    format!("{indent}{} {label}", state.mark()),
+                    None,
+                    // A failed step stays distinguishable without colour.
+                    if *state == manyui_core::StepState::Failed {
+                        RowKind::Warning
+                    } else {
+                        RowKind::Normal
+                    },
+                ),
+                Widget::Elapsed {
+                    label,
+                    seconds,
+                    running,
+                    frame,
+                    ..
+                } => (
+                    format!(
+                        "{indent}{}",
+                        manyui_core::elapsed_text(label, *seconds, *running, *frame)
+                    ),
+                    None,
+                    RowKind::Normal,
+                ),
                 Widget::Progress {
                     label,
                     done,
@@ -387,6 +411,41 @@ pub(crate) fn rows<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_step_is_a_warning_and_elapsed_time_is_text() {
+        // The first row's text and whether it is drawn as a warning.
+        fn first(widget: Widget) -> (String, bool) {
+            let document = Document::new("s".into(), "T".into(), widget).unwrap();
+            let presentation = Presentation::console(Labels::english(), Theme::plain());
+            let rows = rows(&document.display_entries(), &presentation, None, None).unwrap();
+            (
+                rows[0].text.to_string(),
+                matches!(rows[0].kind, RowKind::Warning),
+            )
+        }
+        let step = |state| Widget::Step {
+            id: "a".into(),
+            label: "Copy".into(),
+            state,
+        };
+        assert_eq!(
+            first(step(manyui_core::StepState::Failed)),
+            ("[!] Copy".to_owned(), true)
+        );
+        assert_eq!(
+            first(step(manyui_core::StepState::Done)),
+            ("[x] Copy".to_owned(), false)
+        );
+        let elapsed = Widget::Elapsed {
+            id: "e".into(),
+            label: "Elapsed".into(),
+            seconds: 61,
+            running: true,
+            frame: 3,
+        };
+        assert_eq!(first(elapsed), ("\\ Elapsed: 1:01".to_owned(), false));
+    }
 
     #[test]
     fn muted_text_is_dim_without_colour() {

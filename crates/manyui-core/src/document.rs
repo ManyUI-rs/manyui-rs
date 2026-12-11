@@ -130,6 +130,54 @@ pub enum Widget {
         total: Option<u64>,
         unit: Option<String>,
     },
+    /// A step of a running operation and its state. Text renderers mark it
+    /// `[ ]`, `[x]` or `[!]`; a failed step is drawn like a warning.
+    Step {
+        id: String,
+        label: String,
+        state: StepState,
+    },
+    /// Time elapsed in a running operation. While `running`, text renderers
+    /// draw an activity indicator from `frame`, which the product advances
+    /// (`| / - \`); a graphical renderer may animate its own.
+    Elapsed {
+        id: String,
+        label: String,
+        seconds: u64,
+        running: bool,
+        frame: u8,
+    },
+}
+
+/// The state of a [`Widget::Step`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepState {
+    Started,
+    Done,
+    Failed,
+}
+
+impl StepState {
+    /// The text mark: `[ ]`, `[x]` or `[!]`.
+    pub fn mark(self) -> &'static str {
+        match self {
+            Self::Started => "[ ]",
+            Self::Done => "[x]",
+            Self::Failed => "[!]",
+        }
+    }
+}
+
+/// The text of an elapsed time, as `label: m:ss`, preceded by an activity
+/// indicator (`| / - \`, chosen by `frame`) while running.
+pub fn elapsed_text(label: &str, seconds: u64, running: bool, frame: u8) -> String {
+    let time = format!("{label}: {}:{:02}", seconds / 60, seconds % 60);
+    if running {
+        let spinner = ['|', '/', '-', '\\'][usize::from(frame % 4)];
+        format!("{spinner} {time}")
+    } else {
+        time
+    }
 }
 
 impl Widget {
@@ -142,6 +190,8 @@ impl Widget {
             | Self::Field { id, .. }
             | Self::Check { id, .. }
             | Self::Progress { id, .. }
+            | Self::Step { id, .. }
+            | Self::Elapsed { id, .. }
             | Self::Slot { id } => id,
             Self::Choice(choice) => &choice.id,
         }
@@ -262,6 +312,8 @@ impl Document {
                     | Widget::Field { .. }
                     | Widget::Check { .. }
                     | Widget::Progress { .. }
+                    | Widget::Step { .. }
+                    | Widget::Elapsed { .. }
                     | Widget::Slot { .. } => None,
                 })
                 .collect(),
