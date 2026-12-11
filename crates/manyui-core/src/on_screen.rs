@@ -99,6 +99,16 @@ impl OnScreen {
     }
 }
 
+/// Bidirectional formatting characters, which can reorder what a terminal
+/// shows (U+202A–U+202E, U+2066–U+2069, U+200E, U+200F, U+061C). Renderers
+/// refuse them like control characters.
+pub fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+    )
+}
+
 /// Quiet zone around a QR matrix drawn in half blocks, in modules.
 pub const QR_QUIET_ZONE: usize = 2;
 

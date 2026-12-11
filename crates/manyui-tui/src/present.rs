@@ -265,7 +265,9 @@ pub(crate) fn rows<'a>(
             result.push(match content.expose_for_display() {
                 Exposed::Text(text) => {
                     if text.chars().any(|c| {
-                        c.is_control() || (presentation.console_font && !console_unchanged(c))
+                        c.is_control()
+                            || manyui_core::is_bidi_control(c)
+                            || (presentation.console_font && !console_unchanged(c))
                     }) {
                         return Err(RenderError::UnsupportedOnScreenText);
                     }

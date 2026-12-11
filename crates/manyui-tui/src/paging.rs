@@ -209,7 +209,10 @@ fn render(
     let width = usize::from(area.width - 2);
     let height = usize::from(area.height - 2);
     let title = presentation.title(document);
-    if title.chars().any(char::is_control) {
+    if title
+        .chars()
+        .any(|ch| ch.is_control() || manyui_core::is_bidi_control(ch))
+    {
         return Err(RenderError::UnsupportedControl);
     }
     if Line::from(title.as_str()).width() > width {
@@ -219,11 +222,11 @@ fn render(
     let footer_entries = document.footer_entries();
     let rows = present::rows(&entries, presentation, focused_choice, view)?;
     let footer_rows = present::rows(&footer_entries, presentation, focused_choice, view)?;
-    if rows
-        .iter()
-        .chain(&footer_rows)
-        .any(|row| row.text.chars().any(|ch| ch.is_control() && ch != '\n'))
-    {
+    if rows.iter().chain(&footer_rows).any(|row| {
+        row.text
+            .chars()
+            .any(|ch| (ch.is_control() && ch != '\n') || manyui_core::is_bidi_control(ch))
+    }) {
         return Err(RenderError::UnsupportedControl);
     }
     let focus_index = match focused_choice {

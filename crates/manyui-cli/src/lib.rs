@@ -56,9 +56,14 @@ pub enum DocumentRenderError {
     /// in a log, a pipe or a history, so it is refused (MUI-018). Use
     /// [`write_private_view`] where the caller has decided it may be shown.
     OnScreenOnly,
-    /// Text holds a control character (other than a line break), which could
-    /// drive the terminal; nothing is written.
+    /// Text holds a control or bidirectional formatting character, which
+    /// could drive or reorder the terminal, or a line break outside
+    /// paragraph text; nothing is written.
     UnsupportedControl,
+    /// With numbered choices, a line that is not a choice reads like one
+    /// (`2) …`), so a typed number could seem to mean something else;
+    /// nothing is written.
+    AmbiguousChoice,
 }
 
 /// How a document is laid out as lines.
@@ -108,9 +113,12 @@ pub fn render_document_lines(
     labels: &Labels<'_>,
     options: &LineOptions<'_>,
 ) -> Result<String, DocumentRenderError> {
-    check(document, None)?;
+    let lines = lay_out(document, None, labels, options).map_err(|error| match error {
+        LayoutError::Render(error) => error,
+        LayoutError::OnScreenText => DocumentRenderError::OnScreenOnly,
+    })?;
     let mut out = Vec::new();
-    write_entries(&mut out, document, None, labels, options).expect("writing to memory");
+    write_lines(&mut out, &lines, options).expect("writing to memory");
     Ok(String::from_utf8(out).expect("UTF-8 text"))
 }
 
@@ -118,77 +126,104 @@ pub fn render_document_lines(
 /// building a copy of that content. The caller decides beforehand that it may
 /// be shown there (for example only when standard output is a terminal, after
 /// the product's warning that it stays in the terminal's history). Everything
-/// is checked before the first byte is written. The writer's own buffers (a
-/// `LineWriter`, the terminal) keep copies that are not zeroized.
+/// is laid out and checked before the first byte is written. The writer's own
+/// buffers (a `LineWriter`, the terminal) keep copies that are not zeroized.
 pub fn write_private_view(
     out: &mut impl Write,
     view: &PrivateView,
     labels: &Labels<'_>,
     options: &LineOptions<'_>,
 ) -> Result<(), PrivateWriteError> {
-    check(view.document(), Some(view)).map_err(PrivateWriteError::Render)?;
-    for entry in view.document().display_entries() {
-        if let Widget::Slot { id } = entry.widget {
-            if let Some(Exposed::Text(text)) = view.slot(id).map(OnScreen::expose_for_display) {
-                if text.chars().any(char::is_control) {
-                    return Err(PrivateWriteError::UnsupportedOnScreenText);
-                }
-            }
-        }
-    }
-    write_entries(out, view.document(), Some(view), labels, options)?;
+    let lines =
+        lay_out(view.document(), Some(view), labels, options).map_err(|error| match error {
+            LayoutError::Render(error) => PrivateWriteError::Render(error),
+            LayoutError::OnScreenText => PrivateWriteError::UnsupportedOnScreenText,
+        })?;
+    write_lines(out, &lines, options)?;
     Ok(())
 }
 
-/// Refuse slots without a view and control characters in public text.
-fn check(document: &Document, view: Option<&PrivateView>) -> Result<(), DocumentRenderError> {
-    let controls = |text: &str| text.chars().any(|c| c.is_control() && c != '\n');
-    if controls(document.title()) {
-        return Err(DocumentRenderError::UnsupportedControl);
-    }
-    for entry in document
-        .display_entries()
-        .into_iter()
-        .chain(document.footer_entries())
-    {
-        let public = match entry.widget {
-            Widget::Slot { id } => match view.and_then(|view| view.slot(id)) {
-                Some(content) => match content.expose_for_display() {
-                    Exposed::Text(_) => "",
-                    Exposed::Matrix { fallback, .. } => fallback,
-                },
-                None => return Err(DocumentRenderError::OnScreenOnly),
-            },
-            Widget::Group { label, .. } => label,
-            Widget::Text { text, .. }
-            | Widget::Muted { text, .. }
-            | Widget::Warning { text, .. } => text,
-            Widget::Field { label, value, .. } => {
-                if let manyui_core::FieldValue::Known(value) = value {
-                    if controls(value) {
-                        return Err(DocumentRenderError::UnsupportedControl);
-                    }
-                }
-                label
-            }
-            Widget::Check { label, .. } | Widget::Progress { label, .. } => label,
-            Widget::Choice(choice) => &choice.label,
-        };
-        if controls(public) {
-            return Err(DocumentRenderError::UnsupportedControl);
-        }
-    }
-    Ok(())
+/// Whether `text` can be printed as one line: no control character (a line
+/// break included) and no bidirectional formatting character. A frontend
+/// checks the prompts it prints itself with it.
+pub fn is_printable_line(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| c.is_control() || manyui_core::is_bidi_control(c))
 }
 
-fn write_entries(
-    out: &mut impl Write,
+/// The shape of a numbered choice after leading spaces: `2) …` or `> 2) …`.
+fn looks_like_choice(line: &str) -> bool {
+    let rest = line.trim_start_matches(' ');
+    let rest = rest
+        .strip_prefix("> ")
+        .unwrap_or(rest)
+        .trim_start_matches(' ');
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    digits > 0 && rest[digits..].starts_with(')')
+}
+
+enum LayoutError {
+    Render(DocumentRenderError),
+    OnScreenText,
+}
+
+impl From<DocumentRenderError> for LayoutError {
+    fn from(error: DocumentRenderError) -> Self {
+        Self::Render(error)
+    }
+}
+
+/// One printed line: public text, or content shown on screen only.
+enum Out<'v> {
+    Line {
+        text: String,
+        choice: bool,
+    },
+    OnScreen {
+        indent: String,
+        content: &'v OnScreen,
+    },
+}
+
+/// Lay the document out as lines and check every one before anything is
+/// written: control and bidirectional characters are refused, a line break is
+/// allowed only in paragraph text (text, muted text, warnings), which is split
+/// into lines; with numbered choices, no other line may read like a choice.
+fn lay_out<'v>(
     document: &Document,
-    view: Option<&PrivateView>,
+    view: Option<&'v PrivateView>,
     labels: &Labels<'_>,
     options: &LineOptions<'_>,
-) -> std::io::Result<()> {
-    writeln!(out, "{}", document.title())?;
+) -> Result<Vec<Out<'v>>, LayoutError> {
+    fn single(text: &str) -> Result<&str, DocumentRenderError> {
+        if is_printable_line(text) {
+            Ok(text)
+        } else {
+            Err(DocumentRenderError::UnsupportedControl)
+        }
+    }
+    let mut lines = Vec::new();
+    let push = |text: String, choice: bool, lines: &mut Vec<Out<'v>>| {
+        lines.push(Out::Line { text, choice });
+    };
+    // Paragraph text: one line per line break, continuation lines aligned.
+    let paragraph = |indent: &str,
+                     prefix: &str,
+                     text: &str,
+                     lines: &mut Vec<Out<'v>>|
+     -> Result<(), DocumentRenderError> {
+        let continuation = " ".repeat(prefix.chars().count());
+        for (index, part) in text.split('\n').enumerate() {
+            let lead = if index == 0 { prefix } else { &continuation };
+            lines.push(Out::Line {
+                text: format!("{indent}{lead}{}", single(part)?),
+                choice: false,
+            });
+        }
+        Ok(())
+    };
+    push(single(document.title())?.to_owned(), false, &mut lines);
     let mut number = 0;
     for entry in document
         .display_entries()
@@ -197,20 +232,34 @@ fn write_entries(
     {
         let indent = "  ".repeat(entry.depth);
         match entry.widget {
-            Widget::Group { label, .. } => writeln!(out, "{indent}{label}")?,
+            Widget::Group { label, .. } => {
+                push(format!("{indent}{}", single(label)?), false, &mut lines)
+            }
             Widget::Text { text, .. } | Widget::Muted { text, .. } => {
-                writeln!(out, "{indent}{text}")?
+                paragraph(&indent, "", text, &mut lines)?
             }
-            Widget::Warning { text, .. } if labels.warning.is_empty() => {
-                writeln!(out, "{indent}{text}")?
+            Widget::Warning { text, .. } => {
+                let prefix = if labels.warning.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}: ", single(labels.warning)?)
+                };
+                paragraph(&indent, &prefix, text, &mut lines)?
             }
-            Widget::Warning { text, .. } => writeln!(out, "{indent}{}: {text}", labels.warning)?,
-            Widget::Field { label, value, .. } => {
-                writeln!(out, "{indent}{label}: {}", value.display(labels))?
-            }
-            Widget::Check { label, state, .. } => {
-                writeln!(out, "{indent}{label}: {}", state.display(labels))?
-            }
+            Widget::Field { label, value, .. } => push(
+                format!(
+                    "{indent}{}: {}",
+                    single(label)?,
+                    single(value.display(labels))?
+                ),
+                false,
+                &mut lines,
+            ),
+            Widget::Check { label, state, .. } => push(
+                format!("{indent}{}: {}", single(label)?, state.display(labels)),
+                false,
+                &mut lines,
+            ),
             Widget::Progress {
                 label,
                 done,
@@ -218,38 +267,79 @@ fn write_entries(
                 unit,
                 ..
             } => {
-                let amount = manyui_core::progress_amount(*done, *total, unit.as_deref());
-                if label.is_empty() {
-                    writeln!(out, "{indent}{amount}")?
-                } else {
-                    writeln!(out, "{indent}{label}: {amount}")?
+                if let Some(unit) = unit {
+                    single(unit)?;
                 }
+                let amount = manyui_core::progress_amount(*done, *total, unit.as_deref());
+                let text = if label.is_empty() {
+                    format!("{indent}{amount}")
+                } else {
+                    format!("{indent}{}: {amount}", single(label)?)
+                };
+                push(text, false, &mut lines)
             }
             Widget::Slot { id } => {
-                // Checked before writing: a view holds every slot.
-                let Some(content) = view.and_then(|view| view.slot(id)) else {
-                    continue;
-                };
-                write_on_screen(out, &indent, content, options)?;
+                let content = view
+                    .and_then(|view| view.slot(id))
+                    .ok_or(DocumentRenderError::OnScreenOnly)?;
+                match content.expose_for_display() {
+                    Exposed::Text(text) => {
+                        if !is_printable_line(text) {
+                            return Err(LayoutError::OnScreenText);
+                        }
+                    }
+                    Exposed::Matrix { fallback, .. } => {
+                        single(fallback)?;
+                    }
+                }
+                lines.push(Out::OnScreen { indent, content });
             }
             Widget::Choice(choice) => {
                 number += 1;
                 let suffix = if choice.enabled {
                     String::new()
                 } else {
-                    format!(" [{}]", labels.unavailable)
+                    format!(" [{}]", single(labels.unavailable)?)
                 };
-                if options.numbered {
+                let label = single(&choice.label)?;
+                let text = if options.numbered {
                     let marker = if options.focused_choice == Some(choice.id.as_str()) {
                         "> "
                     } else {
                         "  "
                     };
-                    writeln!(out, "{indent}{marker}{number}) {}{suffix}", choice.label)?
+                    format!("{indent}{marker}{number}) {label}{suffix}")
                 } else {
-                    writeln!(out, "{indent}- {} ({}){suffix}", choice.label, choice.id)?
-                }
+                    format!("{indent}- {label} ({}){suffix}", single(&choice.id)?)
+                };
+                push(text, true, &mut lines)
             }
+        }
+    }
+    if options.numbered {
+        let ambiguous = lines.iter().any(|line| match line {
+            Out::Line { text, choice } => !choice && looks_like_choice(text),
+            Out::OnScreen { content, .. } => match content.expose_for_display() {
+                Exposed::Text(text) => looks_like_choice(text),
+                Exposed::Matrix { fallback, .. } => looks_like_choice(fallback),
+            },
+        });
+        if ambiguous {
+            return Err(DocumentRenderError::AmbiguousChoice.into());
+        }
+    }
+    Ok(lines)
+}
+
+fn write_lines(
+    out: &mut impl Write,
+    lines: &[Out<'_>],
+    options: &LineOptions<'_>,
+) -> std::io::Result<()> {
+    for line in lines {
+        match line {
+            Out::Line { text, .. } => writeln!(out, "{text}")?,
+            Out::OnScreen { indent, content } => write_on_screen(out, indent, content, options)?,
         }
     }
     Ok(())
@@ -382,6 +472,89 @@ mod tests {
             Err(PrivateWriteError::UnsupportedOnScreenText)
         ));
         assert!(out.is_empty(), "nothing written before refusing");
+    }
+
+    fn one(widget: Widget) -> Document {
+        Document::new("s".into(), "T".into(), widget).unwrap()
+    }
+
+    fn numbered() -> LineOptions<'static> {
+        LineOptions {
+            numbered: true,
+            ..LineOptions::default()
+        }
+    }
+
+    #[test]
+    fn every_printed_field_is_checked_before_writing() {
+        let labels = Labels::english();
+        let refused = |widget: Widget, options: &LineOptions<'_>| {
+            render_document_lines(&one(widget), &labels, options)
+        };
+        let choice = |id: &str, label: &str| {
+            Widget::Choice(Choice {
+                id: id.into(),
+                label: label.into(),
+                enabled: true,
+            })
+        };
+        // Escapes in a progress unit, a choice ID, a bidi override, a line
+        // break in a label (a hardware-supplied disk model faking a line).
+        for (widget, options) in [
+            (
+                Widget::Progress {
+                    id: "p".into(),
+                    label: "Copy".into(),
+                    done: 1,
+                    total: Some(2),
+                    unit: Some("paths\u{1b}]0;x\u{7}".into()),
+                },
+                LineOptions::default(),
+            ),
+            (choice("a\u{1b}[2J", "A"), LineOptions::default()),
+            (choice("a", "EXAMPLE \u{202E}DSS"), numbered()),
+            (choice("a", "X\n> 2) EXAMPLE SSD"), numbered()),
+            (
+                Widget::Text {
+                    id: "t".into(),
+                    text: "left \u{2067}right".into(),
+                },
+                LineOptions::default(),
+            ),
+        ] {
+            assert_eq!(
+                refused(widget, &options),
+                Err(DocumentRenderError::UnsupportedControl)
+            );
+        }
+        assert!(!is_printable_line("Type S1\u{1b}[8m: "));
+        assert!(is_printable_line("Type S1: "));
+    }
+
+    #[test]
+    fn paragraphs_are_split_and_cannot_fake_a_numbered_choice() {
+        let labels = Labels::english();
+        let warning = one(Widget::Warning {
+            id: "w".into(),
+            text: "First line\nsecond line".into(),
+        });
+        assert_eq!(
+            render_document_lines(&warning, &labels, &numbered()).unwrap(),
+            "T\nWarning: First line\n         second line\n"
+        );
+        for text in ["2) EXAMPLE SSD", "Model\n> 2) EXAMPLE SSD", "  12) x"] {
+            let doc = one(Widget::Text {
+                id: "t".into(),
+                text: text.into(),
+            });
+            assert_eq!(
+                render_document_lines(&doc, &labels, &numbered()),
+                Err(DocumentRenderError::AmbiguousChoice),
+                "{text:?}"
+            );
+            // Without numbers, nothing can be mistaken for one.
+            assert!(render_document_lines(&doc, &labels, &LineOptions::default()).is_ok());
+        }
     }
 
     #[test]

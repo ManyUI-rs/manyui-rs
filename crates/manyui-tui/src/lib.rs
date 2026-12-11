@@ -224,10 +224,15 @@ pub fn render_document_with_labels(
     }
     let height = usize::from(area.height - 2);
     let width = usize::from(area.width - 2);
-    if document.title().chars().any(char::is_control)
-        || rows
-            .iter()
-            .any(|row| row.text.chars().any(char::is_control))
+    if document
+        .title()
+        .chars()
+        .any(|ch| ch.is_control() || manyui_core::is_bidi_control(ch))
+        || rows.iter().any(|row| {
+            row.text
+                .chars()
+                .any(|ch| ch.is_control() || manyui_core::is_bidi_control(ch))
+        })
     {
         return Err(RenderError::UnsupportedControl);
     }
