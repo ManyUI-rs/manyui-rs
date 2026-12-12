@@ -64,6 +64,8 @@ pub enum IntentError {
     UnknownItem,
     /// Toggling a row that is not expandable.
     NotExpandable,
+    /// Asking for the parent of a row at depth 0.
+    NoParent,
     /// A sort column beyond the table's columns.
     UnknownColumn,
     /// A need on a collection that is not windowed, empty, longer than
@@ -118,9 +120,13 @@ impl Document {
                     return Err(IntentError::NotExpandable);
                 }
             }
-            (ItemAction::Parent(item), Widget::Tree { .. }) => {
-                if !held(item) {
-                    return Err(IntentError::UnknownItem);
+            (ItemAction::Parent(item), Widget::Tree { rows, .. }) => {
+                let row = rows
+                    .iter()
+                    .find(|row| row.id == *item)
+                    .ok_or(IntentError::UnknownItem)?;
+                if row.depth == 0 {
+                    return Err(IntentError::NoParent);
                 }
             }
             (ItemAction::Sort { column, .. }, Widget::Table { columns, .. }) => {
@@ -158,11 +164,11 @@ mod tests {
             header: "Name".into(),
             align: Align::Start,
         };
-        let row = |id: &str, expandable| TreeRow {
+        let row = |id: &str, depth, expandable| TreeRow {
             id: id.into(),
-            depth: 0,
+            depth,
             expandable,
-            expanded: false,
+            expanded: expandable,
             cells: vec![id.into()],
         };
         Document::new(
@@ -194,7 +200,7 @@ mod tests {
                     Widget::Tree {
                         id: "tree".into(),
                         columns: vec![column.clone()],
-                        rows: vec![row("docs", true), row("a.txt", false)],
+                        rows: vec![row("docs", 0, true), row("a.txt", 1, false)],
                         window: Some(Window {
                             offset: 0,
                             total: 100,
@@ -314,6 +320,10 @@ mod tests {
             (
                 intent("tree", ItemAction::Parent("b.txt".into())),
                 IntentError::UnknownItem,
+            ),
+            (
+                intent("tree", ItemAction::Parent("docs".into())),
+                IntentError::NoParent,
             ),
             (
                 intent("table", ItemAction::Parent("docs".into())),

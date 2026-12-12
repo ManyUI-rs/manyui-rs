@@ -42,6 +42,8 @@ pub struct ListFocus {
     /// The host's `focused` in the last revision seen.
     host: Option<String>,
     block: u32,
+    /// The focused item the adapter last drew, confirmed by `shown`.
+    seen: Option<String>,
 }
 
 /// The rows of a tree or table seen by position.
@@ -136,6 +138,7 @@ impl ListFocus {
             pending: None,
             host: rows.focused.map(str::to_owned),
             block: NEED_BLOCK,
+            seen: None,
         })
     }
 
@@ -162,6 +165,14 @@ impl ListFocus {
     /// The position focus waits for after a `Need`, if any.
     pub fn pending(&self) -> Option<u64> {
         self.pending
+    }
+
+    /// The adapter has drawn the current focus, scrolled into view. Only
+    /// then may `Activate` act on it: focus that moved since, by a key or a
+    /// revision, is not activated until drawn (MUI-029). Call it after each
+    /// draw, never on a timer.
+    pub fn shown(&mut self) {
+        self.seen = self.item.clone();
     }
 
     /// Follow a new revision of the screen (MUI-027), in order:
@@ -244,7 +255,14 @@ impl ListFocus {
             ListKey::PageDown => current.map_or(0, |p| p.saturating_add(page).min(last)),
             ListKey::Home => 0,
             ListKey::End => last,
-            ListKey::Activate => return self.item.clone().map(ItemAction::Activate),
+            // Never activate a focus the person has not seen drawn.
+            ListKey::Activate => {
+                return self
+                    .item
+                    .clone()
+                    .filter(|_| self.item == self.seen)
+                    .map(ItemAction::Activate)
+            }
             ListKey::SortNext | ListKey::SortReverse => {
                 if rows.tree.is_some() || rows.columns == 0 {
                     return None;
@@ -335,6 +353,8 @@ pub struct TileFocus {
     item: Option<String>,
     /// The host's `selected` in the last revision seen.
     host: Option<String>,
+    /// The selected tile the adapter last drew, confirmed by `shown`.
+    seen: Option<String>,
 }
 
 fn tiles_of<'a>(document: &'a Document, widget: &str) -> Option<(&'a [Tile], Option<&'a str>)> {
@@ -386,6 +406,7 @@ impl TileFocus {
             widget: widget.to_owned(),
             item: selected.map(str::to_owned),
             host: selected.map(str::to_owned),
+            seen: None,
         })
     }
 
@@ -396,6 +417,12 @@ impl TileFocus {
     /// The selected tile, which the last document holds.
     pub fn selected(&self) -> Option<&str> {
         self.item.as_deref()
+    }
+
+    /// The adapter has drawn the current selection; only then may
+    /// `Activate` act on it, as for [`ListFocus::shown`].
+    pub fn shown(&mut self) {
+        self.seen = self.item.clone();
     }
 
     /// Follow a new revision: a host `selected` that changed, else the same
@@ -427,7 +454,10 @@ impl TileFocus {
             .as_deref()
             .and_then(|item| tiles.iter().find(|tile| tile.id == item));
         let action = match key {
-            TileKey::Activate => ItemAction::Activate(current?.id.clone()),
+            TileKey::Activate if self.item == self.seen => {
+                ItemAction::Activate(current?.id.clone())
+            }
+            TileKey::Activate => return None,
             TileKey::Back => ItemAction::Back,
             _ => {
                 // Nothing selected yet: an arrow selects the first tile.
@@ -701,6 +731,8 @@ mod tests {
             action(focus.handle(&document, ListKey::Left, 1)),
             Some(ItemAction::Parent("pics".into()))
         );
+        assert_eq!(action(focus.handle(&document, ListKey::Activate, 1)), None);
+        focus.shown();
         assert_eq!(
             action(focus.handle(&document, ListKey::Activate, 1)),
             Some(ItemAction::Activate("pics".into()))
@@ -767,6 +799,7 @@ mod tests {
         let first = focus.handle(&document, ListKey::Down, 1).unwrap();
         let second = focus.handle(&document, ListKey::Down, 1).unwrap();
         assert!(second.supersedes(&first));
+        focus.shown();
         let activate = focus.handle(&document, ListKey::Activate, 1).unwrap();
         assert!(!activate.supersedes(&second));
         assert!(!second.supersedes(&activate));
@@ -847,10 +880,8 @@ mod tests {
         assert_eq!(press(TileKey::Up), None);
         assert_eq!(press(TileKey::Left), Some(ItemAction::Select("a".into())));
         assert_eq!(press(TileKey::Left), None);
-        assert_eq!(
-            press(TileKey::Activate),
-            Some(ItemAction::Activate("a".into()))
-        );
+        // Not drawn yet since it moved: not activated.
+        assert_eq!(press(TileKey::Activate), None);
         assert_eq!(press(TileKey::Back), Some(ItemAction::Back));
         assert_eq!(focus.selected(), Some("a"));
     }
@@ -882,5 +913,66 @@ mod tests {
         assert_eq!(focus.selected(), Some("c"));
         focus.rebase(&tiles(Some("b"), 3));
         assert_eq!(focus.selected(), Some("b"));
+    }
+
+    #[test]
+    fn enter_never_activates_a_focus_not_yet_drawn() {
+        let rows = [("a", 0, false, false), ("b", 0, false, false)];
+        let first = tree(&rows, 0, 2, 1, None);
+        let mut focus = ListFocus::new(&first, "t").unwrap();
+        // Not drawn at all yet.
+        assert_eq!(action(focus.handle(&first, ListKey::Activate, 1)), None);
+        focus.shown();
+        assert_eq!(
+            action(focus.handle(&first, ListKey::Activate, 1)),
+            Some(ItemAction::Activate("a".into()))
+        );
+        // The host moves focus in a revision; Enter right after it does
+        // nothing until the new focus is drawn.
+        let moved = tree(&rows, 0, 2, 2, Some("b"));
+        focus.rebase(&moved);
+        assert_eq!(focus.focused_item(), Some("b"));
+        assert_eq!(action(focus.handle(&moved, ListKey::Activate, 1)), None);
+        focus.shown();
+        assert_eq!(
+            action(focus.handle(&moved, ListKey::Activate, 1)),
+            Some(ItemAction::Activate("b".into()))
+        );
+        // A key queued before the redraw: Up then Enter.
+        focus.handle(&moved, ListKey::Up, 1);
+        assert_eq!(action(focus.handle(&moved, ListKey::Activate, 1)), None);
+        // A gone item replaced by the row at its position: not activated
+        // either.
+        focus.handle(&moved, ListKey::Down, 1);
+        focus.shown();
+        let gone = tree(
+            &[("a", 0, false, false), ("c", 0, false, false)],
+            0,
+            2,
+            3,
+            None,
+        );
+        focus.rebase(&gone);
+        assert_eq!(focus.focused_item(), Some("c"));
+        assert_eq!(action(focus.handle(&gone, ListKey::Activate, 1)), None);
+    }
+
+    #[test]
+    fn a_tile_selected_by_the_host_is_not_activated_before_drawn() {
+        let document = tiles(Some("a"), 1);
+        let mut focus = TileFocus::new(&document, "map").unwrap();
+        focus.shown();
+        assert_eq!(
+            action(focus.handle(&document, TileKey::Activate)),
+            Some(ItemAction::Activate("a".into()))
+        );
+        let moved = tiles(Some("b"), 2);
+        focus.rebase(&moved);
+        assert_eq!(action(focus.handle(&moved, TileKey::Activate)), None);
+        focus.shown();
+        assert_eq!(
+            action(focus.handle(&moved, TileKey::Activate)),
+            Some(ItemAction::Activate("b".into()))
+        );
     }
 }

@@ -18,6 +18,10 @@
 
 ### Added
 
+- Fixes from Installer's review of 270c02a:
+  - Enter never activates a focus the person has not seen. `ListFocus::shown` and `TileFocus::shown` record the focus the adapter last drew, scrolled into view, and `Activate` acts only while focus is still on it. Focus moved by a revision (host focus, a vanished item, a need answered) or by a key not yet drawn is not activated. Only `shown` lifts this, never a timer.
+  - `Parent` on a depth-0 row is refused (`IntentError::NoParent`).
+  Assisted-by: AI.
 - `TileFocus`: arrow keys select the neighbouring tile by the largest shared edge, then the smallest distance, then document order, among tiles lying entirely on that side (MUI-029); with none, the selection stays, so arrows never zoom. Enter activates and `Back` zooms out. `rebase` follows a host `selected` that changed, else keeps the tile by ID. Assisted-by: AI.
 - `ListFocus`: the toolkit-independent controller for a tree or table (MUI-022, MUI-026, MUI-027). Abstract `ListKey`s move focus over absolute positions:
   - a held row is focused and selected;
