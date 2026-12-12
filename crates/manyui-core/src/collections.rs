@@ -119,6 +119,9 @@ impl Tile {
 }
 
 /// What is wrong in a tree, table or tiles widget. Names no content.
+///
+/// More variants may come: match with a wildcard arm that fails closed.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CollectionProblem {
     EmptyItemId,
@@ -616,6 +619,22 @@ mod tests {
             next.check_next_revision(&first),
             Err(DocumentError::RevisionBackwards)
         );
+        // Dropping the revision on the same screen is refused; starting one
+        // is not; another screen starts afresh.
+        assert_eq!(
+            first.check_next_revision(&plain),
+            Err(DocumentError::RevisionBackwards)
+        );
+        let elsewhere = Document::new(
+            "other".into(),
+            "T".into(),
+            Widget::Text {
+                id: "t".into(),
+                text: "x".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(first.check_next_revision(&elsewhere), Ok(()));
         // An equal revision only for the same document, sent again.
         assert_eq!(first.check_next_revision(&first.clone()), Ok(()));
         let other = document(vec![Widget::Text {
@@ -629,5 +648,44 @@ mod tests {
             Err(DocumentError::RevisionBackwards)
         );
         assert_eq!(plain.check_next_revision(&first), Ok(()));
+    }
+
+    #[test]
+    fn collections_cannot_be_in_the_footer() {
+        let body = Widget::Text {
+            id: "t".into(),
+            text: "x".into(),
+        };
+        let footer = vec![tree(vec![row("/", 0, false, false)], None)];
+        assert_eq!(
+            Document::new("s".into(), "T".into(), body)
+                .unwrap()
+                .with_footer(footer),
+            Err(DocumentError::CollectionInFooter)
+        );
+    }
+
+    #[test]
+    fn error_debug_shortens_long_host_ids_only() {
+        assert_eq!(
+            format!("{:?}", DocumentError::ChoiceInFooter),
+            "ChoiceInFooter"
+        );
+        let long = "é".repeat(4_000);
+        let error = DocumentError::InvalidCollection {
+            widget: "map".into(),
+            item: long,
+            problem: CollectionProblem::Selection,
+        };
+        let debug = format!("{error:?}");
+        assert!(
+            debug.starts_with("InvalidCollection { widget: \"map\", item: \"éé"),
+            "{debug}"
+        );
+        assert!(
+            debug.ends_with("\"… (8000 bytes), problem: Selection }"),
+            "{debug}"
+        );
+        assert!(debug.len() < 200);
     }
 }

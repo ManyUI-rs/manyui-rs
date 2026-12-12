@@ -234,7 +234,10 @@ impl Widget {
 }
 
 /// Why a document cannot be constructed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// More variants may come: match with a wildcard arm that fails closed.
+#[non_exhaustive]
+#[derive(Clone, PartialEq, Eq)]
 pub enum DocumentError {
     EmptyScreenId,
     EmptyWidgetId,
@@ -248,8 +251,54 @@ pub enum DocumentError {
         item: String,
         problem: CollectionProblem,
     },
-    /// The revision of a changing document did not increase.
+    /// The revision of a changing document did not increase, or was dropped
+    /// on the same screen.
     RevisionBackwards,
+    /// Trees, tables and tiles cannot be in the footer, which is always
+    /// shown whole.
+    CollectionInFooter,
+}
+
+/// Host IDs in an error are public (MUI-018) but up to 8 KiB: `Debug`
+/// shows at most this many bytes of each, then their length.
+const ERROR_ID_BYTES: usize = 64;
+
+struct ShortId<'a>(&'a str);
+
+impl std::fmt::Debug for ShortId<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0.len() <= ERROR_ID_BYTES {
+            return std::fmt::Debug::fmt(self.0, f);
+        }
+        let mut end = ERROR_ID_BYTES;
+        while !self.0.is_char_boundary(end) {
+            end -= 1;
+        }
+        write!(f, "{:?}… ({} bytes)", &self.0[..end], self.0.len())
+    }
+}
+
+impl std::fmt::Debug for DocumentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyScreenId => f.write_str("EmptyScreenId"),
+            Self::EmptyWidgetId => f.write_str("EmptyWidgetId"),
+            Self::DuplicateWidgetId => f.write_str("DuplicateWidgetId"),
+            Self::ChoiceInFooter => f.write_str("ChoiceInFooter"),
+            Self::InvalidCollection {
+                widget,
+                item,
+                problem,
+            } => f
+                .debug_struct("InvalidCollection")
+                .field("widget", &ShortId(widget))
+                .field("item", &ShortId(item))
+                .field("problem", problem)
+                .finish(),
+            Self::RevisionBackwards => f.write_str("RevisionBackwards"),
+            Self::CollectionInFooter => f.write_str("CollectionInFooter"),
+        }
+    }
 }
 
 /// A validated, read-only public document. Screen IDs identify instances, not types.
@@ -319,13 +368,18 @@ impl Document {
 
     /// Check that `next` may follow this document on the same screen: its
     /// revision must increase (MUI-027), so that two different documents
-    /// never share one; the same document may be sent again.
+    /// never share one; the same document may be sent again. A screen may
+    /// start changing (no revision, then one) but not stop: dropping the
+    /// revision would let intents made on any revision through. Another
+    /// screen starts afresh.
     pub fn check_next_revision(&self, next: &Document) -> Result<(), DocumentError> {
+        if self.screen_id != next.screen_id {
+            return Ok(());
+        }
         match (self.revision, next.revision) {
+            (Some(_), None) => Err(DocumentError::RevisionBackwards),
             (Some(current), Some(following))
-                if self.screen_id == next.screen_id
-                    && following <= current
-                    && !(following == current && self == next) =>
+                if following < current || (following == current && self != next) =>
             {
                 Err(DocumentError::RevisionBackwards)
             }
@@ -341,6 +395,9 @@ impl Document {
         while let Some(node) = pending.pop() {
             match node {
                 Widget::Choice(_) => return Err(DocumentError::ChoiceInFooter),
+                Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. } => {
+                    return Err(DocumentError::CollectionInFooter)
+                }
                 Widget::Group { children, .. } => pending.extend(children.iter()),
                 _ => {}
             }

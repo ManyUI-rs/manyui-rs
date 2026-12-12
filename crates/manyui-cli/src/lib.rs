@@ -50,6 +50,9 @@ pub fn render(screen: &Screen) -> String {
 }
 
 /// A document cannot be rendered as text.
+///
+/// More variants may come: match with a wildcard arm that fails closed.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentRenderError {
     /// It has a slot for content shown on screen only; a string could end up

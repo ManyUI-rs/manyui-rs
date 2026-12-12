@@ -26,9 +26,13 @@
     - tile geometry, preorder nesting, tones and selection;
     - a mandatory tree or table equivalent.
   - At most 4,096 rows in a tree or table, windowed or not; a tree's `ancestors` match its first row's depth, and an unwindowed tree starts at depth 0. Validation borrows item IDs and copies none.
-  - Opt-in revisions: `Document::with_revision`, `revision` and `check_next_revision` (`DocumentError::RevisionBackwards` when a revision does not increase, unless the same document is sent again).
+  - Opt-in revisions: `Document::with_revision`, `revision` and `check_next_revision` (`DocumentError::RevisionBackwards` when a revision does not increase, unless the same document is sent again, or when it is dropped on the same screen; a screen may start changing, and another screen starts afresh).
+  - Trees, tables and tiles are refused in the footer (`DocumentError::CollectionInFooter`), which is always shown whole.
+  - Not checked, by design: overlapping sibling tiles (hosts must not overlap them; `diskmap-layout` guarantees it, and a renderer draws in document order), and tile IDs against the equivalent's rows (MUI-028: a tile may name an item the equivalent reveals only after expansion, even without a window).
+  - `Debug` of `DocumentError` shows at most 64 bytes of a host ID (then its length); unit variants print as before.
   - For consumers:
-    - new variants of `Widget`, `DocumentError`, `manyui_cli::DocumentRenderError` (`UnsupportedWidget`) and `manyui_tui::RenderError` (`UnsupportedWidget`); exhaustive matches need new arms;
+    - `DocumentError`, `CollectionProblem`, `manyui_cli::DocumentRenderError` and `manyui_tui::RenderError` are now `#[non_exhaustive]` (Installer's choice, 2026-12-12): match them with a wildcard arm that fails closed. This is the last breaking change to them. `Widget` stays exhaustive, so every renderer decides on each new widget;
+    - new variants of `Widget`, `DocumentError`, `manyui_cli::DocumentRenderError` (`UnsupportedWidget`) and `manyui_tui::RenderError` (`UnsupportedWidget`);
     - the CLI and TUI refuse trees, tables and tiles until they draw them;
     - a document without a revision is unchanged: `Debug` is written by hand to print exactly as derived, and equality and construction are unchanged;
     - line-mode output of existing widgets is unchanged: the Installer goldens pass byte-identical, given the two new `DocumentError` arms in `installer-manyui`.

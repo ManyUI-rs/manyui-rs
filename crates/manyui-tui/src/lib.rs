@@ -99,6 +99,9 @@ impl Navigation {
 }
 
 /// A terminal area cannot display the requested view without hiding focus.
+///
+/// More variants may come: match with a wildcard arm that fails closed.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderError {
     AreaTooSmall,
