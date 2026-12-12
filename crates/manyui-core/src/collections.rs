@@ -212,10 +212,12 @@ pub(crate) fn check_tree(
             return Err((CollectionProblem::CellCount, row.id.clone()));
         }
         if let Some(previous) = previous {
+            // `row.depth - 1` cannot underflow once the row is deeper, and
+            // a depth of `usize::MAX` cannot overflow.
             let deeper = row.depth > previous.depth;
-            let allowed =
-                row.depth == previous.depth + 1 && previous.expandable && previous.expanded;
-            if deeper && !allowed {
+            if deeper
+                && !(row.depth - 1 == previous.depth && previous.expandable && previous.expanded)
+            {
                 return Err((CollectionProblem::Depth, row.id.clone()));
             }
         }
@@ -289,6 +291,7 @@ pub(crate) fn check_tiles(
 
 #[cfg(test)]
 mod tests {
+    use super::check_tree;
     use crate::{
         Align, CollectionProblem, Column, Document, DocumentError, Shading, Sort, SortDirection,
         TableRow, Tile, Tone, TreeRow, Widget, Window,
@@ -353,6 +356,7 @@ mod tests {
             tiles,
             selected: selected.map(Into::into),
             shading: Shading::Cushion,
+            fallback: String::new(),
         }
     }
 
@@ -377,6 +381,30 @@ mod tests {
             }) => (widget, item, problem),
             other => panic!("expected an invalid collection: {other:?}"),
         }
+    }
+
+    #[test]
+    fn extreme_depths_do_not_overflow() {
+        let row = |id: &str, depth, expandable| TreeRow {
+            id: id.into(),
+            depth,
+            expandable,
+            expanded: expandable,
+            cells: Vec::new(),
+        };
+        let window = Window {
+            offset: 1,
+            total: 9,
+        };
+        let rows = [row("a", usize::MAX, true), row("b", usize::MAX, false)];
+        assert_eq!(check_tree(&[], &rows, Some(&window), &[]), Ok(()));
+        let rows = [row("a", usize::MAX - 1, true), row("b", usize::MAX, false)];
+        assert_eq!(check_tree(&[], &rows, Some(&window), &[]), Ok(()));
+        let rows = [row("a", 0, false), row("b", usize::MAX, false)];
+        assert_eq!(
+            check_tree(&[], &rows, Some(&window), &[]),
+            Err((CollectionProblem::Depth, "b".into()))
+        );
     }
 
     #[test]

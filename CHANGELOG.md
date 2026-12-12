@@ -4,6 +4,7 @@
 
 ### Changed
 
+- `check_tree` no longer overflows on a row at depth `usize::MAX` (it computed `previous.depth + 1` before knowing the row was deeper). Assisted-by: AI.
 - The Installer line goldens move to installer 2cbb1c6 (`installer/manyui-collections`, whose installer-manyui pins 48bc4ca); all 13 are unchanged. Assisted-by: AI.
 - Fixes from Installer's review of 65c4cf5 (approved): settling the recovery key is part of the library, `LineFrontend::settle(session, terminal, already_read)` with a `KeyTerminal` trait and `Stdio` (`tcdrain`, `tcflush`, retried on EINTR); a `:stop` among the lines already read still stops; a terminal failure sends Cancel and leaves the key unsettled. The setter that started the key's time is no longer public. `LineOptions::hidden_line` never hides footer content, so a hardware action that cannot be printed refuses the screen. Tests for the outcome of a refused final screen. Assisted-by: AI.
 - Fixes from Installer's review of c925526: once the recovery key is printed, the frontend reports `must_settle`; the caller drains output (`tcdrain`), discards pending input (`tcflush`) and lines already read, then calls `settled`, and the key must stay on screen for `KEY_READ_TIME` (3 s) before a line other than `:stop` is accepted (`TooSoon`). `LineOptions::hidden_line` replaces an unprintable or choice-like paragraph line with a placeholder; the Installer command line uses it on screens that ask for no decision, so a later hardware action is still printed. A refused final screen states its outcome. Assisted-by: AI.
@@ -19,12 +20,12 @@
 - Line-mode rendering of `Tree` and `Table` in `manyui-cli` (MUI-031):
   - rows are numbered by absolute position (`offset + 1`…), numbers right-aligned, and marked `>` when focused in a numbered layout (`LineOptions::focused_choice` takes a row's item ID);
   - a header line with the column headers, the sort column marked ` ^` (ascending) or ` v` (descending), so the direction is not shown by colour only (MUI-025);
-  - columns aligned by character count, start or end, two spaces apart;
-  - a tree's first cell is indented two spaces per depth after `[+]` (collapsed), `[-]` (expanded) or blanks (leaf);
+  - columns aligned by character count (`char`s, not terminal columns: wide or combining characters shift a row's later columns, never its line), start or end, two spaces apart;
+  - a tree's first cell is indented two spaces per depth, up to `TREE_INDENT_LEVELS` (16), beyond which a row shows `(depth n)` instead, so that a depth chosen by the host cannot make lines of any length, then `[+]` (collapsed), `[-]` (expanded) or blanks (leaf);
   - a windowed tree's ancestors print as a path header (`home > alice`), and a window as `[first-last/total]`;
   - every header, cell and ancestor is checked like any printed line.
   - In a numbered layout a document holding choices together with a tree or table, or several trees or tables, is refused (`AmbiguousChoice`), so a number never names two things.
-  - `Tiles` stay `UnsupportedWidget` in line mode.
+  - `Tiles` gain `fallback`, public text that line mode prints, unnumbered and checked like any line, in place of the treemap. The items are listed by the equivalent, which validation requires in the same document, so one document serves every front end (asked by DiskMap). An empty fallback prints nothing.
   - The Installer goldens are unchanged. Assisted-by: AI.
 - Core types and validation for MUI-024 to MUI-030 (stage 2, first part):
   - `Widget::Tree`, `Widget::Table` and `Widget::Tiles`, with `Column`/`Align`, `Sort`, `TreeRow`, `TableRow`, `Window`, `Tile`, `Tone` and `Shading`.

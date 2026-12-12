@@ -69,9 +69,9 @@ pub enum DocumentRenderError {
     /// tables, so a number could name two things (MUI-031); nothing is
     /// written.
     AmbiguousChoice,
-    /// A widget this renderer does not draw (tiles: line mode shows their
-    /// equivalent tree or table on a screen of its own); nothing is written,
-    /// never a partial view (MUI-010).
+    /// A widget this renderer does not draw; nothing is written, never a
+    /// partial view (MUI-010). Line mode draws every widget today: tiles are
+    /// replaced by their fallback line, and their equivalent lists the items.
     UnsupportedWidget,
 }
 
@@ -365,11 +365,15 @@ fn lay_out<'v>(
                         (true, false) => "[+] ",
                         (false, _) => "    ",
                     };
-                    (
-                        row.id.as_str(),
-                        "  ".repeat(row.depth) + marker,
-                        &row.cells[..],
-                    )
+                    // Indentation stops at `TREE_INDENT_LEVELS`, so that a
+                    // depth the host chooses cannot make lines of any
+                    // length; deeper rows say their depth instead.
+                    let lead = if row.depth > TREE_INDENT_LEVELS {
+                        format!("{}(depth {}) ", "  ".repeat(TREE_INDENT_LEVELS), row.depth)
+                    } else {
+                        "  ".repeat(row.depth)
+                    };
+                    (row.id.as_str(), lead + marker, &row.cells[..])
                 });
                 collection_lines(&indent, columns, None, rows, *window, options, &mut lines)?
             }
@@ -386,7 +390,14 @@ fn lay_out<'v>(
                     .map(|row| (row.id.as_str(), String::new(), &row.cells[..]));
                 collection_lines(&indent, columns, *sort, rows, *window, options, &mut lines)?
             }
-            Widget::Tiles { .. } => return Err(DocumentRenderError::UnsupportedWidget.into()),
+            // The equivalent, which validation requires in the same
+            // document, lists the items; only the fallback line takes the
+            // treemap's place, unnumbered (MUI-031).
+            Widget::Tiles { fallback, .. } => {
+                if !fallback.is_empty() {
+                    push(format!("{indent}{}", single(fallback)?), false, &mut lines)
+                }
+            }
             Widget::Slot { id } => {
                 let content = view
                     .and_then(|view| view.slot(id))
@@ -444,9 +455,13 @@ fn lay_out<'v>(
     Ok(lines)
 }
 
+/// Tree levels indented in line mode; deeper rows show their depth.
+pub const TREE_INDENT_LEVELS: usize = 16;
+
 /// The rows of a tree or table held in a document, numbered by absolute
 /// position (MUI-026, MUI-031), under a header line, columns aligned by
-/// character count, then the window as `[first-last/total]` when windowed.
+/// character count (`char`s, not terminal columns: wide or combining
+/// characters shift a row's later columns, never its line), then the window as `[first-last/total]` when windowed.
 /// Each row comes as its item ID, a lead for its first cell (a tree's
 /// indentation and expansion marker) and its cells.
 fn collection_lines<'r, 'v>(
@@ -1010,6 +1025,24 @@ mod tests {
                 "[5-7/50]\n",
             )
         );
+        let deep = one(Widget::Tree {
+            id: "t".into(),
+            columns: columns(),
+            rows: vec![row("deep", usize::MAX, false, false, "1 B")],
+            window: Some(manyui_core::Window {
+                offset: 0,
+                total: 1,
+            }),
+            ancestors: Vec::new(),
+        });
+        let text = render_document(&deep).unwrap();
+        let line = text.lines().nth(2).unwrap();
+        let lead = format!(
+            "{}(depth {})     ",
+            "  ".repeat(TREE_INDENT_LEVELS),
+            usize::MAX
+        );
+        assert_eq!(line, format!("1) {lead}deep   1 B"));
     }
 
     #[test]
@@ -1104,25 +1137,45 @@ mod tests {
     }
 
     #[test]
-    fn tiles_are_refused_in_line_mode() {
-        let document = one(Widget::Group {
-            id: "g".into(),
-            label: String::new(),
-            children: vec![
-                table(vec![table_row("a", "alpha", "1 KiB")], None),
-                Widget::Tiles {
-                    id: "map".into(),
-                    equivalent: "t".into(),
-                    tiles: Vec::new(),
-                    selected: None,
-                    shading: manyui_core::Shading::Flat,
-                },
-            ],
-        });
-        for options in [LineOptions::default(), numbered()] {
+    fn tiles_print_their_fallback_and_leave_the_items_to_the_equivalent() {
+        let tiles = |fallback: &str| {
+            one(Widget::Group {
+                id: "g".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Tiles {
+                        id: "map".into(),
+                        equivalent: "t".into(),
+                        tiles: Vec::new(),
+                        selected: None,
+                        shading: manyui_core::Shading::Flat,
+                        fallback: fallback.into(),
+                    },
+                    table(vec![table_row("a", "alpha", "1 KiB")], None),
+                ],
+            })
+        };
+        assert_eq!(
+            render_document_lines(
+                &tiles("(treemap not shown)"),
+                &Labels::english(),
+                &numbered()
+            )
+            .unwrap(),
+            "T\n(treemap not shown)\n     Name   Size v\n  1) alpha   1 KiB\n"
+        );
+        assert_eq!(
+            render_document_lines(&tiles(""), &Labels::english(), &numbered()).unwrap(),
+            "T\n     Name   Size v\n  1) alpha   1 KiB\n"
+        );
+        // The fallback is checked, and can never read like a row.
+        for (fallback, error) in [
+            ("a\u{202E}b", DocumentRenderError::UnsupportedControl),
+            ("1) alpha", DocumentRenderError::AmbiguousChoice),
+        ] {
             assert_eq!(
-                render_document_lines(&document, &Labels::english(), &options),
-                Err(DocumentRenderError::UnsupportedWidget)
+                render_document_lines(&tiles(fallback), &Labels::english(), &numbered()),
+                Err(error)
             );
         }
     }

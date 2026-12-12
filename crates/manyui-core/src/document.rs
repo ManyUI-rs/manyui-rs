@@ -171,13 +171,16 @@ pub enum Widget {
     },
     /// A treemap (MUI-028). `equivalent` names the tree or table of the same
     /// document listing the same items, for anyone who cannot use the
-    /// drawing.
+    /// drawing. `fallback` is public text a renderer that does not draw
+    /// tiles (line mode, MUI-031) prints in their place, such as "Treemap
+    /// not shown; the same entries are listed below"; it may be empty.
     Tiles {
         id: String,
         equivalent: String,
         tiles: Vec<Tile>,
         selected: Option<String>,
         shading: Shading,
+        fallback: String,
     },
 }
 
