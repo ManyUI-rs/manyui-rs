@@ -10,7 +10,8 @@ pub use input::decode_key;
 pub use input::{DocumentController, DocumentKey, Outcome};
 pub use paging::{
     render_document_complete, render_document_complete_with, render_document_paged,
-    render_document_paged_focus, render_document_paged_with, render_private_view, PageInfo,
+    render_document_paged_focus, render_document_paged_with, render_private_view, tiles_size,
+    PageInfo,
 };
 pub use present::{console_safe, nearest, Focus, Presentation, Theme};
 pub use private::PrivateTerminal;

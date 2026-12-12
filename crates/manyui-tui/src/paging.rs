@@ -28,6 +28,24 @@ pub struct PageInfo {
     pub visible_content_rows: usize,
 }
 
+/// The cells a `Tiles` widget gets when a document is rendered in `area`
+/// by a paged view: `(columns, rows)`, or `None` when the area is too
+/// small to render. Hosts lay out tiles for this size (MUI-037) and lay
+/// them out again when it changes, so that their aspect ratio matches.
+/// Half the inner height below 30 rows, two thirds above, at least three.
+pub fn tiles_size(area: Rect) -> Option<(u16, u16)> {
+    if area.height < 3 || area.width < 3 {
+        return None;
+    }
+    let height = area.height - 2;
+    let share = if area.height < 30 {
+        height / 2
+    } else {
+        height * 2 / 3
+    };
+    Some((area.width - 2, share.max(3).min(height)))
+}
+
 /// Render a page of a public document without executing any action.
 ///
 /// Offset counts wrapped display rows. The caller owns scroll keys and can
@@ -279,14 +297,7 @@ fn render(
             selected,
         } = row.kind
         {
-            // Half the height below 30 rows, else two thirds; at least
-            // three rows.
-            let share = if area.height < 30 {
-                height / 2
-            } else {
-                height * 2 / 3
-            };
-            let block = share.max(3).min(height);
+            let block = tiles_size(area).map_or(height, |(_, rows)| usize::from(rows));
             let focused = matches!(focus, Some(Focus::Item { widget: w, .. }) if w == widget);
             if focused {
                 tiles_focus = Some((body.len(), block));
@@ -1195,5 +1206,13 @@ mod tests {
             "{large:#?}"
         );
         assert!(!large.iter().any(|line| line.contains("large.bin  4 KiB")));
+    }
+
+    #[test]
+    fn tiles_size_follows_the_terminal() {
+        assert_eq!(tiles_size(Rect::new(0, 0, 80, 24)), Some((78, 11)));
+        assert_eq!(tiles_size(Rect::new(0, 0, 120, 40)), Some((118, 25)));
+        assert_eq!(tiles_size(Rect::new(0, 0, 10, 5)), Some((8, 3)));
+        assert_eq!(tiles_size(Rect::new(0, 0, 2, 24)), None);
     }
 }

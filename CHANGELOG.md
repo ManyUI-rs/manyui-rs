@@ -28,6 +28,7 @@
 
 ### Added
 
+- `manyui_tui::tiles_size(area)`: the cells a `Tiles` widget gets in a paged view of that area, so that a host lays out tiles for them and again when they change, instead of copying the split (asked by DiskMap). Assisted-by: AI.
 - `Tiles` in the TUI (MUI-028 to MUI-030), in a paged view (`render_document_paged_focus` and `DocumentController`); the simple renderer still refuses them. The tiles are a block of cells two thirds of the height.
   - Drawing:
     - edges are rounded to cells and tiles painted in preorder;
