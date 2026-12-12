@@ -145,20 +145,30 @@ pub enum CollectionProblem {
     Equivalent,
 }
 
-fn check_id(id: &str, seen: &mut HashSet<String>) -> Result<(), (CollectionProblem, String)> {
+/// Check an item ID, borrowing it: validating copies no ID, whatever the
+/// document holds; only an error owns one.
+fn check_id<'a>(
+    id: &'a str,
+    seen: &mut HashSet<&'a str>,
+) -> Result<(), (CollectionProblem, String)> {
     if id.is_empty() {
         return Err((CollectionProblem::EmptyItemId, String::new()));
     }
     if id.len() > ITEM_ID_BYTES {
         return Err((CollectionProblem::ItemIdTooLong, String::new()));
     }
-    if !seen.insert(id.to_owned()) {
+    if !seen.insert(id) {
         return Err((CollectionProblem::DuplicateItemId, id.to_owned()));
     }
     Ok(())
 }
 
+/// Rows held: at most [`WINDOW_ROWS`], windowed or not (a longer collection
+/// needs a window), and within the window's total.
 fn check_window(rows: usize, window: Option<&Window>) -> Result<(), (CollectionProblem, String)> {
+    if rows > WINDOW_ROWS {
+        return Err((CollectionProblem::Window, String::new()));
+    }
     if let Some(window) = window {
         let held = rows as u64;
         if rows > WINDOW_ROWS
@@ -173,13 +183,24 @@ fn check_window(rows: usize, window: Option<&Window>) -> Result<(), (CollectionP
     Ok(())
 }
 
-/// Check a tree: item IDs, cells, depth from the first row held, window.
+/// Check a tree: item IDs, cells, depth from the first row held, the
+/// ancestors of the first row, window.
 pub(crate) fn check_tree(
     columns: &[Column],
     rows: &[TreeRow],
     window: Option<&Window>,
+    ancestors: &[String],
 ) -> Result<(), (CollectionProblem, String)> {
     check_window(rows.len(), window)?;
+    // Only a window may start below the root; its path header, if any,
+    // names exactly the first row's ancestors.
+    let first_depth = rows.first().map_or(0, |row| row.depth);
+    let first_id = || rows.first().map_or(String::new(), |row| row.id.clone());
+    if (window.is_none() && (first_depth != 0 || !ancestors.is_empty()))
+        || (!ancestors.is_empty() && ancestors.len() != first_depth)
+    {
+        return Err((CollectionProblem::Depth, first_id()));
+    }
     let mut seen = HashSet::new();
     let mut previous: Option<&TreeRow> = None;
     for row in rows {
@@ -405,6 +426,38 @@ mod tests {
     }
 
     #[test]
+    fn ancestors_name_exactly_the_first_rows_ancestors() {
+        let with = |rows: Vec<TreeRow>, window: Option<Window>, ancestors: &[&str]| {
+            document(vec![Widget::Tree {
+                id: "tree".into(),
+                columns: columns(),
+                rows,
+                window,
+                ancestors: ancestors.iter().map(|a| (*a).to_owned()).collect(),
+            }])
+        };
+        let window = Some(Window {
+            offset: 5,
+            total: 9,
+        });
+        assert!(with(vec![row("/a/b/c", 2, false, false)], window, &["/", "a"]).is_ok());
+        assert!(with(vec![row("/a/b/c", 2, false, false)], window, &[]).is_ok());
+        assert_eq!(
+            problem(with(vec![row("/a/b/c", 2, false, false)], window, &["/"])),
+            ("tree".into(), "/a/b/c".into(), CollectionProblem::Depth)
+        );
+        // Without a window, the tree starts at the root, with no path.
+        assert_eq!(
+            problem(with(vec![row("/a", 1, false, false)], None, &[])).2,
+            CollectionProblem::Depth
+        );
+        assert_eq!(
+            problem(with(vec![row("/", 0, false, false)], None, &["x"])).2,
+            CollectionProblem::Depth
+        );
+    }
+
+    #[test]
     fn a_window_stays_within_its_total_and_its_size() {
         let rows = |n: usize| {
             (0..n)
@@ -426,8 +479,12 @@ mod tests {
             problem(document(vec![tree(rows(too_many), window(0, 1 << 20))])).2,
             CollectionProblem::Window
         );
-        // Without a window, every row is held.
-        assert!(document(vec![tree(rows(too_many), None)]).is_ok());
+        // More rows than a window holds need a window.
+        assert_eq!(
+            problem(document(vec![tree(rows(too_many), None)])).2,
+            CollectionProblem::Window
+        );
+        assert!(document(vec![tree(rows(crate::WINDOW_ROWS), None)]).is_ok());
     }
 
     #[test]
@@ -557,6 +614,18 @@ mod tests {
         assert_eq!(first.check_next_revision(&next), Ok(()));
         assert_eq!(
             next.check_next_revision(&first),
+            Err(DocumentError::RevisionBackwards)
+        );
+        // An equal revision only for the same document, sent again.
+        assert_eq!(first.check_next_revision(&first.clone()), Ok(()));
+        let other = document(vec![Widget::Text {
+            id: "t".into(),
+            text: "y".into(),
+        }])
+        .unwrap()
+        .with_revision(3);
+        assert_eq!(
+            first.check_next_revision(&other),
             Err(DocumentError::RevisionBackwards)
         );
         assert_eq!(plain.check_next_revision(&first), Ok(()));

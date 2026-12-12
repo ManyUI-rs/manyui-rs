@@ -248,7 +248,7 @@ pub enum DocumentError {
         item: String,
         problem: CollectionProblem,
     },
-    /// The revision of a changing document went backwards.
+    /// The revision of a changing document did not increase.
     RevisionBackwards,
 }
 
@@ -317,12 +317,15 @@ impl Document {
         self.revision
     }
 
-    /// Check that `next` may follow this document: same screen and a revision
-    /// that does not go backwards.
+    /// Check that `next` may follow this document on the same screen: its
+    /// revision must increase (MUI-027), so that two different documents
+    /// never share one; the same document may be sent again.
     pub fn check_next_revision(&self, next: &Document) -> Result<(), DocumentError> {
         match (self.revision, next.revision) {
             (Some(current), Some(following))
-                if self.screen_id == next.screen_id && following < current =>
+                if self.screen_id == next.screen_id
+                    && following <= current
+                    && !(following == current && self == next) =>
             {
                 Err(DocumentError::RevisionBackwards)
             }
@@ -435,9 +438,10 @@ fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), Docum
                 columns,
                 rows,
                 window,
+                ancestors,
                 ..
             } => {
-                check_tree(columns, rows, window.as_ref()).map_err(invalid)?;
+                check_tree(columns, rows, window.as_ref(), ancestors).map_err(invalid)?;
                 collections.insert(node.id());
             }
             Widget::Table {

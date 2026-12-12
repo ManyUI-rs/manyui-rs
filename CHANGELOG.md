@@ -25,7 +25,8 @@
     - the sort column;
     - tile geometry, preorder nesting, tones and selection;
     - a mandatory tree or table equivalent.
-  - Opt-in revisions: `Document::with_revision`, `revision` and `check_next_revision` (`DocumentError::RevisionBackwards`).
+  - At most 4,096 rows in a tree or table, windowed or not; a tree's `ancestors` match its first row's depth, and an unwindowed tree starts at depth 0. Validation borrows item IDs and copies none.
+  - Opt-in revisions: `Document::with_revision`, `revision` and `check_next_revision` (`DocumentError::RevisionBackwards` when a revision does not increase, unless the same document is sent again).
   - For consumers:
     - new variants of `Widget`, `DocumentError`, `manyui_cli::DocumentRenderError` (`UnsupportedWidget`) and `manyui_tui::RenderError` (`UnsupportedWidget`); exhaustive matches need new arms;
     - the CLI and TUI refuse trees, tables and tiles until they draw them;
