@@ -18,6 +18,12 @@
 
 ### Added
 
+- `ListFocus`: the toolkit-independent controller for a tree or table (MUI-022, MUI-026, MUI-027). Abstract `ListKey`s move focus over absolute positions:
+  - a held row is focused and selected;
+  - otherwise a `Need` for a block (`NEED_BLOCK` = 256) around the target is emitted and focus stays where it is, until a revision holds the target, found by position in whatever window arrives, or the last row if the total shrank;
+  - Left and Right collapse, expand, go to the first child or to the parent, or emit `Parent` when the window does not hold it;
+  - `SortNext` and `SortReverse` sort a table.
+  `rebase` follows a new revision: a host `focused` that changed, the pending target, the item by ID, the same position, or none. Every intent is checked against the document before it is returned. `ItemIntent::supersedes` lets an adapter deliver only the last `Select` while keys repeat (asked by ClusterConsole and DiskMap). Assisted-by: AI.
 - Item intents (stage 2b): `ItemIntent { screen_id, revision, widget, action }` with an exhaustive `ItemAction` (`Select`, `Activate`, `Toggle`, `Parent`, `Sort`, `Need`, `Back`), and `Document::check_item_intent`. It rejects:
   - an intent made on another screen or revision;
   - a widget that is not a collection of this document;
