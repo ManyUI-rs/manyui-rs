@@ -18,6 +18,7 @@
 
 ### Added
 
+- `TileFocus`: arrow keys select the neighbouring tile by the largest shared edge, then the smallest distance, then document order, among tiles lying entirely on that side (MUI-029); with none, the selection stays, so arrows never zoom. Enter activates and `Back` zooms out. `rebase` follows a host `selected` that changed, else keeps the tile by ID. Assisted-by: AI.
 - `ListFocus`: the toolkit-independent controller for a tree or table (MUI-022, MUI-026, MUI-027). Abstract `ListKey`s move focus over absolute positions:
   - a held row is focused and selected;
   - otherwise a `Need` for a block (`NEED_BLOCK` = 256) around the target is emitted and focus stays where it is, until a revision holds the target, found by position in whatever window arrives, or the last row if the total shrank;

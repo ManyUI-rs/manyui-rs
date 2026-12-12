@@ -17,7 +17,7 @@ pub use document::{
     elapsed_text, progress_amount, CheckState, Document, DocumentError, Entry, FieldValue, Labels,
     StepState, Widget,
 };
-pub use focus::{ListFocus, ListKey, NEED_BLOCK};
+pub use focus::{ListFocus, ListKey, TileFocus, TileKey, NEED_BLOCK};
 pub use intent::{IntentError, ItemAction, ItemIntent};
 pub use on_screen::{
     is_bidi_control, qr_half_block, qr_half_block_size, Exposed, OnScreen, OnScreenError,

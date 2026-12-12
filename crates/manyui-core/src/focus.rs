@@ -3,7 +3,7 @@
 //! window does not hold, and follow the host across revisions. It emits
 //! intents and executes nothing.
 use crate::{
-    Document, ItemAction, ItemIntent, Sort, SortDirection, TableRow, TreeRow, Widget, Window,
+    Document, ItemAction, ItemIntent, Sort, SortDirection, TableRow, Tile, TreeRow, Widget, Window,
     WINDOW_ROWS,
 };
 
@@ -311,6 +311,144 @@ impl ListFocus {
             first,
             count: count as u32,
         })
+    }
+}
+
+/// Abstract keys for tiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileKey {
+    Up,
+    Down,
+    Left,
+    Right,
+    /// Open the selected tile (zoom in on a frame; the host decides for a
+    /// file).
+    Activate,
+    /// Leave the current level (zoom out).
+    Back,
+}
+
+/// The selection in one tiles widget (MUI-029).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TileFocus {
+    widget: String,
+    item: Option<String>,
+    /// The host's `selected` in the last revision seen.
+    host: Option<String>,
+}
+
+fn tiles_of<'a>(document: &'a Document, widget: &str) -> Option<(&'a [Tile], Option<&'a str>)> {
+    document
+        .entries()
+        .into_iter()
+        .find_map(|entry| match entry.widget {
+            Widget::Tiles {
+                id,
+                tiles,
+                selected,
+                ..
+            } if id == widget => Some((tiles.as_slice(), selected.as_deref())),
+            _ => None,
+        })
+}
+
+/// The tile next to `from` in the direction of `key`: among tiles lying
+/// entirely on that side and sharing part of an edge with it, the largest
+/// shared edge, then the smallest distance, then document order (MUI-029).
+fn neighbour<'a>(tiles: &'a [Tile], from: &Tile, key: TileKey) -> Option<&'a Tile> {
+    let span = |start: u16, size: u16| (u32::from(start), u32::from(start) + u32::from(size));
+    let (fx, fy) = (span(from.x, from.w), span(from.y, from.h));
+    let overlap = |a: (u32, u32), b: (u32, u32)| a.1.min(b.1).saturating_sub(a.0.max(b.0));
+    tiles
+        .iter()
+        .enumerate()
+        .filter_map(|(index, tile)| {
+            let (tx, ty) = (span(tile.x, tile.w), span(tile.y, tile.h));
+            let (distance, shared) = match key {
+                TileKey::Left if tx.1 <= fx.0 => (fx.0 - tx.1, overlap(fy, ty)),
+                TileKey::Right if tx.0 >= fx.1 => (tx.0 - fx.1, overlap(fy, ty)),
+                TileKey::Up if ty.1 <= fy.0 => (fy.0 - ty.1, overlap(fx, tx)),
+                TileKey::Down if ty.0 >= fy.1 => (ty.0 - fy.1, overlap(fx, tx)),
+                _ => return None,
+            };
+            (shared > 0).then_some((std::cmp::Reverse(shared), distance, index, tile))
+        })
+        .min_by_key(|&(shared, distance, index, _)| (shared, distance, index))
+        .map(|(_, _, _, tile)| tile)
+}
+
+impl TileFocus {
+    /// The selection in the tiles `widget` of `document`, starting from the
+    /// host's `selected`. `None` when there is no such widget.
+    pub fn new(document: &Document, widget: &str) -> Option<Self> {
+        let (_, selected) = tiles_of(document, widget)?;
+        Some(Self {
+            widget: widget.to_owned(),
+            item: selected.map(str::to_owned),
+            host: selected.map(str::to_owned),
+        })
+    }
+
+    pub fn widget(&self) -> &str {
+        &self.widget
+    }
+
+    /// The selected tile, which the last document holds.
+    pub fn selected(&self) -> Option<&str> {
+        self.item.as_deref()
+    }
+
+    /// Follow a new revision: a host `selected` that changed, else the same
+    /// tile by ID, else none. Nothing is emitted or activated.
+    pub fn rebase(&mut self, document: &Document) {
+        let Some((tiles, selected)) = tiles_of(document, &self.widget) else {
+            self.item = None;
+            self.host = None;
+            return;
+        };
+        let host = selected.map(str::to_owned);
+        if host.is_some() && host != self.host {
+            self.item = host.clone();
+        } else if let Some(item) = &self.item {
+            if !tiles.iter().any(|tile| tile.id == *item) {
+                self.item = None;
+            }
+        }
+        self.host = host;
+    }
+
+    /// Apply one key; returns the intent, already checked against
+    /// `document`. With nothing in a direction, the selection stays and
+    /// nothing is emitted.
+    pub fn handle(&mut self, document: &Document, key: TileKey) -> Option<ItemIntent> {
+        let (tiles, _) = tiles_of(document, &self.widget)?;
+        let current = self
+            .item
+            .as_deref()
+            .and_then(|item| tiles.iter().find(|tile| tile.id == item));
+        let action = match key {
+            TileKey::Activate => ItemAction::Activate(current?.id.clone()),
+            TileKey::Back => ItemAction::Back,
+            _ => {
+                // Nothing selected yet: an arrow selects the first tile.
+                let next = match current {
+                    Some(current) => neighbour(tiles, current, key)?,
+                    None => tiles.first()?,
+                };
+                ItemAction::Select(next.id.clone())
+            }
+        };
+        let intent = ItemIntent {
+            screen_id: document.screen_id().to_owned(),
+            revision: document.revision(),
+            widget: self.widget.clone(),
+            action,
+        };
+        document.check_item_intent(&intent).ok()?;
+        if let ItemAction::Select(item) = &intent.action {
+            self.item = Some(item.clone());
+        }
+        Some(intent)
     }
 }
 
@@ -632,5 +770,117 @@ mod tests {
         let activate = focus.handle(&document, ListKey::Activate, 1).unwrap();
         assert!(!activate.supersedes(&second));
         assert!(!second.supersedes(&activate));
+    }
+
+    /// Tiles: a root frame; inside it, `a` on the left half, `b` top right,
+    /// `c` and `d` bottom right side by side.
+    fn tiles(selected: Option<&str>, revision: u64) -> Document {
+        let tile = |id: &str, depth, frame, x, y, w, h| Tile {
+            id: id.into(),
+            x,
+            y,
+            w,
+            h,
+            tone: crate::Tone::Neutral,
+            depth,
+            frame,
+            label: None,
+            detail: None,
+        };
+        let equivalent: Vec<TreeRow> = ["root", "a", "b", "c", "d"]
+            .iter()
+            .map(|id| TreeRow {
+                id: (*id).into(),
+                depth: 0,
+                expandable: false,
+                expanded: false,
+                cells: vec![(*id).into()],
+            })
+            .collect();
+        Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Group {
+                id: "g".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Tiles {
+                        id: "map".into(),
+                        equivalent: "t".into(),
+                        tiles: vec![
+                            tile("root", 0, true, 0, 0, 10_000, 10_000),
+                            tile("a", 1, false, 0, 1_000, 5_000, 9_000),
+                            tile("b", 1, false, 5_000, 1_000, 5_000, 4_000),
+                            tile("c", 1, false, 5_000, 5_000, 2_000, 5_000),
+                            tile("d", 1, false, 7_000, 5_000, 3_000, 5_000),
+                        ],
+                        selected: selected.map(Into::into),
+                        shading: crate::Shading::Flat,
+                        fallback: String::new(),
+                    },
+                    Widget::Tree {
+                        id: "t".into(),
+                        columns: column(),
+                        rows: equivalent,
+                        window: None,
+                        ancestors: Vec::new(),
+                        focused: None,
+                    },
+                ],
+            },
+        )
+        .unwrap()
+        .with_revision(revision)
+    }
+
+    #[test]
+    fn arrows_move_to_the_neighbour_with_the_largest_shared_edge() {
+        let document = tiles(Some("a"), 1);
+        let mut focus = TileFocus::new(&document, "map").unwrap();
+        let mut press = |key| action(focus.handle(&document, key));
+        // From a, right: b and c both touch it; b shares 4000, c 5000.
+        assert_eq!(press(TileKey::Right), Some(ItemAction::Select("c".into())));
+        assert_eq!(press(TileKey::Right), Some(ItemAction::Select("d".into())));
+        assert_eq!(press(TileKey::Up), Some(ItemAction::Select("b".into())));
+        // Nothing above b inside the area but the band of the root frame,
+        // which holds b: the selection stays.
+        assert_eq!(press(TileKey::Up), None);
+        assert_eq!(press(TileKey::Left), Some(ItemAction::Select("a".into())));
+        assert_eq!(press(TileKey::Left), None);
+        assert_eq!(
+            press(TileKey::Activate),
+            Some(ItemAction::Activate("a".into()))
+        );
+        assert_eq!(press(TileKey::Back), Some(ItemAction::Back));
+        assert_eq!(focus.selected(), Some("a"));
+    }
+
+    #[test]
+    fn the_root_and_nothing_selected() {
+        let document = tiles(Some("root"), 1);
+        let mut focus = TileFocus::new(&document, "map").unwrap();
+        // The whole area: no tile lies beside it, arrows never zoom.
+        for key in [TileKey::Left, TileKey::Right, TileKey::Up, TileKey::Down] {
+            assert_eq!(action(focus.handle(&document, key)), None);
+        }
+        let document = tiles(None, 1);
+        let mut focus = TileFocus::new(&document, "map").unwrap();
+        assert_eq!(action(focus.handle(&document, TileKey::Activate)), None);
+        assert_eq!(
+            action(focus.handle(&document, TileKey::Down)),
+            Some(ItemAction::Select("root".into()))
+        );
+    }
+
+    #[test]
+    fn tile_selection_follows_the_host_once_and_keeps_its_own_otherwise() {
+        let document = tiles(Some("a"), 1);
+        let mut focus = TileFocus::new(&document, "map").unwrap();
+        focus.handle(&document, TileKey::Right);
+        assert_eq!(focus.selected(), Some("c"));
+        focus.rebase(&tiles(Some("a"), 2));
+        assert_eq!(focus.selected(), Some("c"));
+        focus.rebase(&tiles(Some("b"), 3));
+        assert_eq!(focus.selected(), Some("b"));
     }
 }
