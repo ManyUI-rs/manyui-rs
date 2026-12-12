@@ -197,6 +197,18 @@ impl DocumentController {
         document: &Document,
         labels: &Labels<'_>,
     ) -> Result<PageInfo, RenderError> {
+        self.render_with(frame, area, document, &Presentation::new(*labels))
+    }
+
+    /// [`Self::render`] with a presentation, such as the console profile
+    /// (MUI-023) that `webterminal` draws with (MUI-035).
+    pub fn render_with(
+        &mut self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        document: &Document,
+        presentation: &Presentation<'_>,
+    ) -> Result<PageInfo, RenderError> {
         if document.screen_id() != self.screen.id {
             self.page = None;
             return Err(RenderError::StaleScreen);
@@ -206,9 +218,7 @@ impl DocumentController {
             Some((widget, item)) => Some(Focus::Item { widget, item }),
             None => self.focused_choice().map(Focus::Choice),
         };
-        let presentation = Presentation::new(*labels);
-        match render_document_paged_focus(frame, area, document, focus, self.offset, &presentation)
-        {
+        match render_document_paged_focus(frame, area, document, focus, self.offset, presentation) {
             Ok(page) => {
                 self.offset = page.offset;
                 self.page = Some(page);
@@ -607,6 +617,51 @@ mod tests {
         assert_eq!(c.page(), None);
         c.handle(&doc, DocumentKey::Bottom).unwrap();
         assert_eq!(c.offset(), 0);
+    }
+
+    #[test]
+    fn render_with_draws_the_presentation_given() {
+        let doc = Document::new(
+            "s".into(),
+            "Plan".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Text {
+                        id: "t".into(),
+                        text: "Café \u{1F600}".into(),
+                    },
+                    choice("go", true),
+                ],
+            },
+        )
+        .unwrap();
+        let console = Presentation::console(Labels::english(), crate::Theme::plain());
+        let screen = |with: bool| {
+            let mut terminal = Terminal::new(TestBackend::new(30, 6)).unwrap();
+            let mut c = DocumentController::new(&doc);
+            terminal
+                .draw(|frame| {
+                    if with {
+                        c.render_with(frame, frame.area(), &doc, &console).unwrap();
+                    } else {
+                        render_document_paged_focus(
+                            frame,
+                            frame.area(),
+                            &doc,
+                            Some(Focus::Choice("go")),
+                            0,
+                            &console,
+                        )
+                        .unwrap();
+                    }
+                })
+                .unwrap();
+            terminal.backend().buffer().clone()
+        };
+        // The same cells as the console profile drawn directly.
+        assert_eq!(screen(true), screen(false));
     }
 
     #[cfg(feature = "crossterm")]
