@@ -2,8 +2,14 @@
 //!
 //! This prototype does not execute the chosen intent or handle secrets.
 
+mod collections;
 mod document;
 mod on_screen;
+
+pub use collections::{
+    Align, CollectionProblem, Column, Shading, Sort, SortDirection, TableRow, Tile, Tone, TreeRow,
+    Window, ITEM_ID_BYTES, MAX_TILES, TILE_GRID, TONE_CATEGORIES, WINDOW_ROWS,
+};
 
 pub use document::{
     elapsed_text, progress_amount, CheckState, Document, DocumentError, Entry, FieldValue, Labels,

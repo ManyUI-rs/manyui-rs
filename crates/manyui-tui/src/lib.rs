@@ -118,6 +118,9 @@ pub enum RenderError {
     /// On-screen-only text that cannot be drawn exactly (control characters,
     /// or characters outside the console font); it is never altered.
     UnsupportedOnScreenText,
+    /// A widget this renderer does not draw yet (a tree, table or tiles);
+    /// nothing is drawn, never a partial view (MUI-010).
+    UnsupportedWidget,
 }
 
 /// Draw without focus. The caller owns terminal lifetime and input handling.

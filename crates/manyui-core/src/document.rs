@@ -1,6 +1,10 @@
 //! A small ordered widget tree, independent of presentation and execution.
 use std::collections::HashSet;
 
+use crate::collections::{
+    check_table, check_tiles, check_tree, CollectionProblem, Column, Shading, Sort, TableRow, Tile,
+    TreeRow, Window,
+};
 use crate::{Choice, Screen};
 
 /// A public display value. Absence and an unknown value are distinct.
@@ -147,6 +151,34 @@ pub enum Widget {
         running: bool,
         frame: u8,
     },
+    /// Rows of a hierarchy in display order (MUI-024), possibly a window of
+    /// a longer one (MUI-026). `ancestors` are the public labels of the first
+    /// held row's ancestors, outermost first, for a path header.
+    Tree {
+        id: String,
+        columns: Vec<Column>,
+        rows: Vec<TreeRow>,
+        window: Option<Window>,
+        ancestors: Vec<String>,
+    },
+    /// Rows under column headers, sorted by at most one column (MUI-025).
+    Table {
+        id: String,
+        columns: Vec<Column>,
+        sort: Option<Sort>,
+        rows: Vec<TableRow>,
+        window: Option<Window>,
+    },
+    /// A treemap (MUI-028). `equivalent` names the tree or table of the same
+    /// document listing the same items, for anyone who cannot use the
+    /// drawing.
+    Tiles {
+        id: String,
+        equivalent: String,
+        tiles: Vec<Tile>,
+        selected: Option<String>,
+        shading: Shading,
+    },
 }
 
 /// The state of a [`Widget::Step`].
@@ -192,6 +224,9 @@ impl Widget {
             | Self::Progress { id, .. }
             | Self::Step { id, .. }
             | Self::Elapsed { id, .. }
+            | Self::Tree { id, .. }
+            | Self::Table { id, .. }
+            | Self::Tiles { id, .. }
             | Self::Slot { id } => id,
             Self::Choice(choice) => &choice.id,
         }
@@ -206,6 +241,15 @@ pub enum DocumentError {
     DuplicateWidgetId,
     /// Footer content is always visible and informational; it cannot hold choices.
     ChoiceInFooter,
+    /// A tree, table or tiles widget is invalid: the widget ID, the item ID
+    /// when one is concerned (else empty), and the problem.
+    InvalidCollection {
+        widget: String,
+        item: String,
+        problem: CollectionProblem,
+    },
+    /// The revision of a changing document went backwards.
+    RevisionBackwards,
 }
 
 /// A validated, read-only public document. Screen IDs identify instances, not types.
@@ -213,12 +257,29 @@ pub enum DocumentError {
 /// This type is not a secret container: source adapters must omit passwords,
 /// one-time recovery keys and other sensitive content before construction.
 /// Its `Debug` output includes public labels and values.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Document {
     screen_id: String,
     title: String,
     root: Widget,
     footer: Vec<Widget>,
+    revision: Option<u64>,
+}
+
+/// As derived, with the revision only when there is one, so that a document
+/// without one prints as before revisions existed.
+impl std::fmt::Debug for Document {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut out = f.debug_struct("Document");
+        out.field("screen_id", &self.screen_id)
+            .field("title", &self.title)
+            .field("root", &self.root)
+            .field("footer", &self.footer);
+        if let Some(revision) = &self.revision {
+            out.field("revision", revision);
+        }
+        out.finish()
+    }
 }
 
 /// A node in preorder, with its depth relative to the root.
@@ -240,7 +301,33 @@ impl Document {
             title,
             root,
             footer: Vec::new(),
+            revision: None,
         })
+    }
+
+    /// Mark this document as revision `revision` of a screen that changes
+    /// while shown (MUI-027); the screen ID stays the same.
+    pub fn with_revision(mut self, revision: u64) -> Self {
+        self.revision = Some(revision);
+        self
+    }
+
+    /// The revision, for a document that changes while shown.
+    pub fn revision(&self) -> Option<u64> {
+        self.revision
+    }
+
+    /// Check that `next` may follow this document: same screen and a revision
+    /// that does not go backwards.
+    pub fn check_next_revision(&self, next: &Document) -> Result<(), DocumentError> {
+        match (self.revision, next.revision) {
+            (Some(current), Some(following))
+                if self.screen_id == next.screen_id && following < current =>
+            {
+                Err(DocumentError::RevisionBackwards)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Add content that renderers keep visible below the body, such as an
@@ -314,6 +401,9 @@ impl Document {
                     | Widget::Progress { .. }
                     | Widget::Step { .. }
                     | Widget::Elapsed { .. }
+                    | Widget::Tree { .. }
+                    | Widget::Table { .. }
+                    | Widget::Tiles { .. }
                     | Widget::Slot { .. } => None,
                 })
                 .collect(),
@@ -323,6 +413,8 @@ impl Document {
 
 fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), DocumentError> {
     let mut ids = HashSet::new();
+    let mut collections = HashSet::new();
+    let mut tiles = Vec::new();
     let mut pending: Vec<&Widget> = roots.collect();
     while let Some(node) = pending.pop() {
         if node.id().is_empty() {
@@ -331,8 +423,53 @@ fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), Docum
         if !ids.insert(node.id()) {
             return Err(DocumentError::DuplicateWidgetId);
         }
-        if let Widget::Group { children, .. } = node {
-            pending.extend(children.iter());
+        let invalid =
+            |(problem, item): (CollectionProblem, String)| DocumentError::InvalidCollection {
+                widget: node.id().to_owned(),
+                item,
+                problem,
+            };
+        match node {
+            Widget::Group { children, .. } => pending.extend(children.iter()),
+            Widget::Tree {
+                columns,
+                rows,
+                window,
+                ..
+            } => {
+                check_tree(columns, rows, window.as_ref()).map_err(invalid)?;
+                collections.insert(node.id());
+            }
+            Widget::Table {
+                columns,
+                sort,
+                rows,
+                window,
+                ..
+            } => {
+                check_table(columns, sort.as_ref(), rows, window.as_ref()).map_err(invalid)?;
+                collections.insert(node.id());
+            }
+            Widget::Tiles {
+                tiles: list,
+                selected,
+                equivalent,
+                ..
+            } => {
+                check_tiles(list, selected.as_deref()).map_err(invalid)?;
+                tiles.push((node.id(), equivalent.as_str()));
+            }
+            _ => {}
+        }
+    }
+    // A treemap is never the only way to reach its items (MUI-028).
+    for (widget, equivalent) in tiles {
+        if !collections.contains(equivalent) {
+            return Err(DocumentError::InvalidCollection {
+                widget: widget.to_owned(),
+                item: String::new(),
+                problem: CollectionProblem::Equivalent,
+            });
         }
     }
     Ok(())

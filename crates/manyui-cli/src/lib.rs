@@ -64,6 +64,9 @@ pub enum DocumentRenderError {
     /// (`2) …`), so a typed number could seem to mean something else;
     /// nothing is written.
     AmbiguousChoice,
+    /// A widget this renderer does not draw yet (a tree, table or tiles);
+    /// nothing is written, never a partial view (MUI-010).
+    UnsupportedWidget,
 }
 
 /// How a document is laid out as lines.
@@ -333,6 +336,9 @@ fn lay_out<'v>(
                 false,
                 &mut lines,
             ),
+            Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. } => {
+                return Err(DocumentRenderError::UnsupportedWidget.into())
+            }
             Widget::Slot { id } => {
                 let content = view
                     .and_then(|view| view.slot(id))
@@ -730,6 +736,27 @@ mod tests {
             };
             assert!(render_document_lines(&text, &labels, &options).is_err());
         }
+    }
+
+    #[test]
+    fn trees_tables_and_tiles_are_refused_until_drawn() {
+        let table = one(Widget::Table {
+            id: "t".into(),
+            columns: Vec::new(),
+            sort: None,
+            rows: Vec::new(),
+            window: None,
+        });
+        for options in [LineOptions::default(), numbered()] {
+            assert_eq!(
+                render_document_lines(&table, &Labels::english(), &options),
+                Err(DocumentRenderError::UnsupportedWidget)
+            );
+        }
+        assert_eq!(
+            render_document_with_labels(&table, &Labels::english()),
+            Err(DocumentRenderError::UnsupportedWidget)
+        );
     }
 
     #[test]

@@ -296,6 +296,9 @@ pub(crate) fn rows<'a>(
         result.push({
             let (text, choice, kind) = match entry.widget {
                 Widget::Slot { .. } => unreachable!("handled above"),
+                Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. } => {
+                    return Err(RenderError::UnsupportedWidget)
+                }
                 Widget::Group { label, .. } => (format!("{indent}{label}"), None, RowKind::Normal),
                 Widget::Text { text, .. } => (format!("{indent}{text}"), None, RowKind::Normal),
                 Widget::Muted { text, .. } => (format!("{indent}{text}"), None, RowKind::Muted),
@@ -445,6 +448,27 @@ mod tests {
             frame: 3,
         };
         assert_eq!(first(elapsed), ("\\ Elapsed: 1:01".to_owned(), false));
+    }
+
+    #[test]
+    fn trees_tables_and_tiles_are_refused_until_drawn() {
+        let document = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Tree {
+                id: "t".into(),
+                columns: Vec::new(),
+                rows: Vec::new(),
+                window: None,
+                ancestors: Vec::new(),
+            },
+        )
+        .unwrap();
+        let presentation = Presentation::console(Labels::english(), Theme::plain());
+        assert!(matches!(
+            rows(&document.display_entries(), &presentation, None, None),
+            Err(RenderError::UnsupportedWidget)
+        ));
     }
 
     #[test]

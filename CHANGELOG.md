@@ -15,6 +15,24 @@
 
 ### Added
 
+- Core types and validation for MUI-024 to MUI-030 (stage 2, first part):
+  - `Widget::Tree`, `Widget::Table` and `Widget::Tiles`, with `Column`/`Align`, `Sort`, `TreeRow`, `TableRow`, `Window`, `Tile`, `Tone` and `Shading`.
+  - Validation, which reports `DocumentError::InvalidCollection { widget, item, problem }`, checks:
+    - item IDs (unique, at most 8,192 bytes);
+    - one cell per column;
+    - tree depth from the first row held;
+    - windows within `total` and at most 4,096 rows;
+    - the sort column;
+    - tile geometry, preorder nesting, tones and selection;
+    - a mandatory tree or table equivalent.
+  - Opt-in revisions: `Document::with_revision`, `revision` and `check_next_revision` (`DocumentError::RevisionBackwards`).
+  - For consumers:
+    - new variants of `Widget`, `DocumentError`, `manyui_cli::DocumentRenderError` (`UnsupportedWidget`) and `manyui_tui::RenderError` (`UnsupportedWidget`); exhaustive matches need new arms;
+    - the CLI and TUI refuse trees, tables and tiles until they draw them;
+    - a document without a revision is unchanged: `Debug` is written by hand to print exactly as derived, and equality and construction are unchanged;
+    - line-mode output of existing widgets is unchanged: the Installer goldens pass byte-identical, given the two new `DocumentError` arms in `installer-manyui`.
+
+  Assisted-by: AI.
 - Golden line-mode transcripts of Installer screens (`conformance/installer-line`), Installer's condition for MUI-024 to MUI-031: `installer-manyui` at installer d4d31fb drives a real `cli` Session and prints with this checkout's `manyui-core` and `manyui-cli` (patched in). They cover choices (English and French), disks with and without a choice, a text field, the plan, a refused secret, the standing keyboard warning, the recovery key's history warning and settle sequence, the key refused without a terminal, the running screen with a hidden line and a hardware action, the failed screen and a refused final screen. `UPDATE_GOLDENS=1` rewrites them; any change needs a changelog entry. Assisted-by: AI.
 - Structured activity widgets (step 4): `Widget::Step` (`[ ]`, `[x]`, `[!]`; a failed step is drawn as a warning by the TUI) and `Widget::Elapsed` (time with an activity indicator advanced by the product), with `StepState` and `elapsed_text` in the core. On the Installer running screen a step or the elapsed time becomes a widget only when its line is exactly the text the widget renders, so console parity is unchanged. Assisted-by: AI.
 - Line-oriented command line (step 3): `render_document_lines` with numbered choices, `write_private_view` writing on-screen-only content without a copy, refusal of control characters; Installer `project_lines`, `field_prompt`, `line_hint_line`, `line::submit_line` (number, empty line, `:back`, `:stop`, `::` escape, secrets refused), tests through a `cli` Session and a `cli` review harness. QR half blocks are shared from the core. Assisted-by: AI.
