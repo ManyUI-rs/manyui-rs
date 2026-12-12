@@ -3,7 +3,9 @@ use crate::{
     paging::render_document_paged_focus, Focus, Key, Navigation, PageInfo, Presentation,
     RenderError, StaleScreen,
 };
-use manyui_core::{Document, ItemIntent, Labels, ListFocus, ListKey, Screen, Select, Widget};
+use manyui_core::{
+    Document, ItemIntent, Labels, ListFocus, ListKey, Screen, Select, TileFocus, TileKey, Widget,
+};
 use ratatui::{layout::Rect, Frame};
 
 /// Abstract keys for a paged document. Decoding terminal input is separate.
@@ -35,6 +37,8 @@ pub enum DocumentKey {
     SortNext,
     /// Table: reverse the sort.
     SortReverse,
+    /// Tiles: leave the current level (zoom out).
+    Back,
     /// The user asked to leave this screen without choosing.
     Cancel,
     /// The user interrupted the program, for example with Ctrl+C.
@@ -67,24 +71,69 @@ pub struct DocumentController {
     navigation: Navigation,
     offset: usize,
     page: Option<PageInfo>,
-    /// One focus per tree or table, in document order.
-    lists: Vec<ListFocus>,
-    /// The tree or table that has focus; `None` for the choices.
+    /// One focus per tree, table or tiles, in document order.
+    lists: Vec<Zone>,
+    /// The tree, table or tiles that has focus; `None` for the choices.
     zone: Option<usize>,
     revision: Option<u64>,
+}
+
+/// The focus of one tree, table or tiles.
+#[derive(Debug)]
+enum Zone {
+    List(ListFocus),
+    Tiles(TileFocus),
+}
+
+impl Zone {
+    fn widget(&self) -> &str {
+        match self {
+            Self::List(focus) => focus.widget(),
+            Self::Tiles(focus) => focus.widget(),
+        }
+    }
+
+    fn item(&self) -> Option<&str> {
+        match self {
+            Self::List(focus) => focus.focused_item(),
+            Self::Tiles(focus) => focus.selected(),
+        }
+    }
+
+    fn shown(&mut self) {
+        match self {
+            Self::List(focus) => focus.shown(),
+            Self::Tiles(focus) => focus.shown(),
+        }
+    }
+
+    fn rebase(&mut self, document: &Document) {
+        match self {
+            Self::List(focus) => focus.rebase(document),
+            Self::Tiles(focus) => focus.rebase(document),
+        }
+    }
 }
 
 impl DocumentController {
     pub fn new(document: &Document) -> Self {
         let screen = document.choice_screen();
         let navigation = Navigation::new(&screen);
-        let lists: Vec<ListFocus> = document
+        let lists: Vec<Zone> = document
             .entries()
             .into_iter()
-            .filter(|entry| matches!(entry.widget, Widget::Tree { .. } | Widget::Table { .. }))
-            .filter_map(|entry| ListFocus::new(document, entry.widget.id()))
+            .filter_map(|entry| match entry.widget {
+                Widget::Tree { .. } | Widget::Table { .. } => {
+                    ListFocus::new(document, entry.widget.id()).map(Zone::List)
+                }
+                Widget::Tiles { .. } => {
+                    TileFocus::new(document, entry.widget.id()).map(Zone::Tiles)
+                }
+                _ => None,
+            })
             .collect();
-        // Focus starts in the first tree or table, the screen's content.
+        // Focus starts in the first tree, table or tiles, the screen's
+        // content.
         let zone = (!lists.is_empty()).then_some(0);
         Self {
             screen,
@@ -97,10 +146,11 @@ impl DocumentController {
         }
     }
 
-    /// The focused tree or table row: its widget and item IDs.
+    /// The focused tree or table row, or the selected tile: its widget and
+    /// item IDs.
     pub fn focused_item(&self) -> Option<(&str, &str)> {
-        let list = &self.lists[self.zone?];
-        Some((list.widget(), list.focused_item()?))
+        let zone = &self.lists[self.zone?];
+        Some((zone.widget(), zone.item()?))
     }
 
     /// Follow a new revision of the same screen (MUI-027): focus by ID or
@@ -191,6 +241,29 @@ impl DocumentController {
             self.next_zone(key == DocumentKey::NextZone);
             return Ok(Outcome::Continue);
         }
+        if let Some(Zone::Tiles(tiles)) = self.zone.map(|zone| &mut self.lists[zone]) {
+            let tile_key = match key {
+                DocumentKey::Previous => TileKey::Up,
+                DocumentKey::Next => TileKey::Down,
+                DocumentKey::Left => TileKey::Left,
+                DocumentKey::Right => TileKey::Right,
+                DocumentKey::Activate => TileKey::Activate,
+                DocumentKey::Back => TileKey::Back,
+                DocumentKey::Cancel => return Ok(Outcome::Cancel),
+                DocumentKey::Interrupt => return Ok(Outcome::Interrupt),
+                DocumentKey::LineUp | DocumentKey::PageUp | DocumentKey::Top => {
+                    return Ok(self.scroll_key(DocumentKey::LineUp));
+                }
+                DocumentKey::LineDown | DocumentKey::PageDown | DocumentKey::Bottom => {
+                    return Ok(self.scroll_key(DocumentKey::LineDown));
+                }
+                _ => return Ok(Outcome::Continue),
+            };
+            return Ok(match tiles.handle(document, tile_key) {
+                Some(intent) => Outcome::Intent(intent),
+                None => Outcome::Continue,
+            });
+        }
         if let Some(zone) = self.zone {
             let page = self
                 .page
@@ -212,9 +285,14 @@ impl DocumentController {
                 }
                 DocumentKey::Cancel => return Ok(Outcome::Cancel),
                 DocumentKey::Interrupt => return Ok(Outcome::Interrupt),
-                DocumentKey::NextZone | DocumentKey::PreviousZone => return Ok(Outcome::Continue),
+                DocumentKey::NextZone | DocumentKey::PreviousZone | DocumentKey::Back => {
+                    return Ok(Outcome::Continue)
+                }
             };
-            return Ok(match self.lists[zone].handle(document, list_key, page) {
+            let Zone::List(list) = &mut self.lists[zone] else {
+                unreachable!("tiles handled above");
+            };
+            return Ok(match list.handle(document, list_key, page) {
                 Some(intent) => Outcome::Intent(intent),
                 None => Outcome::Continue,
             });
@@ -252,7 +330,8 @@ impl DocumentController {
             DocumentKey::Left
             | DocumentKey::Right
             | DocumentKey::SortNext
-            | DocumentKey::SortReverse => {}
+            | DocumentKey::SortReverse
+            | DocumentKey::Back => {}
         }
         Ok(Outcome::Continue)
     }
@@ -335,6 +414,7 @@ pub fn decode_key(event: &ratatui::crossterm::event::KeyEvent) -> Option<Documen
         KeyCode::Down => DocumentKey::Next,
         KeyCode::Tab => DocumentKey::NextZone,
         KeyCode::Left => DocumentKey::Left,
+        KeyCode::Backspace => DocumentKey::Back,
         KeyCode::Right => DocumentKey::Right,
         KeyCode::PageUp => DocumentKey::PageUp,
         KeyCode::PageDown => DocumentKey::PageDown,
@@ -707,5 +787,101 @@ mod tests {
         c.handle(&doc, DocumentKey::PreviousZone).unwrap();
         assert_eq!(c.focused_choice(), Some("back"));
         assert_eq!(c.focused_item(), None);
+    }
+
+    fn treemap(selected: Option<&str>) -> Document {
+        let tile = |id: &str, frame: bool, (x, y, w, h)| manyui_core::Tile {
+            id: id.into(),
+            x,
+            y,
+            w,
+            h,
+            tone: manyui_core::Tone::Category(1),
+            depth: usize::from(!frame),
+            frame,
+            label: Some(id.into()),
+            detail: None,
+        };
+        let row = |id: &str, depth| manyui_core::TreeRow {
+            id: id.into(),
+            depth,
+            expandable: depth == 0,
+            expanded: depth == 0,
+            cells: vec![id.into()],
+        };
+        Document::new(
+            "map".into(),
+            "Disk usage".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Tiles {
+                        id: "tiles".into(),
+                        equivalent: "tree".into(),
+                        tiles: vec![
+                            tile("home", true, (0, 0, 10_000, 10_000)),
+                            tile("docs", false, (0, 2_000, 5_000, 8_000)),
+                            tile("pics", false, (5_000, 2_000, 5_000, 8_000)),
+                        ],
+                        selected: selected.map(Into::into),
+                        shading: manyui_core::Shading::Flat,
+                        fallback: "Treemap".into(),
+                    },
+                    Widget::Tree {
+                        id: "tree".into(),
+                        columns: vec![manyui_core::Column {
+                            header: "Name".into(),
+                            align: manyui_core::Align::Start,
+                        }],
+                        rows: vec![row("home", 0), row("docs", 1), row("pics", 1)],
+                        window: None,
+                        ancestors: Vec::new(),
+                        focused: None,
+                    },
+                ],
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn tiles_are_drawn_and_navigated_by_the_controller() {
+        use manyui_core::ItemAction;
+        let doc = treemap(Some("docs"));
+        let mut terminal = Terminal::new(TestBackend::new(30, 16)).unwrap();
+        let mut c = DocumentController::new(&doc);
+        assert_eq!(c.focused_item(), Some(("tiles", "docs")));
+        assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
+        draw(&mut terminal, &mut c, &doc);
+        let screen: String = (0..16)
+            .map(|y| {
+                (0..30)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect::<String>()
+                    + "\n"
+            })
+            .collect();
+        assert!(screen.contains("home"), "{screen}");
+        // The selected tile keeps its label inside its border.
+        assert!(screen.contains("│docs "), "{screen}");
+        assert!(screen.contains("pics"), "{screen}");
+        assert_eq!(
+            item_action(c.handle(&doc, DocumentKey::Activate)),
+            Some(ItemAction::Activate("docs".into()))
+        );
+        assert_eq!(
+            item_action(c.handle(&doc, DocumentKey::Right)),
+            Some(ItemAction::Select("pics".into()))
+        );
+        assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
+        assert_eq!(
+            item_action(c.handle(&doc, DocumentKey::Back)),
+            Some(ItemAction::Back)
+        );
+        // Tab goes to the equivalent tree.
+        c.handle(&doc, DocumentKey::NextZone).unwrap();
+        assert_eq!(c.focused_item(), Some(("tree", "home")));
+        draw(&mut terminal, &mut c, &doc);
     }
 }

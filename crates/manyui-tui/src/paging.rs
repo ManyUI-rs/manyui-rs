@@ -270,7 +270,29 @@ fn render(
     let mut focused_line = None;
     // Wrapped rows before the focused choice: its natural position.
     let mut focus_position = 0;
+    // The focused tiles block: where it starts in the body and its height.
+    let mut tiles_focus = None;
     for (index, row) in rows.iter().enumerate() {
+        if let RowKind::Tiles {
+            widget,
+            tiles,
+            selected,
+        } = row.kind
+        {
+            // Two thirds of the height, at least three rows.
+            let block = (height * 2 / 3).max(3).min(height);
+            if matches!(focus, Some(Focus::Item { widget: w, .. }) if w == widget) {
+                tiles_focus = Some((body.len(), block));
+            }
+            body.extend(crate::tiles::tile_lines(
+                tiles,
+                selected,
+                width,
+                block,
+                presentation,
+            ));
+            continue;
+        }
         let wrapped = wrap(&row.text, width)?;
         if matches!(row.kind, RowKind::Detail) {
             let style = row.style(presentation, false);
@@ -349,6 +371,15 @@ fn render(
                 requested_offset
             }
         }
+        // Focused tiles are scrolled whole into view when they fit.
+        Some(Focus::Item { .. }) => match tiles_focus {
+            Some((start, block))
+                if start < requested_offset || start + block > requested_offset + body_height =>
+            {
+                start
+            }
+            _ => requested_offset,
+        },
         _ => requested_offset,
     };
     let offset = requested_offset.min(max_offset);

@@ -3,6 +3,7 @@ mod input;
 mod paging;
 mod present;
 mod private;
+mod tiles;
 
 #[cfg(feature = "crossterm")]
 pub use input::decode_key;
@@ -218,6 +219,13 @@ pub fn render_document_with_labels(
         None,
         columns,
     )?);
+    // Tiles need a paged view (`render_document_paged_focus`).
+    if rows
+        .iter()
+        .any(|row| matches!(row.kind, present::RowKind::Tiles { .. }))
+    {
+        return Err(RenderError::UnsupportedWidget);
+    }
     let focus_index = present::focus_index(&rows, focus)?;
     if let Some(index) = focus_index {
         if Line::from(rows[index].text.as_str()).width() > usize::from(area.width - 2) {

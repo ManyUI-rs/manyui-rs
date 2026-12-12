@@ -202,6 +202,13 @@ pub(crate) enum RowKind<'a> {
     /// The full text of the focused row when it was cut to fit, which a
     /// paged view pins on screen (MUI-031).
     Detail,
+    /// A treemap, drawn as a block of cells by a paged view; `selected` is
+    /// the tile drawn selected.
+    Tiles {
+        widget: &'a str,
+        tiles: &'a [manyui_core::Tile],
+        selected: Option<&'a str>,
+    },
     /// Text shown on screen only: bold, never transliterated or altered.
     OnScreen,
     /// A QR module matrix shown on screen only; the row's text is the public
@@ -249,6 +256,7 @@ impl Row<'_> {
             RowKind::Normal
             | RowKind::Item
             | RowKind::Detail
+            | RowKind::Tiles { .. }
             | RowKind::Choice { enabled: true }
             | RowKind::Matrix { .. } => Style::default(),
             RowKind::Warning => presentation.theme.warning,
@@ -299,6 +307,15 @@ pub(crate) fn focus_index(
     let Some(focus) = focus else {
         return Ok(None);
     };
+    // A selected tile has no line of its own: the block is drawn whole.
+    if let Focus::Item { widget, item } = focus {
+        let tile = rows.iter().any(|row| {
+            matches!(row.kind, RowKind::Tiles { widget: w, selected: Some(s), .. } if w == widget && s == item)
+        });
+        if tile {
+            return Ok(None);
+        }
+    }
     rows.iter()
         .position(|row| match focus {
             Focus::Choice(id) => row.choice == Some(id) && row.selectable(),
@@ -366,6 +383,34 @@ pub(crate) fn rows<'a>(
             });
             continue;
         }
+        // Tiles: one block, drawn by a paged view; focus on this widget
+        // selects a tile, else the host's selection is shown.
+        if let Widget::Tiles {
+            id,
+            tiles,
+            selected,
+            fallback,
+            ..
+        } = entry.widget
+        {
+            let chosen = match focus {
+                Some(Focus::Item { widget, item }) if widget == id => Some(item),
+                _ => selected.as_deref(),
+            };
+            result.push(Row {
+                text: presentation.text(&format!("{indent}{fallback}")),
+                choice: None,
+                item: None,
+                kind: RowKind::Tiles {
+                    widget: id,
+                    tiles,
+                    selected: chosen
+                        .and_then(|item| tiles.iter().find(|tile| tile.id == item))
+                        .map(|tile| tile.id.as_str()),
+                },
+            });
+            continue;
+        }
         // A tree or table: the rows of line mode (MUI-031), aligned by
         // terminal columns as drawn, the focused row marked `>`.
         let width: fn(&str) -> usize = if presentation.console_font {
@@ -425,7 +470,7 @@ pub(crate) fn rows<'a>(
             let (text, choice, kind) = match entry.widget {
                 Widget::Slot { .. } => unreachable!("handled above"),
                 Widget::Tree { .. } | Widget::Table { .. } => unreachable!("handled above"),
-                Widget::Tiles { .. } => return Err(RenderError::UnsupportedWidget),
+                Widget::Tiles { .. } => unreachable!("handled above"),
                 Widget::Group { label, .. } => (format!("{indent}{label}"), None, RowKind::Normal),
                 Widget::Text { text, .. } => (format!("{indent}{text}"), None, RowKind::Normal),
                 Widget::Muted { text, .. } => (format!("{indent}{text}"), None, RowKind::Muted),
@@ -703,7 +748,7 @@ mod tests {
     }
 
     #[test]
-    fn tiles_are_refused_until_drawn() {
+    fn tiles_are_one_block_and_a_tile_focus_draws_no_line() {
         let document = Document::new(
             "s".into(),
             "T".into(),
@@ -725,9 +770,23 @@ mod tests {
         )
         .unwrap();
         let presentation = Presentation::console(Labels::english(), Theme::plain());
+        let rows = rows(&document.display_entries(), &presentation, None, None, 80).unwrap();
         assert!(matches!(
-            rows(&document.display_entries(), &presentation, None, None, 80),
-            Err(RenderError::UnsupportedWidget)
+            rows.last().unwrap().kind,
+            RowKind::Tiles {
+                widget: "map",
+                selected: None,
+                ..
+            }
+        ));
+        // No tile named "x": a focus on it is invalid.
+        let focus = Some(Focus::Item {
+            widget: "map",
+            item: "x",
+        });
+        assert!(matches!(
+            focus_index(&rows, focus),
+            Err(RenderError::InvalidFocus)
         ));
     }
 

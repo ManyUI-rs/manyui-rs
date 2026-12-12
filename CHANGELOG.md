@@ -22,6 +22,16 @@
 
 ### Added
 
+- `Tiles` in the TUI (MUI-028 to MUI-030), in a paged view (`render_document_paged_focus` and `DocumentController`); the simple renderer still refuses them. The tiles are a block of cells two thirds of the height.
+  - Drawing:
+    - edges are rounded to cells and tiles painted in preorder;
+    - frames are borders (`┌─┐`, or ASCII with `ascii_borders`) with their label in the top edge, drawn after the fills so that nesting stays visible;
+    - files are filled with their tone (the 16 VGA colours: nine categories, neutral dark grey, warning red);
+    - labels and details are drawn only whole and only on cells the tile still holds;
+    - a tile smaller than a cell is left to the equivalent;
+    - the selection is drawn last, on at least one cell, in reverse video with a border and its label.
+  - Navigation: a tiles widget is a zone of the controller (`TileFocus`): arrows select by shared edge, Enter activates once drawn, Backspace is `DocumentKey::Back`. Focused tiles scroll whole into view.
+  Assisted-by: AI.
 - Tree and table rows fit the TUI's width instead of being refused (asked by DiskMap: names of 255 bytes, ten levels deep).
   - `CollectionLayout::fit` (`Fit { columns, cut }`): end-aligned columns such as sizes stay whole; the first start-aligned column is cut between grapheme clusters and ends with `~` (`CUT_MARKER`).
   - If still too wide, columns are dropped from the right and the room they freed goes back to the name. Last of all, only the marker is left. The full text stays in the document for the host to show.
