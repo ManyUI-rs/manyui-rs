@@ -183,8 +183,10 @@ impl ListFocus {
     /// - the row now at the same absolute position;
     /// - none.
     ///
-    /// Nothing is emitted or activated.
+    /// Nothing is emitted or activated, and nothing is activated until the
+    /// new revision is drawn (`shown`): the same item may look different.
     pub fn rebase(&mut self, document: &Document) {
+        self.seen = None;
         let Some(rows) = Rows::of(document, &self.widget) else {
             self.item = None;
             self.position = None;
@@ -426,8 +428,10 @@ impl TileFocus {
     }
 
     /// Follow a new revision: a host `selected` that changed, else the same
-    /// tile by ID, else none. Nothing is emitted or activated.
+    /// tile by ID, else none. Nothing is emitted, and nothing is activated
+    /// until the new revision is drawn (`shown`).
     pub fn rebase(&mut self, document: &Document) {
+        self.seen = None;
         let Some((tiles, selected)) = tiles_of(document, &self.widget) else {
             self.item = None;
             self.host = None;
@@ -973,6 +977,36 @@ mod tests {
         assert_eq!(
             action(focus.handle(&moved, TileKey::Activate)),
             Some(ItemAction::Activate("b".into()))
+        );
+    }
+
+    #[test]
+    fn every_revision_is_undrawn_until_shown() {
+        let rows = [("a", 0, false, false), ("b", 0, false, false)];
+        let first = tree(&rows, 0, 2, 1, None);
+        let mut focus = ListFocus::new(&first, "t").unwrap();
+        focus.shown();
+        // Same item focused, but its cells may have changed.
+        let next = tree(&rows, 0, 2, 2, None);
+        focus.rebase(&next);
+        assert_eq!(focus.focused_item(), Some("a"));
+        assert_eq!(action(focus.handle(&next, ListKey::Activate, 1)), None);
+        focus.shown();
+        assert_eq!(
+            action(focus.handle(&next, ListKey::Activate, 1)),
+            Some(ItemAction::Activate("a".into()))
+        );
+        let document = tiles(Some("a"), 1);
+        let mut tile = TileFocus::new(&document, "map").unwrap();
+        tile.shown();
+        let next = tiles(Some("a"), 2);
+        tile.rebase(&next);
+        assert_eq!(tile.selected(), Some("a"));
+        assert_eq!(action(tile.handle(&next, TileKey::Activate)), None);
+        tile.shown();
+        assert_eq!(
+            action(tile.handle(&next, TileKey::Activate)),
+            Some(ItemAction::Activate("a".into()))
         );
     }
 }
