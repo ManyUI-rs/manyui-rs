@@ -344,51 +344,21 @@ fn lay_out<'v>(
                 false,
                 &mut lines,
             ),
-            Widget::Tree {
-                columns,
-                rows,
-                window,
-                ancestors,
-                ..
-            } => {
+            Widget::Tree { .. } | Widget::Table { .. } => {
                 collections += 1;
-                if !ancestors.is_empty() {
-                    let mut path = Vec::with_capacity(ancestors.len());
-                    for label in ancestors {
-                        path.push(single(label)?);
-                    }
-                    push(format!("{indent}{}", path.join(" > ")), false, &mut lines);
+                let layout = manyui_core::CollectionLayout {
+                    marker: options.numbered,
+                    focused: options.focused_choice,
+                    width: |text| text.chars().count(),
+                };
+                // Every line is checked: it holds the headers, cells and
+                // ancestors as given.
+                for line in
+                    manyui_core::collection_lines(entry.widget, &layout).expect("a tree or table")
+                {
+                    let text = format!("{indent}{}", single(&line.text)?);
+                    push(text, line.item.is_some(), &mut lines);
                 }
-                let rows = rows.iter().map(|row| {
-                    let marker = match (row.expandable, row.expanded) {
-                        (true, true) => "[-] ",
-                        (true, false) => "[+] ",
-                        (false, _) => "    ",
-                    };
-                    // Indentation stops at `TREE_INDENT_LEVELS`, so that a
-                    // depth the host chooses cannot make lines of any
-                    // length; deeper rows say their depth instead.
-                    let lead = if row.depth > TREE_INDENT_LEVELS {
-                        format!("{}(depth {}) ", "  ".repeat(TREE_INDENT_LEVELS), row.depth)
-                    } else {
-                        "  ".repeat(row.depth)
-                    };
-                    (row.id.as_str(), lead + marker, &row.cells[..])
-                });
-                collection_lines(&indent, columns, None, rows, *window, options, &mut lines)?
-            }
-            Widget::Table {
-                columns,
-                sort,
-                rows,
-                window,
-                ..
-            } => {
-                collections += 1;
-                let rows = rows
-                    .iter()
-                    .map(|row| (row.id.as_str(), String::new(), &row.cells[..]));
-                collection_lines(&indent, columns, *sort, rows, *window, options, &mut lines)?
             }
             // The equivalent, which validation requires in the same
             // document, lists the items; only the fallback line takes the
@@ -456,123 +426,7 @@ fn lay_out<'v>(
 }
 
 /// Tree levels indented in line mode; deeper rows show their depth.
-pub const TREE_INDENT_LEVELS: usize = 16;
-
-/// The rows of a tree or table held in a document, numbered by absolute
-/// position (MUI-026, MUI-031), under a header line, columns aligned by
-/// character count (`char`s, not terminal columns: wide or combining
-/// characters shift a row's later columns, never its line), then the window as `[first-last/total]` when windowed.
-/// Each row comes as its item ID, a lead for its first cell (a tree's
-/// indentation and expansion marker) and its cells.
-fn collection_lines<'r, 'v>(
-    indent: &str,
-    columns: &[manyui_core::Column],
-    sort: Option<manyui_core::Sort>,
-    rows: impl ExactSizeIterator<Item = (&'r str, String, &'r [String])>,
-    window: Option<manyui_core::Window>,
-    options: &LineOptions<'_>,
-    lines: &mut Vec<Out<'v>>,
-) -> Result<(), DocumentRenderError> {
-    fn checked(text: &str) -> Result<&str, DocumentRenderError> {
-        if is_printable_line(text) {
-            Ok(text)
-        } else {
-            Err(DocumentRenderError::UnsupportedControl)
-        }
-    }
-    let offset = window.map_or(0, |window| window.offset);
-    let count = rows.len() as u64;
-    let last = offset + count;
-    let number_width = last.max(1).to_string().len();
-    let mut header = Vec::with_capacity(columns.len());
-    for (index, column) in columns.iter().enumerate() {
-        let mark = match sort {
-            Some(sort) if sort.column == index => match sort.direction {
-                manyui_core::SortDirection::Ascending => " ^",
-                manyui_core::SortDirection::Descending => " v",
-            },
-            _ => "",
-        };
-        header.push(format!("{}{mark}", checked(&column.header)?));
-    }
-    let mut body = Vec::with_capacity(rows.len());
-    for (position, (id, lead, cells)) in (offset + 1..).zip(rows) {
-        let mut texts = Vec::with_capacity(cells.len());
-        for (index, cell) in cells.iter().enumerate() {
-            let cell = checked(cell)?;
-            texts.push(if index == 0 {
-                format!("{lead}{cell}")
-            } else {
-                cell.to_owned()
-            });
-        }
-        body.push((position, id, texts));
-    }
-    let mut widths: Vec<usize> = header.iter().map(|text| text.chars().count()).collect();
-    for (_, _, texts) in &body {
-        for (width, text) in widths.iter_mut().zip(texts) {
-            *width = (*width).max(text.chars().count());
-        }
-    }
-    let align = |texts: &[String]| -> String {
-        let mut line = String::new();
-        for (index, ((text, width), column)) in texts.iter().zip(&widths).zip(columns).enumerate() {
-            if index > 0 {
-                line.push_str("  ");
-            }
-            let pad = " ".repeat(width - text.chars().count());
-            match column.align {
-                manyui_core::Align::Start => {
-                    line.push_str(text);
-                    line.push_str(&pad);
-                }
-                manyui_core::Align::End => {
-                    line.push_str(&pad);
-                    line.push_str(text);
-                }
-            }
-        }
-        line.trim_end().to_owned()
-    };
-    // Rows are numbered `n)` and, in a numbered layout, marked `>` when
-    // focused, as choices are; the header starts where cells start.
-    let focus_width = if options.numbered { 2 } else { 0 };
-    let lead_width = focus_width + number_width + 2;
-    if !columns.is_empty() {
-        let text = format!("{indent}{}{}", " ".repeat(lead_width), align(&header));
-        lines.push(Out::Line {
-            text: text.trim_end().to_owned(),
-            choice: false,
-        });
-    }
-    for (position, id, texts) in body {
-        let marker = match options.numbered {
-            true if options.focused_choice == Some(id) => "> ",
-            true => "  ",
-            false => "",
-        };
-        let text = format!(
-            "{indent}{marker}{position:>number_width$}) {}",
-            align(&texts)
-        );
-        lines.push(Out::Line {
-            text: text.trim_end().to_owned(),
-            choice: true,
-        });
-    }
-    if let Some(window) = window {
-        let text = if count == 0 {
-            format!("{indent}[0/{}]", window.total)
-        } else {
-            format!("{indent}[{}-{last}/{}]", offset + 1, window.total)
-        };
-        lines.push(Out::Line {
-            text,
-            choice: false,
-        });
-    }
-    Ok(())
-}
+pub use manyui_core::TREE_INDENT_LEVELS;
 
 fn write_lines(
     out: &mut impl Write,

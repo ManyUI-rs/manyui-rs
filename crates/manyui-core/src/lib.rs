@@ -6,6 +6,7 @@ mod collections;
 mod document;
 mod focus;
 mod intent;
+mod layout;
 mod on_screen;
 
 pub use collections::{
@@ -19,6 +20,7 @@ pub use document::{
 };
 pub use focus::{ListFocus, ListKey, TileFocus, TileKey, NEED_BLOCK};
 pub use intent::{IntentError, ItemAction, ItemIntent};
+pub use layout::{collection_lines, CollectionLayout, CollectionLine, TREE_INDENT_LEVELS};
 pub use on_screen::{
     is_bidi_control, qr_half_block, qr_half_block_size, Exposed, OnScreen, OnScreenError,
     PrivateView, QR_QUIET_ZONE,
