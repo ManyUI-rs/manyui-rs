@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Fitted tree rows: a name keeps `NAME_COLUMNS` (8) columns of its own text, after the deepest indentation and `[+]` marker held, before columns on its right are dropped. Before, the floor counted the indentation, so at depth 2 or more a name was cut to one character while the other columns stayed (DiskMap, 40 columns, 5 columns). Assisted-by: AI.
 - `decode_key` ignores a repeated Enter (`KeyEventKind::Repeat`, reported by terminals with keyboard enhancement), so that a held Enter cannot activate the next screen (MUI-022). Assisted-by: AI.
 - Twelve tone categories instead of nine (`TONE_CATEGORIES` = 12, MUI-030), for the ClusterConsole console's content kinds. The TUI maps the three new ones to light yellow, grey and white, which are VGA colours distinct from the others, from warning red and from neutral dark grey. Assisted-by: AI.
 - Tiles in the TUI, from the reviews of `tiles-tui`:

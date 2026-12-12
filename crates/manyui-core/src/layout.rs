@@ -51,7 +51,9 @@ pub struct Fit {
     pub cut: fn(&str, usize) -> String,
 }
 
-/// Columns a cut name keeps before columns after it are dropped.
+/// Columns a cut name keeps before columns after it are dropped, after a
+/// tree's indentation and `[+]` marker: the name's own text, at the deepest
+/// row held.
 pub const NAME_COLUMNS: usize = 8;
 
 /// Ends a cell cut to fit (ASCII, within the console font, MUI-023). A name
@@ -151,6 +153,12 @@ fn rows_lines<'a>(
             format!("{}{mark}", column.header)
         })
         .collect();
+    // The widest indentation and marker before a name (trees only).
+    let lead_max = rows
+        .iter()
+        .map(|(_, lead, _)| width(lead))
+        .max()
+        .unwrap_or(0);
     let body: Vec<(u64, &str, Vec<String>)> = (offset + 1..)
         .zip(rows)
         .map(|(position, (id, lead, cells))| {
@@ -193,7 +201,9 @@ fn rows_lines<'a>(
         // The name absorbs the shortage, down to a few columns...
         if let Some(name) = name {
             let over = total(&widths, shown).saturating_sub(fit.columns);
-            let floor = widths[name].min(NAME_COLUMNS);
+            // The lead is part of the first cell; the floor is the name's.
+            let lead = if name == 0 { lead_max } else { 0 };
+            let floor = widths[name].min(lead + NAME_COLUMNS);
             widths[name] = widths[name].saturating_sub(over).max(floor);
         }
         // ...then columns after it are dropped from the right...
@@ -402,5 +412,74 @@ mod tests {
         assert_eq!(fitted(11), ["     Na~ +2", "> 1) a-~"]);
         // Not even the name fits beside the row number.
         assert_eq!(fitted(5), [" +3", "> 1) ~"]);
+    }
+
+    #[test]
+    fn a_deep_name_keeps_its_own_columns_before_others_are_dropped() {
+        let column = |header: &str, align| Column {
+            header: header.into(),
+            align,
+        };
+        let row = |id: &str, depth, name: &str| crate::TreeRow {
+            id: id.into(),
+            depth,
+            expandable: false,
+            expanded: false,
+            cells: vec![
+                name.into(),
+                "12 MiB".into(),
+                "40%".into(),
+                "1,204".into(),
+                "2026-12-12".into(),
+            ],
+        };
+        let tree = Widget::Tree {
+            id: "t".into(),
+            columns: vec![
+                column("Name", Align::Start),
+                column("Size", Align::End),
+                column("Share", Align::End),
+                column("Items", Align::End),
+                column("Modified", Align::End),
+            ],
+            rows: vec![
+                row("/", 0, "root"),
+                row("/a", 1, "alpha"),
+                row("/a/f", 2, "photographs-2026"),
+            ],
+            window: None,
+            ancestors: Vec::new(),
+            focused: None,
+        };
+        let layout = CollectionLayout {
+            marker: true,
+            focused: Some("/a/f"),
+            width: |text| text.chars().count(),
+            fit: Some(Fit {
+                columns: 40,
+                cut: |text, room| text.chars().take(room).collect(),
+            }),
+        };
+        let lines: Vec<String> = collection_lines(&tree, &layout)
+            .unwrap()
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        assert!(
+            lines.iter().all(|line| line.chars().count() <= 40),
+            "{lines:#?}"
+        );
+        // At depth 2, behind 8 columns of indentation and marker, the name
+        // keeps at least 8 of its own (with the room the dropped columns
+        // freed): columns on the right went first.
+        assert_eq!(
+            lines,
+            [
+                "     Name                 Size  Share +2",
+                "  1)     root           12 MiB    40%",
+                "  2)       alpha        12 MiB    40%",
+                "> 3)         photogra~  12 MiB    40%",
+            ]
+        );
     }
 }
