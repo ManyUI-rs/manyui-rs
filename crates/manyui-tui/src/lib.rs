@@ -9,9 +9,9 @@ pub use input::decode_key;
 pub use input::{DocumentController, DocumentKey, Outcome};
 pub use paging::{
     render_document_complete, render_document_complete_with, render_document_paged,
-    render_document_paged_with, render_private_view, PageInfo,
+    render_document_paged_focus, render_document_paged_with, render_private_view, PageInfo,
 };
-pub use present::{console_safe, nearest, Presentation, Theme};
+pub use present::{console_safe, nearest, Focus, Presentation, Theme};
 pub use private::PrivateTerminal;
 
 use manyui_core::{Document, Labels, Screen, Select};
@@ -208,21 +208,10 @@ pub fn render_document_with_labels(
     let presentation = Presentation::new(*labels);
     let entries = document.display_entries();
     let footer_entries = document.footer_entries();
-    let mut rows = present::rows(&entries, &presentation, focused_choice, None)?;
-    rows.extend(present::rows(
-        &footer_entries,
-        &presentation,
-        focused_choice,
-        None,
-    )?);
-    let focus_index = match focused_choice {
-        Some(id) => Some(
-            rows.iter()
-                .position(|row| row.choice == Some(id) && row.selectable())
-                .ok_or(RenderError::InvalidFocus)?,
-        ),
-        None => None,
-    };
+    let focus = focused_choice.map(Focus::Choice);
+    let mut rows = present::rows(&entries, &presentation, focus, None)?;
+    rows.extend(present::rows(&footer_entries, &presentation, focus, None)?);
+    let focus_index = present::focus_index(&rows, focus)?;
     if let Some(index) = focus_index {
         if Line::from(rows[index].text.as_str()).width() > usize::from(area.width - 2) {
             return Err(RenderError::FocusedChoiceTooWide);

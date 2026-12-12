@@ -223,7 +223,8 @@ pub fn elapsed_text(label: &str, seconds: u64, running: bool, frame: u8) -> Stri
 }
 
 impl Widget {
-    pub(crate) fn id(&self) -> &str {
+    /// The widget ID (a choice's ID for a choice).
+    pub fn id(&self) -> &str {
         match self {
             Self::Group { id, .. }
             | Self::Text { id, .. }

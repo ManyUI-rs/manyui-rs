@@ -1,6 +1,6 @@
 //! Explicit paging of public documents; the active choice remains visible.
 use crate::{
-    present::{self, Presentation, RowKind},
+    present::{self, Focus, Presentation, RowKind},
     RenderError,
 };
 use manyui_core::{Document, Labels, PrivateView};
@@ -70,7 +70,30 @@ pub fn render_document_paged_with(
         area,
         document,
         None,
-        focused_choice,
+        focused_choice.map(Focus::Choice),
+        requested_offset,
+        presentation,
+        Mode::Paged,
+    )
+}
+
+/// `render_document_paged_with` where focus may be on a tree or table row
+/// as well as on a choice (MUI-024 to MUI-026): the focused row is marked
+/// `>` and kept visible like a focused choice.
+pub fn render_document_paged_focus(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    document: &Document,
+    focus: Option<Focus<'_>>,
+    requested_offset: usize,
+    presentation: &Presentation<'_>,
+) -> Result<PageInfo, RenderError> {
+    render(
+        frame,
+        area,
+        document,
+        None,
+        focus,
         requested_offset,
         presentation,
         Mode::Paged,
@@ -106,7 +129,7 @@ pub fn render_document_complete_with(
         area,
         document,
         None,
-        focused_choice,
+        focused_choice.map(Focus::Choice),
         0,
         presentation,
         Mode::Complete { qr: true },
@@ -141,7 +164,7 @@ pub fn render_private_view(
         area,
         document,
         Some(view),
-        focused_choice,
+        focused_choice.map(Focus::Choice),
         0,
         presentation,
         Mode::Complete { qr: true },
@@ -151,7 +174,7 @@ pub fn render_private_view(
             area,
             document,
             Some(view),
-            focused_choice,
+            focused_choice.map(Focus::Choice),
             0,
             presentation,
             Mode::Complete { qr: false },
@@ -196,7 +219,7 @@ fn render(
     area: Rect,
     document: &Document,
     view: Option<&PrivateView>,
-    focused_choice: Option<&str>,
+    focus: Option<Focus<'_>>,
     requested_offset: usize,
     presentation: &Presentation<'_>,
     mode: Mode,
@@ -220,8 +243,8 @@ fn render(
     }
     let entries = document.display_entries();
     let footer_entries = document.footer_entries();
-    let rows = present::rows(&entries, presentation, focused_choice, view)?;
-    let footer_rows = present::rows(&footer_entries, presentation, focused_choice, view)?;
+    let rows = present::rows(&entries, presentation, focus, view)?;
+    let footer_rows = present::rows(&footer_entries, presentation, focus, view)?;
     if rows.iter().chain(&footer_rows).any(|row| {
         row.text
             .chars()
@@ -229,14 +252,7 @@ fn render(
     }) {
         return Err(RenderError::UnsupportedControl);
     }
-    let focus_index = match focused_choice {
-        Some(id) => Some(
-            rows.iter()
-                .position(|row| row.choice == Some(id) && row.selectable())
-                .ok_or(RenderError::InvalidFocus)?,
-        ),
-        None => None,
-    };
+    let focus_index = present::focus_index(&rows, focus)?;
     // Built before the lines that borrow from them.
     let qr: Vec<Option<Zeroizing<Vec<String>>>> = rows
         .iter()
@@ -737,6 +753,85 @@ mod tests {
                 .unwrap();
                 assert_eq!(page.offset, page.max_offset);
                 assert!(page.content_rows > page.visible_content_rows);
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn a_focused_row_is_reversed_and_stays_visible_while_scrolling() {
+        let rows = (0..20)
+            .map(|n| manyui_core::TableRow {
+                id: format!("r{n}"),
+                cells: vec![format!("row {n}")],
+            })
+            .collect();
+        let doc = Document::new(
+            "s".into(),
+            "Files".into(),
+            Widget::Table {
+                id: "t".into(),
+                columns: vec![manyui_core::Column {
+                    header: "Name".into(),
+                    align: manyui_core::Align::Start,
+                }],
+                sort: None,
+                rows,
+                window: None,
+                focused: None,
+            },
+        )
+        .unwrap();
+        let presentation = Presentation::console(Labels::english(), crate::Theme::plain());
+        let focus = Some(Focus::Item {
+            widget: "t",
+            item: "r15",
+        });
+        let mut terminal = Terminal::new(TestBackend::new(30, 8)).unwrap();
+        for offset in [0, 5, 100] {
+            terminal
+                .draw(|frame| {
+                    render_document_paged_focus(
+                        frame,
+                        frame.area(),
+                        &doc,
+                        focus,
+                        offset,
+                        &presentation,
+                    )
+                    .unwrap();
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let line = (0..8)
+                .find(|&y| {
+                    (0..30)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                        .contains("> 16) row 15")
+                })
+                .expect("the focused row is drawn at every offset");
+            assert!(buffer[(1, line)]
+                .modifier
+                .contains(ratatui::style::Modifier::REVERSED));
+        }
+        // A focus on an item the document does not hold is an error.
+        let missing = Some(Focus::Item {
+            widget: "t",
+            item: "r99",
+        });
+        terminal
+            .draw(|frame| {
+                assert!(matches!(
+                    render_document_paged_focus(
+                        frame,
+                        frame.area(),
+                        &doc,
+                        missing,
+                        0,
+                        &presentation
+                    ),
+                    Err(RenderError::InvalidFocus)
+                ));
             })
             .unwrap();
     }

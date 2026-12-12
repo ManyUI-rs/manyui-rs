@@ -2,6 +2,7 @@
 use crate::RenderError;
 use manyui_core::{Document, Entry, Exposed, Labels, PrivateView, Widget};
 use ratatui::style::{Color, Modifier, Style};
+use unicode_width::UnicodeWidthStr;
 
 /// Text the Linux console font can draw: typographic quotes, dashes,
 /// ellipsis and no-break or thin spaces become ASCII; any other character
@@ -196,6 +197,8 @@ pub(crate) enum RowKind<'a> {
     Choice {
         enabled: bool,
     },
+    /// A tree or table row, focusable through its item ID.
+    Item,
     /// Text shown on screen only: bold, never transliterated or altered.
     OnScreen,
     /// A QR module matrix shown on screen only; the row's text is the public
@@ -206,11 +209,21 @@ pub(crate) enum RowKind<'a> {
     },
 }
 
+/// What has focus on a screen: a choice, or a row of a tree or table.
+/// Choice IDs and item IDs never mix: a row is never selected as a choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus<'a> {
+    Choice(&'a str),
+    Item { widget: &'a str, item: &'a str },
+}
+
 /// One logical row before wrapping. Not `Clone` or `Debug`, since it may hold
 /// on-screen-only text; that text is zeroized when the row is dropped.
 pub(crate) struct Row<'a> {
     pub text: String,
     pub choice: Option<&'a str>,
+    /// A tree or table row: its widget and item IDs.
+    pub item: Option<(&'a str, &'a str)>,
     pub kind: RowKind<'a>,
 }
 
@@ -230,9 +243,10 @@ impl Row<'_> {
             return presentation.theme.selected;
         }
         match self.kind {
-            RowKind::Normal | RowKind::Choice { enabled: true } | RowKind::Matrix { .. } => {
-                Style::default()
-            }
+            RowKind::Normal
+            | RowKind::Item
+            | RowKind::Choice { enabled: true }
+            | RowKind::Matrix { .. } => Style::default(),
             RowKind::Warning => presentation.theme.warning,
             RowKind::OnScreen => Style::default().add_modifier(Modifier::BOLD),
             RowKind::Muted | RowKind::Choice { enabled: false } => {
@@ -242,7 +256,24 @@ impl Row<'_> {
     }
 }
 
-/// Rows for displayed entries; `focused_choice` only changes the marker.
+/// The row that has focus; an absent choice or item is an error.
+pub(crate) fn focus_index(
+    rows: &[Row<'_>],
+    focus: Option<Focus<'_>>,
+) -> Result<Option<usize>, RenderError> {
+    let Some(focus) = focus else {
+        return Ok(None);
+    };
+    rows.iter()
+        .position(|row| match focus {
+            Focus::Choice(id) => row.choice == Some(id) && row.selectable(),
+            Focus::Item { widget, item } => row.item == Some((widget, item)),
+        })
+        .map(Some)
+        .ok_or(RenderError::InvalidFocus)
+}
+
+/// Rows for displayed entries; `focus` only changes the marker.
 ///
 /// A slot takes its content from `view`; without one the document is refused
 /// (`OnScreenOnly`). On-screen text that the console font cannot draw exactly
@@ -251,9 +282,13 @@ impl Row<'_> {
 pub(crate) fn rows<'a>(
     entries: &[Entry<'a>],
     presentation: &Presentation<'_>,
-    focused_choice: Option<&str>,
+    focus: Option<Focus<'_>>,
     view: Option<&'a PrivateView>,
 ) -> Result<Vec<Row<'a>>, RenderError> {
+    let focused_choice = match focus {
+        Some(Focus::Choice(id)) => Some(id),
+        _ => None,
+    };
     let labels = &presentation.labels;
     let mut result = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -278,6 +313,7 @@ pub(crate) fn rows<'a>(
                     Row {
                         text: owned,
                         choice: None,
+                        item: None,
                         kind: RowKind::OnScreen,
                     }
                 }
@@ -288,17 +324,49 @@ pub(crate) fn rows<'a>(
                 } => Row {
                     text: presentation.text(&format!("{indent}{fallback}")),
                     choice: None,
+                    item: None,
                     kind: RowKind::Matrix { width, modules },
                 },
             });
             continue;
         }
+        // A tree or table: the rows of line mode (MUI-031), aligned by
+        // terminal columns as drawn, the focused row marked `>`.
+        let width: fn(&str) -> usize = if presentation.console_font {
+            |text| UnicodeWidthStr::width(console_safe(text).as_str())
+        } else {
+            UnicodeWidthStr::width
+        };
+        let focused = match focus {
+            Some(Focus::Item { widget, item }) if widget == entry.widget.id() => Some(item),
+            _ => None,
+        };
+        let layout = manyui_core::CollectionLayout {
+            marker: presentation.focus_marker,
+            focused,
+            width,
+        };
+        if let Some(lines) = manyui_core::collection_lines(entry.widget, &layout) {
+            let widget = entry.widget.id();
+            for line in lines {
+                result.push(Row {
+                    text: presentation.text(&format!("{indent}{}", line.text)),
+                    choice: None,
+                    item: line.item.map(|item| (widget, item)),
+                    kind: if line.item.is_some() {
+                        RowKind::Item
+                    } else {
+                        RowKind::Normal
+                    },
+                });
+            }
+            continue;
+        }
         result.push({
             let (text, choice, kind) = match entry.widget {
                 Widget::Slot { .. } => unreachable!("handled above"),
-                Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. } => {
-                    return Err(RenderError::UnsupportedWidget)
-                }
+                Widget::Tree { .. } | Widget::Table { .. } => unreachable!("handled above"),
+                Widget::Tiles { .. } => return Err(RenderError::UnsupportedWidget),
                 Widget::Group { label, .. } => (format!("{indent}{label}"), None, RowKind::Normal),
                 Widget::Text { text, .. } => (format!("{indent}{text}"), None, RowKind::Normal),
                 Widget::Muted { text, .. } => (format!("{indent}{text}"), None, RowKind::Muted),
@@ -404,6 +472,7 @@ pub(crate) fn rows<'a>(
             Row {
                 text: presentation.text(&text),
                 choice,
+                item: None,
                 kind,
             }
         });
@@ -450,18 +519,149 @@ mod tests {
         assert_eq!(first(elapsed), ("\\ Elapsed: 1:01".to_owned(), false));
     }
 
+    fn table(cells: &[(&str, &str)], window: Option<manyui_core::Window>) -> Widget {
+        Widget::Table {
+            id: "t".into(),
+            columns: vec![
+                manyui_core::Column {
+                    header: "Name".into(),
+                    align: manyui_core::Align::Start,
+                },
+                manyui_core::Column {
+                    header: "Size".into(),
+                    align: manyui_core::Align::End,
+                },
+            ],
+            sort: Some(manyui_core::Sort {
+                column: 1,
+                direction: manyui_core::SortDirection::Descending,
+            }),
+            rows: cells
+                .iter()
+                .map(|(name, size)| manyui_core::TableRow {
+                    id: (*name).into(),
+                    cells: vec![(*name).into(), (*size).into()],
+                })
+                .collect(),
+            window,
+            focused: None,
+        }
+    }
+
+    fn texts(rows: &[Row<'_>]) -> Vec<String> {
+        rows.iter().map(|row| row.text.clone()).collect()
+    }
+
     #[test]
-    fn trees_tables_and_tiles_are_refused_until_drawn() {
+    fn table_rows_are_those_of_line_mode_aligned_by_columns() {
         let document = Document::new(
             "s".into(),
             "T".into(),
-            Widget::Tree {
-                id: "t".into(),
-                columns: Vec::new(),
-                rows: Vec::new(),
-                window: None,
-                ancestors: Vec::new(),
-                focused: None,
+            table(
+                &[("alpha", "1 KiB"), ("\u{5927}\u{304D}", "12 MiB")],
+                Some(manyui_core::Window {
+                    offset: 9,
+                    total: 120,
+                }),
+            ),
+        )
+        .unwrap();
+        let focus = Some(Focus::Item {
+            widget: "t",
+            item: "\u{5927}\u{304D}",
+        });
+        // Wide characters take two columns in a terminal.
+        let plain = Presentation {
+            focus_marker: true,
+            ..Presentation::new(Labels::english())
+        };
+        let rows = rows(&document.display_entries(), &plain, focus, None).unwrap();
+        assert_eq!(
+            texts(&rows),
+            [
+                "      Name   Size v",
+                "  10) alpha   1 KiB",
+                "> 11) \u{5927}\u{304D}   12 MiB",
+                "[10-11/120]",
+            ]
+        );
+        assert_eq!(focus_index(&rows, focus).unwrap(), Some(2));
+        assert!(matches!(rows[1].kind, RowKind::Item));
+        assert_eq!(rows[1].item, Some(("t", "alpha")));
+        assert!(rows[0].item.is_none() && rows[3].item.is_none());
+        // The console font draws them as one `?` each: aligned as drawn.
+        let console = Presentation::console(Labels::english(), Theme::plain());
+        let rows = rows_of(&document, &console, focus);
+        assert_eq!(rows[2], "> 11) ??     12 MiB");
+    }
+
+    fn rows_of(
+        document: &Document,
+        presentation: &Presentation<'_>,
+        focus: Option<Focus<'_>>,
+    ) -> Vec<String> {
+        texts(&rows(&document.display_entries(), presentation, focus, None).unwrap())
+    }
+
+    #[test]
+    fn an_item_is_never_focused_as_a_choice_nor_the_reverse() {
+        let document = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Group {
+                id: "g".into(),
+                label: String::new(),
+                children: vec![
+                    table(&[("same", "1")], None),
+                    Widget::Choice(manyui_core::Choice {
+                        id: "same".into(),
+                        label: "Back".into(),
+                        enabled: true,
+                    }),
+                ],
+            },
+        )
+        .unwrap();
+        let presentation = Presentation::console(Labels::english(), Theme::plain());
+        let rows = rows(&document.display_entries(), &presentation, None, None).unwrap();
+        assert_eq!(
+            focus_index(&rows, Some(Focus::Choice("same"))).unwrap(),
+            Some(2)
+        );
+        let item = Some(Focus::Item {
+            widget: "t",
+            item: "same",
+        });
+        assert_eq!(focus_index(&rows, item).unwrap(), Some(1));
+        let other = Some(Focus::Item {
+            widget: "g",
+            item: "same",
+        });
+        assert!(matches!(
+            focus_index(&rows, other),
+            Err(RenderError::InvalidFocus)
+        ));
+    }
+
+    #[test]
+    fn tiles_are_refused_until_drawn() {
+        let document = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Group {
+                id: "g".into(),
+                label: String::new(),
+                children: vec![
+                    table(&[], None),
+                    Widget::Tiles {
+                        id: "map".into(),
+                        equivalent: "t".into(),
+                        tiles: Vec::new(),
+                        selected: None,
+                        shading: manyui_core::Shading::Flat,
+                        fallback: String::new(),
+                    },
+                ],
             },
         )
         .unwrap();

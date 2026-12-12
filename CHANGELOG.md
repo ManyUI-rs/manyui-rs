@@ -18,6 +18,12 @@
 
 ### Added
 
+- `manyui-tui` draws `Tree` and `Table` with the rows of line mode (`collection_lines`), aligned by terminal columns as drawn (console-font transliteration included).
+  - `Focus` is a choice or a row (`Item { widget, item }`). Choice IDs and item IDs never mix: a choice and a row sharing an ID are distinct focuses.
+  - `render_document_paged_focus` marks the focused row `>` in reverse video and keeps it visible while the rest scrolls, as for a focused choice (MUI-021). A focus the document does not hold is `InvalidFocus`.
+  - `Widget::id` is public.
+  - `Tiles` stay `UnsupportedWidget` in the TUI.
+  - The line and TUI goldens of the Installer screens are unchanged. Assisted-by: AI.
 - TUI goldens of Installer screens in `conformance/installer-line`, asked by Installer as a condition for sharing the tree and table layout with the TUI: `installer-manyui` projects real session screens (choice, French, disks, text field, plan, secret, history warning, running, failed), and this checkout's `manyui-tui` draws them on an 80×24 console with the Installer presentation. Each golden holds the symbols and an attribute mask (reverse, bold, dim). Generated before any TUI change.
 - `manyui_core::collection_lines` and `CollectionLayout`: the tree and table layout of line mode moves into the core with a caller-supplied width, so that the TUI shows the same rows; `TREE_INDENT_LEVELS` moves with it and `manyui_cli` re-exports it. Line output is unchanged. Assisted-by: AI.
 - Fixes from Installer's review of 270c02a:
