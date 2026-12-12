@@ -15,6 +15,12 @@ pub struct CollectionLine<'a> {
     pub text: String,
     /// The row's item ID; `None` for the other lines.
     pub item: Option<&'a str>,
+    /// The row's absolute position, counted from 1 as shown.
+    pub position: Option<u64>,
+    /// A cell of the row was cut or a column dropped to fit: a renderer
+    /// shows a focused row's full text elsewhere on the same screen, so that
+    /// rows cut alike are never acted on unseen (MUI-031).
+    pub cut: bool,
 }
 
 /// How rows are laid out.
@@ -45,7 +51,12 @@ pub struct Fit {
     pub cut: fn(&str, usize) -> String,
 }
 
-/// Ends a cell cut to fit (ASCII, within the console font, MUI-023).
+/// Columns a cut name keeps before columns after it are dropped.
+pub const NAME_COLUMNS: usize = 8;
+
+/// Ends a cell cut to fit (ASCII, within the console font, MUI-023). A name
+/// that really ends with `~` (a backup file) looks alike: the focused row's
+/// full text, shown whenever it is cut, tells them apart.
 pub const CUT_MARKER: &str = "~";
 
 /// The lines of `widget` when it is a tree or table, else `None`. Rows are
@@ -72,6 +83,8 @@ pub fn collection_lines<'a>(
                 lines.push(CollectionLine {
                     text: ancestors.join(" > "),
                     item: None,
+                    position: None,
+                    cut: false,
                 });
             }
             let rows = rows
@@ -168,19 +181,38 @@ fn rows_lines<'a>(
         let total = |widths: &[usize], shown: usize| {
             lead_width + widths[..shown].iter().sum::<usize>() + 2 * shown.saturating_sub(1)
         };
-        let over = total(&widths, shown).saturating_sub(fit.columns);
+        // Hidden columns are counted in the header (` +2`), which must fit.
+        let hidden = |shown: usize| match columns.len() - shown {
+            0 => 0,
+            n => format!(" +{n}").len(),
+        };
+        let fits =
+            |widths: &[usize], shown: usize| total(widths, shown) + hidden(shown) <= fit.columns;
         let name = columns.iter().position(|c| c.align == Align::Start);
         let natural = name.map(|name| widths[name]);
+        // The name absorbs the shortage, down to a few columns...
         if let Some(name) = name {
-            widths[name] = widths[name].saturating_sub(over).max(CUT_MARKER.len());
+            let over = total(&widths, shown).saturating_sub(fit.columns);
+            let floor = widths[name].min(NAME_COLUMNS);
+            widths[name] = widths[name].saturating_sub(over).max(floor);
         }
-        while shown > 0 && total(&widths, shown) > fit.columns {
+        // ...then columns after it are dropped from the right...
+        let keep = name.map_or(0, |name| name + 1);
+        while shown > keep && !fits(&widths, shown) {
             shown -= 1;
         }
-        // Room freed by dropped columns goes back to the name.
         if let (Some(name), Some(natural)) = (name.filter(|name| *name < shown), natural) {
-            let room = fit.columns.saturating_sub(total(&widths, shown));
+            // ...the name shrinks further only if it still does not fit, and
+            // gets back any room the dropped columns freed.
+            let excess = (total(&widths, shown) + hidden(shown)).saturating_sub(fit.columns);
+            widths[name] = widths[name].saturating_sub(excess).max(CUT_MARKER.len());
+            let room = fit
+                .columns
+                .saturating_sub(total(&widths, shown) + hidden(shown));
             widths[name] = natural.min(widths[name] + room);
+        }
+        while shown > 0 && !fits(&widths, shown) {
+            shown -= 1;
         }
     }
     let cell = |text: &String, column_width: usize| -> String {
@@ -220,10 +252,16 @@ fn rows_lines<'a>(
         line.trim_end().to_owned()
     };
     if !columns.is_empty() {
-        let text = format!("{}{}", " ".repeat(lead_width), align(&header));
+        let mut text = format!("{}{}", " ".repeat(lead_width), align(&header));
+        text.truncate(text.trim_end().len());
+        if shown < columns.len() {
+            text.push_str(&format!(" +{}", columns.len() - shown));
+        }
         lines.push(CollectionLine {
-            text: text.trim_end().to_owned(),
+            text,
             item: None,
+            position: None,
+            cut: false,
         });
     }
     for (position, id, texts) in body {
@@ -232,6 +270,11 @@ fn rows_lines<'a>(
             true => "  ",
             false => "",
         };
+        let cut = shown < columns.len()
+            || texts
+                .iter()
+                .zip(&widths)
+                .any(|(text, column_width)| width(text) > *column_width);
         let cells = if shown == 0 && !columns.is_empty() {
             CUT_MARKER.to_owned()
         } else {
@@ -241,6 +284,8 @@ fn rows_lines<'a>(
         lines.push(CollectionLine {
             text: text.trim_end().to_owned(),
             item: Some(id),
+            position: Some(position),
+            cut: cut && layout.fit.is_some(),
         });
     }
     if let Some(window) = window {
@@ -249,7 +294,12 @@ fn rows_lines<'a>(
         } else {
             format!("[{}-{last}/{}]", offset + 1, window.total)
         };
-        lines.push(CollectionLine { text, item: None });
+        lines.push(CollectionLine {
+            text,
+            item: None,
+            position: None,
+            cut: false,
+        });
     }
 }
 
@@ -312,6 +362,26 @@ mod tests {
             ]
         );
         assert!(lines.iter().all(|line| line.chars().count() <= 30));
+        let layout = CollectionLayout {
+            marker: false,
+            focused: None,
+            width: |text| text.chars().count(),
+            fit: Some(Fit {
+                columns: 30,
+                cut: |text, room| text.chars().take(room).collect(),
+            }),
+        };
+        let widget = table();
+        let lines = collection_lines(&widget, &layout).unwrap();
+        assert_eq!((lines[1].position, lines[1].cut), (Some(1), true));
+        let wide = CollectionLayout {
+            fit: Some(Fit {
+                columns: 80,
+                cut: |text, room| text.chars().take(room).collect(),
+            }),
+            ..layout
+        };
+        assert!(!collection_lines(&widget, &wide).unwrap()[1].cut);
         // Wide enough: nothing is cut.
         assert_eq!(
             fitted(80)[1],
@@ -321,10 +391,16 @@ mod tests {
 
     #[test]
     fn columns_are_dropped_from_the_right_then_only_the_marker_is_left() {
-        // Without the share, the name gets the room back.
-        assert_eq!(fitted(18), ["     Name     Size", "> 1) a-ve~  12 MiB"]);
-        assert_eq!(fitted(8), ["     Na~", "> 1) a-~"]);
+        // The share goes first; the header says how many are hidden.
+        assert_eq!(
+            fitted(24),
+            ["     Name        Size +1", "> 1) a-very-~  12 MiB"]
+        );
+        // The name keeps a few columns before the size goes, and gets the
+        // freed room back.
+        assert_eq!(fitted(21), ["     Name +2", "> 1) a-very-long-~"]);
+        assert_eq!(fitted(11), ["     Na~ +2", "> 1) a-~"]);
         // Not even the name fits beside the row number.
-        assert_eq!(fitted(5)[1], "> 1) ~");
+        assert_eq!(fitted(5), [" +3", "> 1) ~"]);
     }
 }

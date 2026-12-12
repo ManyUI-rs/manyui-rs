@@ -199,6 +199,9 @@ pub(crate) enum RowKind<'a> {
     },
     /// A tree or table row, focusable through its item ID.
     Item,
+    /// The full text of the focused row when it was cut to fit, which a
+    /// paged view pins on screen (MUI-031).
+    Detail,
     /// Text shown on screen only: bold, never transliterated or altered.
     OnScreen,
     /// A QR module matrix shown on screen only; the row's text is the public
@@ -245,6 +248,7 @@ impl Row<'_> {
         match self.kind {
             RowKind::Normal
             | RowKind::Item
+            | RowKind::Detail
             | RowKind::Choice { enabled: true }
             | RowKind::Matrix { .. } => Style::default(),
             RowKind::Warning => presentation.theme.warning,
@@ -253,6 +257,21 @@ impl Row<'_> {
                 Style::default().add_modifier(Modifier::DIM)
             }
         }
+    }
+}
+
+/// The cells of a tree or table row.
+fn row_cells<'a>(widget: &'a Widget, item: &str) -> Option<&'a [String]> {
+    match widget {
+        Widget::Tree { rows, .. } => rows
+            .iter()
+            .find(|row| row.id == item)
+            .map(|row| row.cells.as_slice()),
+        Widget::Table { rows, .. } => rows
+            .iter()
+            .find(|row| row.id == item)
+            .map(|row| row.cells.as_slice()),
+        _ => None,
     }
 }
 
@@ -386,6 +405,19 @@ pub(crate) fn rows<'a>(
                         RowKind::Normal
                     },
                 });
+                // Rows cut alike must not be acted on unseen: the focused
+                // one is also shown whole.
+                if let (true, Some(item), Some(position)) = (line.cut, line.item, line.position) {
+                    if focused == Some(item) {
+                        let cells = row_cells(entry.widget, item).unwrap_or_default();
+                        result.push(Row {
+                            text: presentation.text(&format!("{position}) {}", cells.join("  "))),
+                            choice: None,
+                            item: None,
+                            kind: RowKind::Detail,
+                        });
+                    }
+                }
             }
             continue;
         }
@@ -838,6 +870,21 @@ mod tests {
         });
         let rows = rows(&document.display_entries(), &presentation, focus, None, 30).unwrap();
         assert_eq!(rows[1].text, format!("> 1) {}~   1 KiB", "x".repeat(16)));
-        assert!(rows.iter().all(|row| row.text.chars().count() <= 30));
+        assert!(rows
+            .iter()
+            .filter(|row| !matches!(row.kind, RowKind::Detail))
+            .all(|row| row.text.chars().count() <= 30));
+        // The focused row, cut, is also given whole.
+        let detail = rows
+            .iter()
+            .find(|row| matches!(row.kind, RowKind::Detail))
+            .unwrap();
+        assert_eq!(detail.text, format!("1) {name}  1 KiB"));
+        // Unfocused or uncut rows have none.
+        let rows = super::rows(&document.display_entries(), &presentation, None, None, 30).unwrap();
+        assert!(!rows.iter().any(|row| matches!(row.kind, RowKind::Detail)));
+        let rows =
+            super::rows(&document.display_entries(), &presentation, focus, None, 400).unwrap();
+        assert!(!rows.iter().any(|row| matches!(row.kind, RowKind::Detail)));
     }
 }

@@ -265,11 +265,18 @@ fn render(
         })
         .collect();
     let mut body = Vec::new();
+    // The focused row's full text when it was cut: pinned with the footer.
+    let mut detail = Vec::new();
     let mut focused_line = None;
     // Wrapped rows before the focused choice: its natural position.
     let mut focus_position = 0;
     for (index, row) in rows.iter().enumerate() {
         let wrapped = wrap(&row.text, width)?;
+        if matches!(row.kind, RowKind::Detail) {
+            let style = row.style(presentation, false);
+            detail.extend(wrapped.into_iter().map(|line| Line::styled(line, style)));
+            continue;
+        }
         let focused = Some(index) == focus_index;
         if focused {
             if wrapped.len() != 1 {
@@ -290,7 +297,7 @@ fn render(
             body.extend(wrapped.into_iter().map(|line| Line::styled(line, style)));
         }
     }
-    let mut footer = Vec::new();
+    let mut footer = detail;
     for row in &footer_rows {
         let style = row.style(presentation, false);
         footer.extend(
@@ -834,5 +841,71 @@ mod tests {
                 ));
             })
             .unwrap();
+    }
+
+    #[test]
+    fn a_cut_focused_row_is_shown_whole_on_the_same_screen() {
+        let names: Vec<String> = (0..30)
+            .map(|n| format!("very-long-backup-name-{n:02}.tar.gz~"))
+            .collect();
+        let rows = names
+            .iter()
+            .map(|name| manyui_core::TableRow {
+                id: name.clone(),
+                cells: vec![name.clone(), "1 KiB".into()],
+            })
+            .collect();
+        let doc = Document::new(
+            "s".into(),
+            "Files".into(),
+            Widget::Table {
+                id: "t".into(),
+                columns: vec![
+                    manyui_core::Column {
+                        header: "Name".into(),
+                        align: manyui_core::Align::Start,
+                    },
+                    manyui_core::Column {
+                        header: "Size".into(),
+                        align: manyui_core::Align::End,
+                    },
+                ],
+                sort: None,
+                rows,
+                window: None,
+                focused: None,
+            },
+        )
+        .unwrap();
+        let presentation = Presentation::console(Labels::english(), crate::Theme::plain());
+        let mut terminal = Terminal::new(TestBackend::new(30, 10)).unwrap();
+        for (offset, focused) in [(0, 25), (20, 3)] {
+            let focus = Some(Focus::Item {
+                widget: "t",
+                item: &names[focused],
+            });
+            terminal
+                .draw(|frame| {
+                    render_document_paged_focus(
+                        frame,
+                        frame.area(),
+                        &doc,
+                        focus,
+                        offset,
+                        &presentation,
+                    )
+                    .unwrap();
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let screen: String = (0..10)
+                .map(|y| (1..29).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+                .collect();
+            // Rows cut alike, but the focused one's whole name is on screen.
+            assert!(
+                screen.contains(&format!("{:02}.tar.gz~", focused)),
+                "{screen}"
+            );
+        }
     }
 }
