@@ -279,18 +279,47 @@ fn render(
             selected,
         } = row.kind
         {
-            // Two thirds of the height, at least three rows.
-            let block = (height * 2 / 3).max(3).min(height);
-            if matches!(focus, Some(Focus::Item { widget: w, .. }) if w == widget) {
+            // Half the height below 30 rows, else two thirds; at least
+            // three rows.
+            let share = if area.height < 30 {
+                height / 2
+            } else {
+                height * 2 / 3
+            };
+            let block = share.max(3).min(height);
+            let focused = matches!(focus, Some(Focus::Item { widget: w, .. }) if w == widget);
+            if focused {
                 tiles_focus = Some((body.len(), block));
             }
-            body.extend(crate::tiles::tile_lines(
-                tiles,
-                selected,
-                width,
-                block,
-                presentation,
-            ));
+            let drawn = crate::tiles::tile_lines(tiles, selected, width, block, presentation);
+            body.extend(drawn.lines);
+            // The focused selection's label when it is not drawn whole in
+            // the tile: pinned with the footer, as a cut focused row is.
+            let chosen = selected.and_then(|id| tiles.iter().find(|tile| tile.id == id));
+            if let (true, false, Some(tile)) = (focused, drawn.selected_label_drawn, chosen) {
+                let text = [&tile.label, &tile.detail]
+                    .into_iter()
+                    .flatten()
+                    .map(|text| presentation.text(text))
+                    .collect::<Vec<_>>()
+                    .join("  ");
+                if !text.is_empty() {
+                    let style = row.style(presentation, false);
+                    let cap = 3.min(height / 3).max(1);
+                    let wrapped = wrap(&text, width)?;
+                    if wrapped.len() > cap {
+                        for line in tail_from("", &text, width, cap) {
+                            detail.push(Line::styled(line, style));
+                        }
+                    } else {
+                        detail.extend(
+                            wrapped
+                                .into_iter()
+                                .map(|line| Line::styled(line.to_owned(), style)),
+                        );
+                    }
+                }
+            }
             continue;
         }
         let wrapped = wrap(&row.text, width)?;
@@ -436,10 +465,16 @@ fn render(
 /// between grapheme clusters.
 fn tail_lines(text: &str, width: usize, cap: usize) -> Vec<String> {
     let lead = text.find(") ").map_or("", |end| &text[..end + 2]);
+    tail_from(lead, &text[lead.len()..], width, cap)
+}
+
+/// `lead`, then `~` and as much of the end of `rest` as fits in `cap`
+/// lines of `width` columns.
+fn tail_from(lead: &str, rest: &str, width: usize, cap: usize) -> Vec<String> {
     let room = (width * cap).saturating_sub(lead.width() + 1);
     let mut tail: Vec<&str> = Vec::new();
     let mut used = 0;
-    for grapheme in text[lead.len()..].graphemes(true).rev() {
+    for grapheme in rest.graphemes(true).rev() {
         let size = grapheme.width();
         if used + size > room {
             break;
@@ -1070,5 +1105,95 @@ mod tests {
         assert!(lines[0].starts_with("12) ~"));
         assert!(lines[2].ends_with(".tar.gz  1 KiB"));
         assert!(lines.iter().all(|line| line.width() <= 20));
+    }
+
+    #[test]
+    fn a_selected_tile_is_named_on_the_same_screen() {
+        let tile = |id: &str, (x, w): (u16, u16)| manyui_core::Tile {
+            id: id.into(),
+            x,
+            y: 0,
+            w,
+            h: 10_000,
+            tone: manyui_core::Tone::Category(0),
+            depth: 0,
+            frame: false,
+            label: Some(format!("{id}.bin")),
+            detail: Some("4 KiB".into()),
+        };
+        let doc = Document::new(
+            "s".into(),
+            "Space".into(),
+            Widget::Group {
+                id: "g".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Tiles {
+                        id: "m".into(),
+                        equivalent: "t".into(),
+                        tiles: vec![tile("large", (0, 9_990)), tile("tiny", (9_990, 10))],
+                        selected: None,
+                        shading: manyui_core::Shading::Flat,
+                        fallback: String::new(),
+                    },
+                    Widget::Table {
+                        id: "t".into(),
+                        columns: vec![manyui_core::Column {
+                            header: "Name".into(),
+                            align: manyui_core::Align::Start,
+                        }],
+                        sort: None,
+                        rows: ["large", "tiny"]
+                            .map(|id| manyui_core::TableRow {
+                                id: id.into(),
+                                cells: vec![format!("{id}.bin")],
+                            })
+                            .into(),
+                        window: None,
+                        focused: None,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        let presentation = Presentation::console(Labels::english(), crate::Theme::plain());
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let mut screen = |item: &str| {
+            terminal
+                .draw(|frame| {
+                    render_document_paged_focus(
+                        frame,
+                        frame.area(),
+                        &doc,
+                        Some(Focus::Item { widget: "m", item }),
+                        0,
+                        &presentation,
+                    )
+                    .unwrap();
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..12)
+                .map(|y| (0..40).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+        };
+        // Too small for its label: named with the footer.
+        let tiny = screen("tiny");
+        assert!(
+            tiny.iter().any(|line| line.contains("tiny.bin  4 KiB")),
+            "{tiny:#?}"
+        );
+        // Its label drawn in it: no extra line.
+        let large = screen("large");
+        // In the tile and in the table, not pinned again.
+        assert_eq!(
+            large
+                .iter()
+                .filter(|line| line.contains("large.bin"))
+                .count(),
+            2,
+            "{large:#?}"
+        );
+        assert!(!large.iter().any(|line| line.contains("large.bin  4 KiB")));
     }
 }

@@ -4,6 +4,12 @@
 
 ### Changed
 
+- Tiles in the TUI, from the reviews of `tiles-tui`:
+  - The selected tile is named on the same screen. When its label is not drawn whole inside it (too small, or characters the console cannot draw) and the tiles have focus, its label and detail are pinned with the footer, as for a cut focused row (Installer).
+  - Neighbouring files stay apart, even with the same tone. A dark separator marks where one file ends and another begins (DiskMap).
+  - Each tile is clipped to the inner cells of its frame, so a host's rounding can no longer overwrite a border (DiskMap).
+  - The tiles take half the height below 30 rows and two thirds above (DiskMap).
+  Assisted-by: AI.
 - Fixes from DiskMap running `diskmap-tui`:
   - a focused tree or table row now scrolls the page to itself, in reading order. Before, it was pinned at the page's edge and the rows between vanished; focused choices still behave as before (MUI-021).
   - The pinned whole text of a cut focused row takes at most three lines, or a third of the height. Beyond that it keeps the row number, then `~` and the end of the text. Rows may still differ only in the middle, so a host whose activation is destructive confirms it with the item's whole identity (MUI-031).

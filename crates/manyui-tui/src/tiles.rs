@@ -1,13 +1,18 @@
 //! Tiles drawn on a grid of character cells (MUI-028 to MUI-030).
 //!
 //! Tiles are painted in preorder, so that deeper tiles cover the frames that
-//! hold them. A frame is drawn as a border, with its label in its top edge
-//! when it fits whole; a file is filled with its tone, its label and detail
-//! inside it when they fit whole. Frames are thus distinguishable from files
-//! without colour. The selected tile is always drawn on at least one cell,
-//! in reverse video and, when it has room, with a border (MUI-029). Glyphs
-//! stay within the Linux console font (MUI-023); a renderer that cannot
-//! shade draws flat, as this one does.
+//! hold them; a tile is clipped to the inner cells of its frame, so that the
+//! host's rounding never breaks a border. A frame is drawn as a border, with
+//! its label in its top edge when it fits whole; a file is filled with its
+//! tone, its label and detail inside it when they fit whole. Frames are thus
+//! distinguishable from files without colour. A file at least two cells wide
+//! or high ends in a dark separator where another file follows, so that
+//! neighbours of the same tone stay apart. The selected tile is always drawn
+//! on at least one cell, in reverse video and, when it has room, with a
+//! border (MUI-029); [`tile_lines`] says whether its label was drawn whole,
+//! so that the caller can show it otherwise. Glyphs stay within the Linux
+//! console font (MUI-023); a renderer that cannot shade draws flat, as this
+//! one does, and its separators stand for the cushion.
 use manyui_core::{Tile, Tone, TILE_GRID};
 use ratatui::{
     style::{Color, Modifier, Style},
@@ -163,17 +168,39 @@ impl Grid {
     }
 
     /// Write `text` at (x, y) if it fits whole within `room` columns, over
-    /// whatever is there (the selection, drawn last).
-    fn put(&mut self, (x, y, room): (usize, usize, usize), text: &str, style: Style) {
+    /// whatever is there (the selection, drawn last); whether it was.
+    fn put(&mut self, (x, y, room): (usize, usize, usize), text: &str, style: Style) -> bool {
         let width = UnicodeWidthStr::width(text);
         if text.is_empty() || width > room || text.chars().count() != width {
-            return;
+            return false;
+        }
+        if y >= self.rows || x + width > self.columns {
+            return false;
         }
         // Only single-column characters: drawn cell by cell.
         for (column, ch) in (x..).zip(text.chars()) {
             self.set(column, y, ch, style);
         }
+        true
     }
+}
+
+/// Tiles drawn as lines of cells.
+pub(crate) struct TileLines {
+    pub(crate) lines: Vec<Line<'static>>,
+    /// Whether the selected tile's label was drawn whole inside it; false
+    /// without a selection.
+    pub(crate) selected_label_drawn: bool,
+}
+
+/// Clip `rect` to `within`; an empty result keeps its corner inside.
+fn clip(
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+    (wx0, wy0, wx1, wy1): (usize, usize, usize, usize),
+) -> (usize, usize, usize, usize) {
+    let x0 = x0.max(wx0).min(wx1);
+    let y0 = y0.max(wy0).min(wy1);
+    (x0, y0, x1.min(wx1).max(x0), y1.min(wy1).max(y0))
 }
 
 /// Draw `tiles` on `columns` × `rows` cells; `selected` is the selected
@@ -184,7 +211,7 @@ pub(crate) fn tile_lines(
     columns: usize,
     rows: usize,
     presentation: &Presentation<'_>,
-) -> Vec<Line<'static>> {
+) -> TileLines {
     let mut grid = Grid {
         columns,
         rows,
@@ -205,11 +232,31 @@ pub(crate) fn tile_lines(
             .map(|label| presentation.text(label))
             .unwrap_or_default()
     };
-    let rects: Vec<_> = tiles
-        .iter()
-        .map(|tile| cells(tile, columns, rows))
-        .collect();
     let drawn = |(x0, y0, x1, y1): (usize, usize, usize, usize)| x1 > x0 && y1 > y0;
+    // Each tile clipped to the inner cells of the frame holding it: the
+    // nearest earlier tile one level up (preorder, MUI-028).
+    let mut rects = Vec::with_capacity(tiles.len());
+    let mut frames: Vec<(usize, (usize, usize, usize, usize))> = Vec::new();
+    for tile in tiles {
+        while frames.last().is_some_and(|&(depth, _)| depth >= tile.depth) {
+            frames.pop();
+        }
+        let mut rect = cells(tile, columns, rows);
+        if let Some(&(_, inner)) = frames.last() {
+            rect = clip(rect, inner);
+        }
+        rects.push(rect);
+        if tile.frame {
+            let (x0, y0, x1, y1) = rect;
+            // Within its border; a frame too small for one holds nothing.
+            let inner = if x1 - x0 >= 2 && y1 - y0 >= 2 {
+                (x0 + 1, y0 + 1, x1 - 1, y1 - 1)
+            } else {
+                (x0, y0, x0, y0)
+            };
+            frames.push((tile.depth, inner));
+        }
+    }
     // Fills, in preorder: deeper tiles cover the frames holding them. A
     // tile too small for a cell is left undrawn; the equivalent lists it.
     for (index, (tile, rect)) in tiles.iter().zip(&rects).enumerate() {
@@ -252,6 +299,45 @@ pub(crate) fn tile_lines(
             }
         }
     }
+    // Separators: the last column and row of a file at least two cells
+    // wide or high, where another file follows (MUI-030).
+    let file_at = |grid: &Grid, x: usize, y: usize| {
+        (x < columns && y < rows)
+            .then(|| grid.cells[y * columns + x])
+            .and_then(|cell| cell.owner.filter(|_| !cell.border))
+            .filter(|&owner| !tiles[owner].frame)
+    };
+    for (index, (tile, &(x0, y0, x1, y1))) in tiles.iter().zip(&rects).enumerate() {
+        if tile.frame || !drawn((x0, y0, x1, y1)) {
+            continue;
+        }
+        let colour = tone_colour(tile.tone);
+        let style = Style::default().bg(colour).fg(Color::Black);
+        let held = |grid: &Grid, x: usize, y: usize| grid.free(x, y, 1, index);
+        let mut marks = Vec::new();
+        if x1 - x0 >= 2 {
+            for y in y0..y1 {
+                let next = file_at(&grid, x1, y);
+                if next.is_some_and(|next| next != index) && held(&grid, x1 - 1, y) {
+                    marks.push((x1 - 1, y, '│'));
+                }
+            }
+        }
+        if y1 - y0 >= 2 {
+            for x in x0..x1 {
+                let next = file_at(&grid, x, y1);
+                if next.is_some_and(|next| next != index) && held(&grid, x, y1 - 1) {
+                    let corner = marks.iter().any(|&(mx, my, _)| (mx, my) == (x, y1 - 1));
+                    marks.retain(|&(mx, my, _)| (mx, my) != (x, y1 - 1));
+                    marks.push((x, y1 - 1, if corner { '┘' } else { '─' }));
+                }
+            }
+        }
+        for (x, y, symbol) in marks {
+            grid.set(x, y, symbol, style);
+            grid.cells[y * columns + x].border = true;
+        }
+    }
     // File labels and details last, only on cells the file still holds.
     for (index, (tile, &(x0, y0, x1, y1))) in tiles.iter().zip(&rects).enumerate() {
         if tile.frame || !drawn((x0, y0, x1, y1)) {
@@ -282,6 +368,7 @@ pub(crate) fn tile_lines(
             .map(|(tile, rect)| (tile, *rect))
     });
     // The selection, last, on at least one cell (MUI-029).
+    let mut selected_label_drawn = false;
     if let Some((tile, (x0, y0, x1, y1))) = chosen {
         let x0 = x0.min(columns.saturating_sub(1));
         let y0 = y0.min(rows.saturating_sub(1));
@@ -303,9 +390,9 @@ pub(crate) fn tile_lines(
             // inside the border for a file.
             let label = text(&tile.label);
             if tile.frame {
-                grid.put((x0 + 1, y0, x1 - x0 - 2), &label, style);
+                selected_label_drawn = grid.put((x0 + 1, y0, x1 - x0 - 2), &label, style);
             } else if y1 - y0 >= 3 {
-                grid.put((x0 + 1, y0 + 1, x1 - x0 - 2), &label, style);
+                selected_label_drawn = grid.put((x0 + 1, y0 + 1, x1 - x0 - 2), &label, style);
                 if y1 - y0 >= 4 {
                     grid.put((x0 + 1, y0 + 2, x1 - x0 - 2), &text(&tile.detail), style);
                 }
@@ -314,7 +401,7 @@ pub(crate) fn tile_lines(
             grid.set(x0, y0, '*', style);
         }
     }
-    (0..rows)
+    let lines = (0..rows)
         .map(|y| {
             let row = &grid.cells[y * columns..(y + 1) * columns];
             let mut spans: Vec<Span<'static>> = Vec::new();
@@ -330,7 +417,11 @@ pub(crate) fn tile_lines(
             spans.push(Span::styled(current, style));
             Line::from(spans)
         })
-        .collect()
+        .collect();
+    TileLines {
+        lines,
+        selected_label_drawn,
+    }
 }
 
 #[cfg(test)]
@@ -382,24 +473,57 @@ mod tests {
     #[test]
     fn frames_have_borders_and_files_labels_where_they_fit() {
         let presentation = Presentation::console(Labels::english(), Theme::plain());
-        let lines = tile_lines(&tiles(), None, 20, 5, &presentation);
+        let lines = tile_lines(&tiles(), None, 20, 5, &presentation).lines;
         assert_eq!(
             symbols(&lines),
             [
                 "┌home──────────────┐",
-                "│ docs    x        │",
-                "│                  │",
-                "│                  │",
+                "│ docs   │x        │",
+                "│        │         │",
+                "│        │         │",
                 "└──────────────────┘",
             ]
         );
     }
 
     #[test]
+    fn neighbours_of_one_tone_stay_apart() {
+        let presentation = Presentation::console(Labels::english(), Theme::plain());
+        // Four files of one tone in a 2 × 2 grid, no frame.
+        let tiles = [
+            tile("a", false, (0, 0, 5_000, 5_000), 0),
+            tile("b", false, (5_000, 0, 5_000, 5_000), 0),
+            tile("c", false, (0, 5_000, 5_000, 5_000), 0),
+            tile("d", false, (5_000, 5_000, 5_000, 5_000), 0),
+        ];
+        let lines = tile_lines(&tiles, None, 8, 4, &presentation).lines;
+        assert_eq!(
+            symbols(&lines),
+            ["a  │b   ", "───┘────", "c  │d   ", "   │    "]
+        );
+    }
+
+    #[test]
+    fn a_child_rounded_onto_its_frame_keeps_the_border() {
+        let presentation = Presentation::console(Labels::english(), Theme::plain());
+        // Children touching their frames' edges (MUI-028), on few cells.
+        let tiles = [
+            tile("r", true, (0, 0, 10_000, 10_000), 0),
+            tile("d", true, (0, 0, 10_000, 10_000), 1),
+            tile("f", false, (0, 0, 10_000, 10_000), 2),
+        ];
+        let lines = tile_lines(&tiles, None, 8, 5, &presentation).lines;
+        assert_eq!(
+            symbols(&lines),
+            ["┌r─────┐", "│┌d───┐│", "││f   ││", "│└────┘│", "└──────┘"]
+        );
+    }
+
+    #[test]
     fn the_selection_is_reversed_with_a_border_and_never_vanishes() {
         let presentation = Presentation::console(Labels::english(), Theme::plain());
-        let lines = tile_lines(&tiles(), Some("x"), 20, 5, &presentation);
-        assert_eq!(symbols(&lines)[1], "│ docs    ┌──────┐ │");
+        let lines = tile_lines(&tiles(), Some("x"), 20, 5, &presentation).lines;
+        assert_eq!(symbols(&lines)[1], "│ docs   │┌──────┐ │");
         let selected = lines[1]
             .spans
             .iter()
@@ -407,7 +531,7 @@ mod tests {
             .unwrap();
         assert!(selected.style.add_modifier.contains(Modifier::REVERSED));
         // A tile too small for a cell is still drawn when selected.
-        let lines = tile_lines(&tiles(), Some("tiny"), 20, 5, &presentation);
+        let lines = tile_lines(&tiles(), Some("tiny"), 20, 5, &presentation).lines;
         assert!(symbols(&lines).concat().contains('*'));
     }
 
@@ -417,7 +541,7 @@ mod tests {
             ascii_borders: true,
             ..Presentation::console(Labels::english(), Theme::plain())
         };
-        let lines = tile_lines(&tiles()[..1], None, 6, 3, &presentation);
+        let lines = tile_lines(&tiles()[..1], None, 6, 3, &presentation).lines;
         assert_eq!(symbols(&lines), ["+home+", "|    |", "+----+"]);
     }
 }
