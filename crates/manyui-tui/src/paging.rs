@@ -275,7 +275,9 @@ fn render(
         if matches!(row.kind, RowKind::Detail) {
             let style = row.style(presentation, false);
             // At most three lines, or a third of the height: beyond, the
-            // end of the text, which tells names apart, is kept.
+            // row number and the end of the text. Rows may still differ
+            // only in the middle: a destructive activation is confirmed by
+            // the host with the item's whole identity (MUI-031).
             let cap = 3.min(height / 3).max(1);
             if wrapped.len() > cap {
                 for line in tail_lines(&row.text, width, cap) {
