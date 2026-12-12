@@ -22,9 +22,11 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::present::Presentation;
 
-/// The console colour of a tone (MUI-030): the 16 VGA colours.
+/// The console colour of a tone (MUI-030): the 16 VGA colours, less black
+/// (the background), red (warning), dark grey (neutral) and light red, too
+/// close to warning.
 pub fn tone_colour(tone: Tone) -> Color {
-    const CATEGORIES: [Color; 9] = [
+    const CATEGORIES: [Color; manyui_core::TONE_CATEGORIES as usize] = [
         Color::Blue,
         Color::Green,
         Color::Cyan,
@@ -34,6 +36,9 @@ pub fn tone_colour(tone: Tone) -> Color {
         Color::LightGreen,
         Color::LightCyan,
         Color::LightMagenta,
+        Color::LightYellow,
+        Color::Gray,
+        Color::White,
     ];
     match tone {
         Tone::Category(n) => CATEGORIES[usize::from(n).min(CATEGORIES.len() - 1)],

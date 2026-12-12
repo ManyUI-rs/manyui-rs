@@ -65,8 +65,10 @@ pub const ITEM_ID_BYTES: usize = 8192;
 pub const MAX_TILES: usize = 65_535;
 /// The side of the tile area, in tile coordinates.
 pub const TILE_GRID: u16 = 10_000;
-/// Categories a tone may name: `Tone::Category(0..=8)`.
-pub const TONE_CATEGORIES: u8 = 9;
+/// Categories a tone may name: `Tone::Category(0..=11)`. Twelve, so that
+/// a product with that many kinds of content (the ClusterConsole console) need
+/// not merge them; the console palette still tells them apart (MUI-030).
+pub const TONE_CATEGORIES: u8 = 12;
 
 /// A semantic tone, never a colour (MUI-030). The application gives
 /// categories their meaning; adapters map tones to their palette.
@@ -639,7 +641,7 @@ mod tests {
         ];
         assert_eq!(with(bad), CollectionProblem::TileNesting);
         let mut bad = good.clone();
-        bad[3].tone = Tone::Category(9);
+        bad[3].tone = Tone::Category(crate::TONE_CATEGORIES);
         assert_eq!(with(bad), CollectionProblem::Tone);
 
         assert_eq!(

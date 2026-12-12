@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Twelve tone categories instead of nine (`TONE_CATEGORIES` = 12, MUI-030), for the ClusterConsole console's content kinds. The TUI maps the three new ones to light yellow, grey and white, which are VGA colours distinct from the others, from warning red and from neutral dark grey. Assisted-by: AI.
 - Tiles in the TUI, from the reviews of `tiles-tui`:
   - The selected tile is named on the same screen. When its label is not drawn whole inside it (too small, or characters the console cannot draw) and the tiles have focus, its label and detail are pinned with the footer, as for a cut focused row (Installer).
   - Neighbouring files stay apart, even with the same tone. A dark separator marks where one file ends and another begins (DiskMap).
