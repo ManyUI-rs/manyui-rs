@@ -247,7 +247,10 @@ impl ListFocus {
     /// Focus `item` by pointer (a click or tap on its row) and select it.
     /// Returns the select intent, checked against `document`; `None` when
     /// the item is not held or is focused already. Like a key, it is not
-    /// activated until drawn (`shown`).
+    /// activated until drawn (`shown`). The adapter finds `item` under the
+    /// pointer in what it drew (the rows of the drawn revision), never in a
+    /// newer document: a click names the item the person saw, and if that
+    /// item is no longer held, the check refuses it.
     pub fn focus(&mut self, document: &Document, item: &str) -> Option<ItemIntent> {
         let rows = Rows::of(document, &self.widget)?;
         let position = rows.position_of(item)?;
@@ -474,7 +477,9 @@ impl TileFocus {
     /// Select `item` by pointer (a click or tap on its tile, or the tile
     /// under a gesture's centre). Returns the select intent, checked against
     /// `document`; `None` when it is not a tile or is selected already. Like
-    /// a key, it is not activated until drawn (`shown`).
+    /// a key, it is not activated until drawn (`shown`). The adapter finds
+    /// `item` under the pointer in what it drew (the tiles of the drawn
+    /// revision), never in a newer document, as for [`ListFocus::focus`].
     pub fn select(&mut self, document: &Document, item: &str) -> Option<ItemIntent> {
         if self.item.as_deref() == Some(item) {
             return None;
