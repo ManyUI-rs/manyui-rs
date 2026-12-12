@@ -142,7 +142,7 @@ pub enum CollectionProblem {
     TooManyTiles,
     /// A tone names a category beyond 8.
     Tone,
-    /// The selected tile does not exist.
+    /// The selected tile or the focused row is not held.
     Selection,
     /// The equivalent is missing or is not a tree or table.
     Equivalent,
@@ -224,6 +224,19 @@ pub(crate) fn check_tree(
         previous = Some(row);
     }
     Ok(())
+}
+
+/// The row a host focuses must be held.
+pub(crate) fn check_focused<'a>(
+    focused: Option<&str>,
+    mut held: impl Iterator<Item = &'a str>,
+) -> Result<(), (CollectionProblem, String)> {
+    match focused {
+        Some(focused) if !held.any(|id| id == focused) => {
+            Err((CollectionProblem::Selection, focused.to_owned()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Check a table: item IDs, cells, sort column, window.
@@ -327,6 +340,7 @@ mod tests {
             rows,
             window,
             ancestors: Vec::new(),
+            focused: None,
         }
     }
 
@@ -381,6 +395,46 @@ mod tests {
             }) => (widget, item, problem),
             other => panic!("expected an invalid collection: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_focused_row_must_be_held() {
+        let row = TreeRow {
+            id: "a".into(),
+            depth: 0,
+            expandable: false,
+            expanded: false,
+            cells: vec!["a".into(), "1".into()],
+        };
+        let focused = |focus: &str| Widget::Tree {
+            id: "tree".into(),
+            columns: columns(),
+            rows: vec![row.clone()],
+            window: None,
+            ancestors: Vec::new(),
+            focused: Some(focus.into()),
+        };
+        assert!(document(vec![focused("a")]).is_ok());
+        assert_eq!(
+            problem(document(vec![focused("b")])),
+            ("tree".into(), "b".into(), CollectionProblem::Selection)
+        );
+        let table = |focus: &str| Widget::Table {
+            id: "table".into(),
+            columns: columns(),
+            sort: None,
+            rows: vec![TableRow {
+                id: "a".into(),
+                cells: vec!["a".into(), "1".into()],
+            }],
+            window: None,
+            focused: Some(focus.into()),
+        };
+        assert!(document(vec![table("a")]).is_ok());
+        assert_eq!(
+            problem(document(vec![table("z")])),
+            ("table".into(), "z".into(), CollectionProblem::Selection)
+        );
     }
 
     #[test]
@@ -465,6 +519,7 @@ mod tests {
                 rows,
                 window,
                 ancestors: ancestors.iter().map(|a| (*a).to_owned()).collect(),
+                focused: None,
             }])
         };
         let window = Some(Window {
@@ -529,6 +584,7 @@ mod tests {
                 cells: vec![".rs".into(), "4 MB".into()],
             }],
             window: None,
+            focused: None,
         };
         let by = |column| {
             Some(Sort {

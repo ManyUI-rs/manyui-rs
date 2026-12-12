@@ -4,6 +4,7 @@
 
 mod collections;
 mod document;
+mod intent;
 mod on_screen;
 
 pub use collections::{
@@ -15,6 +16,7 @@ pub use document::{
     elapsed_text, progress_amount, CheckState, Document, DocumentError, Entry, FieldValue, Labels,
     StepState, Widget,
 };
+pub use intent::{IntentError, ItemAction, ItemIntent};
 pub use on_screen::{
     is_bidi_control, qr_half_block, qr_half_block_size, Exposed, OnScreen, OnScreenError,
     PrivateView, QR_QUIET_ZONE,

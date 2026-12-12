@@ -950,6 +950,7 @@ mod tests {
             }),
             rows,
             window,
+            focused: None,
         }
     }
 
@@ -1012,6 +1013,7 @@ mod tests {
                 total: 50,
             }),
             ancestors: vec!["home".into(), "alice".into()],
+            focused: None,
         });
         assert_eq!(
             render_document_lines(&document, &Labels::english(), &numbered()).unwrap(),
@@ -1034,6 +1036,7 @@ mod tests {
                 total: 1,
             }),
             ancestors: Vec::new(),
+            focused: None,
         });
         let text = render_document(&deep).unwrap();
         let line = text.lines().nth(2).unwrap();
@@ -1069,6 +1072,7 @@ mod tests {
                 sort: None,
                 rows: rows(),
                 window: None,
+                focused: None,
             },
         ]);
         for document in [&with_choice, &two] {
@@ -1088,6 +1092,7 @@ mod tests {
             sort: None,
             rows: rows(),
             window: None,
+            focused: None,
         });
         assert_eq!(
             render_document_lines(&fake, &Labels::english(), &numbered()),
@@ -1108,6 +1113,7 @@ mod tests {
                 sort: None,
                 rows: Vec::new(),
                 window: None,
+                focused: None,
             }),
             one(Widget::Tree {
                 id: "t".into(),
@@ -1124,6 +1130,7 @@ mod tests {
                     total: 9,
                 }),
                 ancestors: vec![bad.into()],
+                focused: None,
             }),
         ];
         for document in &documents {

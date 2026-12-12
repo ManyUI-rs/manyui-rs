@@ -18,6 +18,16 @@
 
 ### Added
 
+- Item intents (stage 2b): `ItemIntent { screen_id, revision, widget, action }` with an exhaustive `ItemAction` (`Select`, `Activate`, `Toggle`, `Parent`, `Sort`, `Need`, `Back`), and `Document::check_item_intent`. It rejects:
+  - an intent made on another screen or revision;
+  - a widget that is not a collection of this document;
+  - an action that widget kind lacks;
+  - an item not held by the revision shown;
+  - toggling a row that is not expandable;
+  - an unknown sort column;
+  - a need outside a window's total, empty, or longer than `WINDOW_ROWS`.
+
+  The application must reject what it rejects (MUI-027); a frontend checks before emitting. `Tree` and `Table` gain `focused`, the row the host puts focus on, validated as held (asked by DiskMap: reveal from a tile, back from a zoom, a collapsed ancestor). Assisted-by: AI.
 - Line-mode rendering of `Tree` and `Table` in `manyui-cli` (MUI-031):
   - rows are numbered by absolute position (`offset + 1`…), numbers right-aligned, and marked `>` when focused in a numbered layout (`LineOptions::focused_choice` takes a row's item ID);
   - a header line with the column headers, the sort column marked ` ^` (ascending) or ` v` (descending), so the direction is not shown by colour only (MUI-025);

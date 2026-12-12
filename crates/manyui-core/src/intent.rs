@@ -1,0 +1,381 @@
+//! Intents on the items of a tree, table or tiles (MUI-024 to MUI-029), and
+//! their check against the document shown (MUI-027). Nothing here executes
+//! an intent: the application decides, after its own checks.
+use crate::{Document, SortDirection, Widget, WINDOW_ROWS};
+
+/// An action on a collection, made against one revision of one screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemIntent {
+    pub screen_id: String,
+    /// The revision shown when the intent was made, `None` for a document
+    /// without revisions.
+    pub revision: Option<u64>,
+    /// The widget ID of the tree, table or tiles.
+    pub widget: String,
+    pub action: ItemAction,
+}
+
+/// What an item intent asks. Exhaustive: an application decides on each
+/// action, and a new one is a deliberate change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ItemAction {
+    /// Focus reached an item (a row or a tile). Host state, such as a details
+    /// panel; it changes nothing else.
+    Select(String),
+    /// Open an item: a directory in a tree, a frame in tiles (zoom in).
+    Activate(String),
+    /// Expand or collapse an expandable tree row (MUI-024).
+    Toggle(String),
+    /// Focus the parent of a held tree row, which the window may not hold:
+    /// the host reveals it and sets the tree's `focused`.
+    Parent(String),
+    /// Sort a table by one column (MUI-025).
+    Sort {
+        column: usize,
+        direction: SortDirection,
+    },
+    /// Rows at absolute positions `first..first + count` of a windowed tree
+    /// or table are needed (MUI-026).
+    Need { first: u64, count: u32 },
+    /// Leave the current tiles level (zoom out). The host ignores it at the
+    /// top level.
+    Back,
+}
+
+/// Why an item intent does not apply to the document shown. The application
+/// must reject such an intent, never apply it to another screen, revision or
+/// item (MUI-003, MUI-027).
+///
+/// More variants may come: match with a wildcard arm that fails closed.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntentError {
+    /// Made on another screen instance.
+    StaleScreen,
+    /// Made on another revision of this screen.
+    StaleRevision,
+    /// No tree, table or tiles with this widget ID.
+    UnknownWidget,
+    /// This widget kind has no such action (toggling a table, sorting a
+    /// tree, going back from a list).
+    UnsupportedAction,
+    /// The item is not held by this revision: not in the window shown, or
+    /// not a tile.
+    UnknownItem,
+    /// Toggling a row that is not expandable.
+    NotExpandable,
+    /// A sort column beyond the table's columns.
+    UnknownColumn,
+    /// A need on a collection that is not windowed, empty, longer than
+    /// [`WINDOW_ROWS`], or beyond its total.
+    InvalidRange,
+}
+
+impl Document {
+    /// Check an item intent against this document, the one shown: same
+    /// screen and revision, a collection that holds the item named, an action
+    /// that widget supports. A frontend checks before emitting, and the
+    /// application checks again on receipt.
+    pub fn check_item_intent(&self, intent: &ItemIntent) -> Result<(), IntentError> {
+        if intent.screen_id != self.screen_id() {
+            return Err(IntentError::StaleScreen);
+        }
+        if intent.revision != self.revision() {
+            return Err(IntentError::StaleRevision);
+        }
+        // Collections are never in the footer (`CollectionInFooter`).
+        let widget = self
+            .entries()
+            .into_iter()
+            .map(|entry| entry.widget)
+            .find(|widget| {
+                matches!(
+                    widget,
+                    Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. }
+                ) && widget.id() == intent.widget
+            })
+            .ok_or(IntentError::UnknownWidget)?;
+        let held = |item: &str| -> bool {
+            match widget {
+                Widget::Tree { rows, .. } => rows.iter().any(|row| row.id == item),
+                Widget::Table { rows, .. } => rows.iter().any(|row| row.id == item),
+                Widget::Tiles { tiles, .. } => tiles.iter().any(|tile| tile.id == item),
+                _ => false,
+            }
+        };
+        match (&intent.action, widget) {
+            (ItemAction::Select(item) | ItemAction::Activate(item), _) => {
+                if !held(item) {
+                    return Err(IntentError::UnknownItem);
+                }
+            }
+            (ItemAction::Toggle(item), Widget::Tree { rows, .. }) => {
+                let row = rows
+                    .iter()
+                    .find(|row| row.id == *item)
+                    .ok_or(IntentError::UnknownItem)?;
+                if !row.expandable {
+                    return Err(IntentError::NotExpandable);
+                }
+            }
+            (ItemAction::Parent(item), Widget::Tree { .. }) => {
+                if !held(item) {
+                    return Err(IntentError::UnknownItem);
+                }
+            }
+            (ItemAction::Sort { column, .. }, Widget::Table { columns, .. }) => {
+                if *column >= columns.len() {
+                    return Err(IntentError::UnknownColumn);
+                }
+            }
+            (
+                ItemAction::Need { first, count },
+                Widget::Tree { window, .. } | Widget::Table { window, .. },
+            ) => {
+                let window = window.ok_or(IntentError::InvalidRange)?;
+                let count = u64::from(*count);
+                let within = first
+                    .checked_add(count)
+                    .is_some_and(|end| end <= window.total);
+                if count == 0 || count > WINDOW_ROWS as u64 || !within {
+                    return Err(IntentError::InvalidRange);
+                }
+            }
+            (ItemAction::Back, Widget::Tiles { .. }) => {}
+            _ => return Err(IntentError::UnsupportedAction),
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Align, Column, Shading, Tile, Tone, TreeRow, Window};
+
+    fn document() -> Document {
+        let column = Column {
+            header: "Name".into(),
+            align: Align::Start,
+        };
+        let row = |id: &str, expandable| TreeRow {
+            id: id.into(),
+            depth: 0,
+            expandable,
+            expanded: false,
+            cells: vec![id.into()],
+        };
+        Document::new(
+            "scan".into(),
+            "Scan".into(),
+            Widget::Group {
+                id: "g".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Tiles {
+                        id: "map".into(),
+                        equivalent: "tree".into(),
+                        tiles: vec![Tile {
+                            id: "docs".into(),
+                            x: 0,
+                            y: 0,
+                            w: 10_000,
+                            h: 10_000,
+                            tone: Tone::Neutral,
+                            depth: 0,
+                            frame: false,
+                            label: None,
+                            detail: None,
+                        }],
+                        selected: None,
+                        shading: Shading::Flat,
+                        fallback: String::new(),
+                    },
+                    Widget::Tree {
+                        id: "tree".into(),
+                        columns: vec![column.clone()],
+                        rows: vec![row("docs", true), row("a.txt", false)],
+                        window: Some(Window {
+                            offset: 0,
+                            total: 100,
+                        }),
+                        ancestors: Vec::new(),
+                        focused: None,
+                    },
+                    Widget::Table {
+                        id: "table".into(),
+                        columns: vec![column],
+                        sort: None,
+                        rows: vec![crate::TableRow {
+                            id: "docs".into(),
+                            cells: vec!["docs".into()],
+                        }],
+                        window: None,
+                        focused: None,
+                    },
+                    Widget::Text {
+                        id: "note".into(),
+                        text: "Scanning".into(),
+                    },
+                ],
+            },
+        )
+        .unwrap()
+        .with_revision(7)
+    }
+
+    fn intent(widget: &str, action: ItemAction) -> ItemIntent {
+        ItemIntent {
+            screen_id: "scan".into(),
+            revision: Some(7),
+            widget: widget.into(),
+            action,
+        }
+    }
+
+    #[test]
+    fn valid_intents_pass() {
+        let document = document();
+        for intent in [
+            intent("tree", ItemAction::Select("a.txt".into())),
+            intent("tree", ItemAction::Activate("docs".into())),
+            intent("tree", ItemAction::Toggle("docs".into())),
+            intent("tree", ItemAction::Parent("a.txt".into())),
+            intent(
+                "tree",
+                ItemAction::Need {
+                    first: 2,
+                    count: 98,
+                },
+            ),
+            intent(
+                "table",
+                ItemAction::Sort {
+                    column: 0,
+                    direction: SortDirection::Descending,
+                },
+            ),
+            intent("map", ItemAction::Select("docs".into())),
+            intent("map", ItemAction::Activate("docs".into())),
+            intent("map", ItemAction::Back),
+        ] {
+            assert_eq!(document.check_item_intent(&intent), Ok(()), "{intent:?}");
+        }
+    }
+
+    #[test]
+    fn another_screen_or_revision_is_stale() {
+        let document = document();
+        let mut other = intent("tree", ItemAction::Select("docs".into()));
+        other.screen_id = "other".into();
+        assert_eq!(
+            document.check_item_intent(&other),
+            Err(IntentError::StaleScreen)
+        );
+        for revision in [Some(6), Some(8), None] {
+            let mut old = intent("tree", ItemAction::Select("docs".into()));
+            old.revision = revision;
+            assert_eq!(
+                document.check_item_intent(&old),
+                Err(IntentError::StaleRevision)
+            );
+        }
+    }
+
+    #[test]
+    fn widgets_items_and_actions_must_exist() {
+        let document = document();
+        for (intent, error) in [
+            (
+                intent("note", ItemAction::Select("docs".into())),
+                IntentError::UnknownWidget,
+            ),
+            (
+                intent("nothing", ItemAction::Back),
+                IntentError::UnknownWidget,
+            ),
+            // An item not in the window shown, even if the host knows it.
+            (
+                intent("tree", ItemAction::Select("b.txt".into())),
+                IntentError::UnknownItem,
+            ),
+            (
+                intent("map", ItemAction::Activate("a.txt".into())),
+                IntentError::UnknownItem,
+            ),
+            (
+                intent("tree", ItemAction::Toggle("b.txt".into())),
+                IntentError::UnknownItem,
+            ),
+            (
+                intent("tree", ItemAction::Toggle("a.txt".into())),
+                IntentError::NotExpandable,
+            ),
+            (
+                intent("tree", ItemAction::Parent("b.txt".into())),
+                IntentError::UnknownItem,
+            ),
+            (
+                intent("table", ItemAction::Parent("docs".into())),
+                IntentError::UnsupportedAction,
+            ),
+            (
+                intent("table", ItemAction::Toggle("docs".into())),
+                IntentError::UnsupportedAction,
+            ),
+            (
+                intent(
+                    "tree",
+                    ItemAction::Sort {
+                        column: 0,
+                        direction: SortDirection::Ascending,
+                    },
+                ),
+                IntentError::UnsupportedAction,
+            ),
+            (
+                intent("tree", ItemAction::Back),
+                IntentError::UnsupportedAction,
+            ),
+            (
+                intent(
+                    "table",
+                    ItemAction::Sort {
+                        column: 1,
+                        direction: SortDirection::Ascending,
+                    },
+                ),
+                IntentError::UnknownColumn,
+            ),
+        ] {
+            assert_eq!(
+                document.check_item_intent(&intent),
+                Err(error),
+                "{intent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn needs_stay_within_the_total_and_a_window() {
+        let document = document();
+        for (widget, first, count) in [
+            ("tree", 0, 0),
+            ("tree", 99, 2),
+            ("tree", u64::MAX, 1),
+            ("tree", 0, WINDOW_ROWS as u32 + 1),
+            // Not windowed: every row is already held.
+            ("table", 0, 1),
+        ] {
+            assert_eq!(
+                document.check_item_intent(&intent(widget, ItemAction::Need { first, count })),
+                Err(IntentError::InvalidRange),
+                "{widget} {first} {count}"
+            );
+        }
+        assert_eq!(
+            document.check_item_intent(&intent("map", ItemAction::Need { first: 0, count: 1 })),
+            Err(IntentError::UnsupportedAction)
+        );
+    }
+}

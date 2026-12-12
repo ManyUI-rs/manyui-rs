@@ -461,6 +461,7 @@ mod tests {
                 rows: Vec::new(),
                 window: None,
                 ancestors: Vec::new(),
+                focused: None,
             },
         )
         .unwrap();

@@ -2,8 +2,8 @@
 use std::collections::HashSet;
 
 use crate::collections::{
-    check_table, check_tiles, check_tree, CollectionProblem, Column, Shading, Sort, TableRow, Tile,
-    TreeRow, Window,
+    check_focused, check_table, check_tiles, check_tree, CollectionProblem, Column, Shading, Sort,
+    TableRow, Tile, TreeRow, Window,
 };
 use crate::{Choice, Screen};
 
@@ -160,6 +160,11 @@ pub enum Widget {
         rows: Vec<TreeRow>,
         window: Option<Window>,
         ancestors: Vec<String>,
+        /// The row the host puts focus on, if any (MUI-027): set it to
+        /// move focus (a tile selected, back from a zoom, a collapsed
+        /// ancestor). A frontend follows it when it changes from the
+        /// previous revision, and otherwise keeps focus by item ID.
+        focused: Option<String>,
     },
     /// Rows under column headers, sorted by at most one column (MUI-025).
     Table {
@@ -168,6 +173,8 @@ pub enum Widget {
         sort: Option<Sort>,
         rows: Vec<TableRow>,
         window: Option<Window>,
+        /// The row the host puts focus on, if any, as for a tree.
+        focused: Option<String>,
     },
     /// A treemap (MUI-028). `equivalent` names the tree or table of the same
     /// document listing the same items, for anyone who cannot use the
@@ -216,7 +223,7 @@ pub fn elapsed_text(label: &str, seconds: u64, running: bool, frame: u8) -> Stri
 }
 
 impl Widget {
-    fn id(&self) -> &str {
+    pub(crate) fn id(&self) -> &str {
         match self {
             Self::Group { id, .. }
             | Self::Text { id, .. }
@@ -499,9 +506,12 @@ fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), Docum
                 rows,
                 window,
                 ancestors,
+                focused,
                 ..
             } => {
                 check_tree(columns, rows, window.as_ref(), ancestors).map_err(invalid)?;
+                check_focused(focused.as_deref(), rows.iter().map(|row| row.id.as_str()))
+                    .map_err(invalid)?;
                 collections.insert(node.id());
             }
             Widget::Table {
@@ -509,9 +519,12 @@ fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), Docum
                 sort,
                 rows,
                 window,
+                focused,
                 ..
             } => {
                 check_table(columns, sort.as_ref(), rows, window.as_ref()).map_err(invalid)?;
+                check_focused(focused.as_deref(), rows.iter().map(|row| row.id.as_str()))
+                    .map_err(invalid)?;
                 collections.insert(node.id());
             }
             Widget::Tiles {
