@@ -1,0 +1,366 @@
+use super::*;
+use manyui_core::CollectionProblem;
+use serde_json::{json, Value};
+
+/// Every widget kind but the slot, collections included.
+fn everything() -> Document {
+    let tree = Widget::Tree {
+        id: "tree".into(),
+        columns: vec![
+            Column {
+                header: "Name".into(),
+                align: Align::Start,
+            },
+            Column {
+                header: "Size".into(),
+                align: Align::End,
+            },
+        ],
+        rows: vec![
+            TreeRow {
+                id: "/home".into(),
+                depth: 1,
+                expandable: true,
+                expanded: true,
+                cells: vec!["home".into(), "2 GiB".into()],
+            },
+            TreeRow {
+                id: "/home/a.bin".into(),
+                depth: 2,
+                expandable: false,
+                expanded: false,
+                cells: vec!["a.bin".into(), "1 GiB".into()],
+            },
+        ],
+        window: Some(Window {
+            offset: 0,
+            total: 2,
+        }),
+        ancestors: vec!["/".into()],
+        focused: Some("/home/a.bin".into()),
+    };
+    let tiles = Widget::Tiles {
+        id: "map".into(),
+        equivalent: "tree".into(),
+        tiles: vec![
+            Tile {
+                id: "/home".into(),
+                x: 0,
+                y: 0,
+                w: 10_000,
+                h: 10_000,
+                tone: Tone::Neutral,
+                depth: 0,
+                frame: true,
+                label: Some("home".into()),
+                detail: Some("2 GiB".into()),
+            },
+            Tile {
+                id: "/home/a.bin".into(),
+                x: 0,
+                y: 1_000,
+                w: 5_000,
+                h: 9_000,
+                tone: Tone::Category(6),
+                depth: 1,
+                frame: false,
+                label: Some("a.bin".into()),
+                detail: None,
+            },
+        ],
+        selected: Some("/home/a.bin".into()),
+        shading: Shading::Cushion,
+        fallback: "Treemap not shown; the same entries are listed below".into(),
+    };
+    let table = Widget::Table {
+        id: "table".into(),
+        columns: vec![Column {
+            header: "Disk".into(),
+            align: Align::Start,
+        }],
+        sort: Some(Sort {
+            column: 0,
+            direction: SortDirection::Descending,
+        }),
+        rows: vec![TableRow {
+            id: "sda".into(),
+            cells: vec!["sda".into()],
+        }],
+        window: None,
+        focused: None,
+    };
+    let root = Widget::Group {
+        id: "root".into(),
+        label: "Space".into(),
+        children: vec![
+            Widget::Text {
+                id: "t".into(),
+                text: "Pick a disk".into(),
+            },
+            Widget::Muted {
+                id: "m".into(),
+                text: "examples".into(),
+            },
+            Widget::Warning {
+                id: "w".into(),
+                text: "erased".into(),
+            },
+            Widget::Field {
+                id: "f1".into(),
+                label: "Model".into(),
+                value: FieldValue::Known("X".into()),
+            },
+            Widget::Field {
+                id: "f2".into(),
+                label: "Serial".into(),
+                value: FieldValue::Unknown,
+            },
+            Widget::Field {
+                id: "f3".into(),
+                label: "Owner".into(),
+                value: FieldValue::NotProvided,
+            },
+            Widget::Check {
+                id: "c".into(),
+                label: "UEFI".into(),
+                state: CheckState::Pending,
+            },
+            Widget::Choice(Choice {
+                id: "ok".into(),
+                label: "Continue".into(),
+                enabled: true,
+            }),
+            Widget::Progress {
+                id: "p".into(),
+                label: "Copied".into(),
+                done: 3,
+                total: Some(MAX_SAFE_INTEGER),
+                unit: Some("paths".into()),
+            },
+            Widget::Step {
+                id: "s".into(),
+                label: "Format".into(),
+                state: StepState::Done,
+            },
+            Widget::Elapsed {
+                id: "e".into(),
+                label: "Elapsed".into(),
+                seconds: 61,
+                running: true,
+                frame: 2,
+            },
+            tiles,
+            tree,
+            table,
+        ],
+    };
+    Document::new("space-1".into(), "Disk space".into(), root)
+        .unwrap()
+        .with_footer(vec![Widget::Muted {
+            id: "hint".into(),
+            text: "Tab: next zone".into(),
+        }])
+        .unwrap()
+        .with_revision(7)
+}
+
+fn validator() -> jsonschema::Validator {
+    let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+    jsonschema::draft202012::new(&schema).unwrap()
+}
+
+#[test]
+fn every_widget_round_trips_and_matches_the_schema() {
+    let document = everything();
+    let json = encode(&document).unwrap();
+    assert_eq!(decode(&json).unwrap(), document);
+    assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+    let value: Value = serde_json::from_str(&json).unwrap();
+    let validator = validator();
+    let errors: Vec<String> = validator
+        .iter_errors(&value)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
+#[test]
+fn the_wire_form_is_stable() {
+    let json = json!({
+        "version": "manyui-document/1",
+        "screen_id": "s",
+        "title": "Space",
+        "root": {
+            "type": "group", "id": "g", "label": "",
+            "children": [
+                {"type": "field", "id": "f", "label": "Model", "value": {"known": "X"}},
+                {"type": "field", "id": "u", "label": "Serial", "value": "not_provided"},
+                {"type": "tiles", "id": "map", "equivalent": "t",
+                 "tiles": [{"id": "a", "x": 0, "y": 0, "w": 10000, "h": 10000,
+                            "tone": {"category": 2}, "depth": 0, "frame": false, "label": "a"}]},
+                {"type": "table", "id": "t",
+                 "columns": [{"header": "Name", "align": "start"}],
+                 "sort": {"column": 0, "direction": "ascending"},
+                 "rows": [{"id": "a", "cells": ["a"]}]}
+            ]
+        }
+    })
+    .to_string();
+    let document = decode(&json).unwrap();
+    let Widget::Group { children, .. } = document.root() else {
+        panic!("a group");
+    };
+    assert!(matches!(
+        &children[2],
+        Widget::Tiles { tiles, shading: Shading::Flat, fallback, .. }
+            if tiles[0].tone == Tone::Category(2) && fallback.is_empty()
+    ));
+    // Written back in the same form: members in schema order, defaults
+    // left out.
+    let back: Value = serde_json::from_str(&encode(&document).unwrap()).unwrap();
+    assert_eq!(back, serde_json::from_str::<Value>(&json).unwrap());
+}
+
+fn refused(json: &Value) -> JsonError {
+    decode(&json.to_string()).unwrap_err()
+}
+
+fn document_with(root: Value) -> Value {
+    json!({"version": "manyui-document/1", "screen_id": "s", "title": "T", "root": root})
+}
+
+#[test]
+fn malformed_json_is_refused_with_a_position_and_no_text() {
+    let error = decode("{\"version\": \"manyui-document/1\",\n \"title\": secret}").unwrap_err();
+    assert_eq!(error.code(), "json.syntax");
+    assert_eq!(error.position().map(|(line, _)| line), Some(2));
+    assert!(!error.to_string().contains("secret"));
+    // A misspelt member is refused, not dropped.
+    let mut value = document_with(json!({"type": "text", "id": "t", "text": "x"}));
+    value["root"]["txet"] = json!("x");
+    let error = refused(&value);
+    assert_eq!(error.code(), "json.shape");
+    assert!(!validator().is_valid(&value));
+    // An unknown widget type, a tone beyond a byte.
+    let error = refused(&document_with(json!({"type": "video", "id": "v"})));
+    assert_eq!(error.code(), "json.shape");
+    assert!(!error.to_string().contains("video"));
+}
+
+#[test]
+fn another_version_is_named_as_such() {
+    let mut value = document_with(json!({"type": "text", "id": "t", "text": "x"}));
+    for version in [json!("manyui-document/2"), json!(1), Value::Null] {
+        value["version"] = version.clone();
+        let error = refused(&value);
+        assert_eq!(
+            error.code(),
+            if version.is_number() {
+                "json.shape"
+            } else {
+                "version"
+            }
+        );
+    }
+    value.as_object_mut().unwrap().remove("version");
+    assert_eq!(refused(&value).code(), "version");
+}
+
+#[test]
+fn on_screen_only_content_is_refused_both_ways() {
+    let error = refused(&document_with(
+        json!({"type": "slot", "id": "recovery-key"}),
+    ));
+    assert_eq!(error.code(), "on-screen-only");
+    assert_eq!(error.widget_id(), Some("recovery-key"));
+    assert!(!validator().is_valid(&document_with(json!({"type": "slot", "id": "k"}))));
+    let document = Document::new("s".into(), "T".into(), Widget::Slot { id: "k".into() }).unwrap();
+    assert_eq!(encode(&document).unwrap_err().code(), "on-screen-only");
+}
+
+#[test]
+fn integers_stay_exact_in_javascript() {
+    let value = document_with(json!({
+        "type": "progress", "id": "p", "label": "Copied", "done": MAX_SAFE_INTEGER + 1
+    }));
+    let error = refused(&value);
+    assert_eq!(error.code(), "unsafe-integer");
+    assert_eq!(error.widget_id(), Some("p"));
+    assert!(!validator().is_valid(&value));
+    let document = Document::new(
+        "s".into(),
+        "T".into(),
+        Widget::Elapsed {
+            id: "e".into(),
+            label: "Elapsed".into(),
+            seconds: u64::MAX,
+            running: false,
+            frame: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!(encode(&document).unwrap_err().code(), "unsafe-integer");
+}
+
+#[test]
+fn groups_nest_within_the_limit() {
+    let nest = |levels: usize| {
+        let mut widget = json!({"type": "text", "id": "leaf", "text": "x"});
+        for level in 0..levels {
+            widget = json!({"type": "group", "id": format!("g{level}"), "label": "", "children": [widget]});
+        }
+        document_with(widget)
+    };
+    assert!(decode(&nest(GROUP_DEPTH).to_string()).is_ok());
+    let error = refused(&nest(GROUP_DEPTH + 1));
+    assert_eq!(error.code(), "too-deep");
+    // Far deeper: refused by the parser, before any recursion of ours.
+    assert_eq!(refused(&nest(200)).code(), "json.syntax");
+}
+
+#[test]
+fn validation_errors_name_the_widget_and_item() {
+    let table = |rows: Value| {
+        document_with(json!({
+            "type": "table", "id": "t",
+            "columns": [{"header": "Name", "align": "start"}],
+            "rows": rows
+        }))
+    };
+    let error = refused(&table(json!([
+        {"id": "a", "cells": ["a"]},
+        {"id": "a", "cells": ["again"]}
+    ])));
+    assert_eq!(error.code(), "collection.duplicate-item-id");
+    assert_eq!(error.widget_id(), Some("t"));
+    assert_eq!(error.item_id(), Some("a"));
+    // Well-formed by the schema, invalid as a document.
+    let tiles = document_with(json!({
+        "type": "tiles", "id": "map", "equivalent": "missing", "tiles": []
+    }));
+    assert!(validator().is_valid(&tiles));
+    let error = refused(&tiles);
+    assert_eq!(error.code(), "collection.equivalent");
+    assert_eq!(error.item_id(), None);
+    let error = refused(&json!({
+        "version": "manyui-document/1", "screen_id": "", "title": "T",
+        "root": {"type": "text", "id": "t", "text": "x"}
+    }));
+    assert_eq!(error.code(), "empty-screen-id");
+    assert_eq!(
+        JsonError::from(DocumentError::InvalidCollection {
+            widget: "w".into(),
+            item: String::new(),
+            problem: CollectionProblem::Tone,
+        })
+        .code(),
+        "collection.tone"
+    );
+}
+
+#[test]
+fn a_footer_refuses_choices() {
+    let mut value = document_with(json!({"type": "text", "id": "t", "text": "x"}));
+    value["footer"] = json!([{"type": "choice", "id": "c", "label": "Go", "enabled": true}]);
+    assert_eq!(refused(&value).code(), "choice-in-footer");
+}

@@ -1,0 +1,18 @@
+[package]
+name = "manyui-json"
+description = "The manyui-document/1 JSON encoding of public ManyUI documents, for hosts outside Rust (MUI-033)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+manyui-core.workspace = true
+# MIT OR Apache-2.0.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+# MIT; only to check that the published schema accepts what `encode`
+# writes and rejects what `decode` refuses by shape. No network features.
+jsonschema = { version = "0.65", default-features = false }

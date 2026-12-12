@@ -29,6 +29,15 @@
 
 ### Added
 
+- `manyui-json`, a new crate: `manyui-document/1`, public documents as JSON for hosts outside Rust (MUI-033).
+  - `decode` reads a document and validates it with `manyui-core`. It refuses with a stable code (`json.syntax`, `version`, `on-screen-only`, `collection.duplicate-item-id`, ...), the widget and item IDs and, for malformed JSON, a position, never the document's text.
+  - `encode` writes a document a Rust host built.
+  - Unknown members are refused, and slots are refused both ways (MUI-018).
+  - Integers stay within 2^53 − 1, and groups nest at most 32 deep.
+  - The JSON Schema (draft 2020-12) is `crates/manyui-json/schema/manyui-document-1.schema.json` (`SCHEMA`); a test checks that it accepts what `encode` writes.
+  - It builds for `wasm32-unknown-unknown`.
+  Assisted-by: AI.
+- `Document::root`, the body's root widget, for encoders. Assisted-by: AI.
 - `manyui_tui::tiles_size(area)`: the cells a `Tiles` widget gets in a paged view of that area, so that a host lays out tiles for them and again when they change, instead of copying the split (asked by DiskMap). Assisted-by: AI.
 - `Tiles` in the TUI (MUI-028 to MUI-030), in a paged view (`render_document_paged_focus` and `DocumentController`); the simple renderer still refuses them. The tiles are a block of cells two thirds of the height.
   - Drawing:

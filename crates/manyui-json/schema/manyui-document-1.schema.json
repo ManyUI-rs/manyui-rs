@@ -1,0 +1,653 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:manyui:manyui-document:1",
+  "title": "manyui-document/1",
+  "description": "A public ManyUI document (MUI-033). Every text is public: on-screen-only content (a slot) is never serialized (MUI-018). Integers stay within 2^53 - 1. The schema checks shape only; the decoder also validates the document (unique widget IDs, collections, tiles) and refuses it with a stable code: json.syntax, json.shape, version, on-screen-only, unsafe-integer, too-deep, empty-screen-id, empty-widget-id, duplicate-widget-id, choice-in-footer, collection-in-footer, revision-backwards, collection.empty-item-id, collection.item-id-too-long, collection.duplicate-item-id, collection.cell-count, collection.depth, collection.window, collection.sort-column, collection.tile-geometry, collection.tile-nesting, collection.too-many-tiles, collection.tone, collection.selection, collection.equivalent, collection.invalid, invalid. More codes may come; a host treats an unknown one as a refusal.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": "manyui-document/1"
+    },
+    "screen_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "title": {
+      "type": "string"
+    },
+    "revision": {
+      "$ref": "#/$defs/safe"
+    },
+    "root": {
+      "$ref": "#/$defs/widget"
+    },
+    "footer": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/widget"
+      },
+      "description": "Always shown whole: no choice, tree, table or tiles."
+    }
+  },
+  "required": [
+    "version",
+    "screen_id",
+    "title",
+    "root"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A widget ID, unique in the document."
+    },
+    "itemId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "An opaque item ID of at most 8,192 bytes of UTF-8 (MUI-033); hosts SHOULD derive short IDs, for example by hashing long paths. JSON Schema counts characters, not bytes: the decoder checks bytes."
+    },
+    "safe": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "column": {
+      "type": "object",
+      "properties": {
+        "header": {
+          "type": "string"
+        },
+        "align": {
+          "enum": [
+            "start",
+            "end"
+          ]
+        }
+      },
+      "required": [
+        "header",
+        "align"
+      ],
+      "additionalProperties": false
+    },
+    "window": {
+      "type": "object",
+      "properties": {
+        "offset": {
+          "$ref": "#/$defs/safe"
+        },
+        "total": {
+          "$ref": "#/$defs/safe"
+        }
+      },
+      "required": [
+        "offset",
+        "total"
+      ],
+      "additionalProperties": false,
+      "description": "Rows start at absolute position `offset` out of exactly `total` (MUI-026)."
+    },
+    "tone": {
+      "oneOf": [
+        {
+          "enum": [
+            "neutral",
+            "warning"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "category": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 8
+            }
+          },
+          "required": [
+            "category"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "A semantic tone, never a colour (MUI-030)."
+    },
+    "tile": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/itemId"
+        },
+        "x": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "y": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "w": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "h": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000
+        },
+        "tone": {
+          "$ref": "#/$defs/tone"
+        },
+        "depth": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "frame": {
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "x",
+        "y",
+        "w",
+        "h",
+        "tone",
+        "depth",
+        "frame"
+      ],
+      "additionalProperties": false,
+      "description": "A tile in 0..=10000 coordinates of the widget's area, listed in preorder (MUI-028)."
+    },
+    "widget": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "group"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "type": "string"
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/widget"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "label",
+            "children"
+          ],
+          "additionalProperties": false,
+          "description": "Widgets in order. Groups nest at most 32 deep, counting the root."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "text"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "text"
+          ],
+          "additionalProperties": false,
+          "description": "Text."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "muted"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "text"
+          ],
+          "additionalProperties": false,
+          "description": "Secondary text."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "warning"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "text"
+          ],
+          "additionalProperties": false,
+          "description": "Text that must stay distinguishable."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "field"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "type": "string"
+            },
+            "value": {
+              "oneOf": [
+                {
+                  "enum": [
+                    "unknown",
+                    "not_provided"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "known": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "known"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "label",
+            "value"
+          ],
+          "additionalProperties": false,
+          "description": "Public information only."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "check"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "passed",
+                "failed",
+                "skipped",
+                "pending"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "label",
+            "state"
+          ],
+          "additionalProperties": false,
+          "description": "A status from the product."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "choice"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "type": "string"
+            },
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "label",
+            "enabled"
+          ],
+          "additionalProperties": false,
+          "description": "A choice; not allowed in the footer."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "progress"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "type": "string"
+            },
+            "done": {
+              "$ref": "#/$defs/safe"
+            },
+            "total": {
+              "$ref": "#/$defs/safe"
+            },
+            "unit": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "label",
+            "done"
+          ],
+          "additionalProperties": false,
+          "description": "Measured progress; `total` absent when unknown."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "step"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "type": "string"
+            },
+            "state": {
+              "enum": [
+                "started",
+                "done",
+                "failed"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "label",
+            "state"
+          ],
+          "additionalProperties": false,
+          "description": "A step of a running operation."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "elapsed"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "type": "string"
+            },
+            "seconds": {
+              "$ref": "#/$defs/safe"
+            },
+            "running": {
+              "type": "boolean"
+            },
+            "frame": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "label",
+            "seconds",
+            "running",
+            "frame"
+          ],
+          "additionalProperties": false,
+          "description": "Time elapsed in a running operation."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "tree"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "columns": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/column"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/itemId"
+                  },
+                  "depth": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "expandable": {
+                    "type": "boolean"
+                  },
+                  "expanded": {
+                    "type": "boolean"
+                  },
+                  "cells": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "depth",
+                  "expandable",
+                  "expanded",
+                  "cells"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "window": {
+              "$ref": "#/$defs/window"
+            },
+            "ancestors": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "focused": {
+              "$ref": "#/$defs/itemId"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "columns",
+            "rows"
+          ],
+          "additionalProperties": false,
+          "description": "Rows of a hierarchy in display order (MUI-024)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "table"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "columns": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/column"
+              }
+            },
+            "sort": {
+              "type": "object",
+              "properties": {
+                "column": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "direction": {
+                  "enum": [
+                    "ascending",
+                    "descending"
+                  ]
+                }
+              },
+              "required": [
+                "column",
+                "direction"
+              ],
+              "additionalProperties": false
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/itemId"
+                  },
+                  "cells": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "id",
+                  "cells"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "window": {
+              "$ref": "#/$defs/window"
+            },
+            "focused": {
+              "$ref": "#/$defs/itemId"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "columns",
+            "rows"
+          ],
+          "additionalProperties": false,
+          "description": "Rows under column headers (MUI-025)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "tiles"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "equivalent": {
+              "$ref": "#/$defs/id"
+            },
+            "tiles": {
+              "type": "array",
+              "maxItems": 65535,
+              "items": {
+                "$ref": "#/$defs/tile"
+              }
+            },
+            "selected": {
+              "$ref": "#/$defs/itemId"
+            },
+            "shading": {
+              "enum": [
+                "flat",
+                "cushion"
+              ],
+              "default": "flat"
+            },
+            "fallback": {
+              "type": "string",
+              "default": ""
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "equivalent",
+            "tiles"
+          ],
+          "additionalProperties": false,
+          "description": "A treemap; `equivalent` names a tree or table of the same document (MUI-028)."
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,872 @@
+//! `manyui-document/1`: public ManyUI documents as JSON, for hosts outside
+//! Rust such as a page's JavaScript (MUI-033).
+//!
+//! [`decode`] reads a document and validates it with `manyui-core` before
+//! anything can draw it; an invalid one is refused whole, with a stable
+//! [`JsonError::code`] and the widget or item ID concerned, never with the
+//! document's text. [`encode`] writes a document a Rust host built. The
+//! format is published as a JSON Schema (draft 2020-12), [`SCHEMA`], so that
+//! hosts can check their output in CI.
+//!
+//! On-screen-only content is never serialized (MUI-018): a `slot` is refused
+//! both ways. Integers stay within what a JavaScript number holds exactly
+//! ([`MAX_SAFE_INTEGER`]), and groups nest at most [`GROUP_DEPTH`] deep, so
+//! that every document [`encode`] writes, [`decode`] reads back.
+use manyui_core::{
+    Align, CheckState, Choice, Column, Document, DocumentError, FieldValue, Shading, Sort,
+    SortDirection, StepState, TableRow, Tile, Tone, TreeRow, Widget, Window,
+};
+use serde::{Deserialize, Serialize};
+
+/// The format's version, the value of its `version` member.
+pub const VERSION: &str = "manyui-document/1";
+
+/// The JSON Schema (draft 2020-12) of `manyui-document/1`.
+pub const SCHEMA: &str = include_str!("../schema/manyui-document-1.schema.json");
+
+/// The largest integer a JavaScript number holds exactly (2^53 − 1).
+pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+/// How deep groups may nest, counting the root.
+pub const GROUP_DEPTH: usize = 32;
+
+/// Why a document was refused. Names no document text: only a stable code,
+/// the IDs concerned (public, MUI-018) and, for malformed JSON, a position.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JsonError {
+    code: &'static str,
+    widget: Option<String>,
+    item: Option<String>,
+    position: Option<(usize, usize)>,
+}
+
+impl JsonError {
+    fn new(code: &'static str) -> Self {
+        Self {
+            code,
+            widget: None,
+            item: None,
+            position: None,
+        }
+    }
+
+    fn widget(code: &'static str, widget: &str) -> Self {
+        Self {
+            widget: Some(widget.to_owned()),
+            ..Self::new(code)
+        }
+    }
+
+    /// A stable code, such as `json.syntax`, `version`, `on-screen-only` or
+    /// `collection.duplicate-item-id`; the schema's description lists them.
+    /// More may come: a host treats an unknown code as a refusal.
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+
+    /// The widget concerned, when one is known.
+    pub fn widget_id(&self) -> Option<&str> {
+        self.widget.as_deref()
+    }
+
+    /// The item concerned in a tree, table or tiles widget, when one is.
+    pub fn item_id(&self) -> Option<&str> {
+        self.item.as_deref()
+    }
+
+    /// The line and column, from 1, where malformed JSON was found.
+    pub fn position(&self) -> Option<(usize, usize)> {
+        self.position
+    }
+}
+
+impl std::fmt::Display for JsonError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code)?;
+        if let Some((line, column)) = self.position {
+            write!(f, " at line {line}, column {column}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for JsonError {}
+
+impl From<DocumentError> for JsonError {
+    fn from(error: DocumentError) -> Self {
+        use manyui_core::CollectionProblem as P;
+        match error {
+            DocumentError::EmptyScreenId => Self::new("empty-screen-id"),
+            DocumentError::EmptyWidgetId => Self::new("empty-widget-id"),
+            DocumentError::DuplicateWidgetId => Self::new("duplicate-widget-id"),
+            DocumentError::ChoiceInFooter => Self::new("choice-in-footer"),
+            DocumentError::CollectionInFooter => Self::new("collection-in-footer"),
+            DocumentError::RevisionBackwards => Self::new("revision-backwards"),
+            DocumentError::InvalidCollection {
+                widget,
+                item,
+                problem,
+            } => {
+                let code = match problem {
+                    P::EmptyItemId => "collection.empty-item-id",
+                    P::ItemIdTooLong => "collection.item-id-too-long",
+                    P::DuplicateItemId => "collection.duplicate-item-id",
+                    P::CellCount => "collection.cell-count",
+                    P::Depth => "collection.depth",
+                    P::Window => "collection.window",
+                    P::SortColumn => "collection.sort-column",
+                    P::TileGeometry => "collection.tile-geometry",
+                    P::TileNesting => "collection.tile-nesting",
+                    P::TooManyTiles => "collection.too-many-tiles",
+                    P::Tone => "collection.tone",
+                    P::Selection => "collection.selection",
+                    P::Equivalent => "collection.equivalent",
+                    _ => "collection.invalid",
+                };
+                Self {
+                    widget: Some(widget),
+                    item: (!item.is_empty()).then_some(item),
+                    ..Self::new(code)
+                }
+            }
+            _ => Self::new("invalid"),
+        }
+    }
+}
+
+fn json_error(error: serde_json::Error) -> JsonError {
+    use serde_json::error::Category;
+    let code = match error.classify() {
+        Category::Data => "json.shape",
+        Category::Syntax | Category::Eof | Category::Io => "json.syntax",
+    };
+    JsonError {
+        position: Some((error.line(), error.column())),
+        ..JsonError::new(code)
+    }
+}
+
+/// Read and validate a `manyui-document/1` document.
+///
+/// The JSON must match the schema exactly: unknown members are refused, so
+/// that a misspelt optional member is never silently dropped. JSON nested
+/// beyond 128 levels is refused as `json.syntax`.
+pub fn decode(json: &str) -> Result<Document, JsonError> {
+    // The version first, so that a later version is named as such rather
+    // than as a shape this one does not know.
+    #[derive(Deserialize)]
+    struct Probe {
+        version: Option<String>,
+    }
+    let probe: Probe = serde_json::from_str(json).map_err(json_error)?;
+    if probe.version.as_deref() != Some(VERSION) {
+        return Err(JsonError::new("version"));
+    }
+    let document: DocumentJson = serde_json::from_str(json).map_err(json_error)?;
+    let root = widget_from(document.root, 1)?;
+    let footer = document
+        .footer
+        .into_iter()
+        .map(|widget| widget_from(widget, 1))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut built = Document::new(document.screen_id, document.title, root)?;
+    if !footer.is_empty() {
+        built = built.with_footer(footer)?;
+    }
+    if let Some(revision) = document.revision {
+        built = built.with_revision(safe(revision, None)?);
+    }
+    Ok(built)
+}
+
+/// Write a document as `manyui-document/1`, compact.
+///
+/// Refuses a document holding a slot (`on-screen-only`), an integer beyond
+/// [`MAX_SAFE_INTEGER`] (`unsafe-integer`) or groups nested beyond
+/// [`GROUP_DEPTH`] (`too-deep`).
+pub fn encode(document: &Document) -> Result<String, JsonError> {
+    let json = DocumentJson {
+        version: VERSION.to_owned(),
+        screen_id: document.screen_id().to_owned(),
+        title: document.title().to_owned(),
+        revision: document.revision().map(|r| safe(r, None)).transpose()?,
+        root: widget_to(document.root(), 1)?,
+        footer: document
+            .footer()
+            .iter()
+            .map(|widget| widget_to(widget, 1))
+            .collect::<Result<_, _>>()?,
+    };
+    serde_json::to_string(&json).map_err(json_error)
+}
+
+fn safe(value: u64, widget: Option<&str>) -> Result<u64, JsonError> {
+    if value <= MAX_SAFE_INTEGER {
+        Ok(value)
+    } else {
+        Err(JsonError {
+            widget: widget.map(str::to_owned),
+            ..JsonError::new("unsafe-integer")
+        })
+    }
+}
+
+// The wire shapes. Kept apart from the core types, so that the format
+// changes only by a new version, never by a change in `manyui-core`.
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocumentJson {
+    version: String,
+    screen_id: String,
+    title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<u64>,
+    root: WidgetJson,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    footer: Vec<WidgetJson>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum WidgetJson {
+    Group {
+        id: String,
+        label: String,
+        children: Vec<WidgetJson>,
+    },
+    Text {
+        id: String,
+        text: String,
+    },
+    Muted {
+        id: String,
+        text: String,
+    },
+    Warning {
+        id: String,
+        text: String,
+    },
+    Field {
+        id: String,
+        label: String,
+        value: FieldValueJson,
+    },
+    Check {
+        id: String,
+        label: String,
+        state: CheckStateJson,
+    },
+    Choice {
+        id: String,
+        label: String,
+        enabled: bool,
+    },
+    /// Read only to be refused by name.
+    Slot {
+        id: String,
+    },
+    Progress {
+        id: String,
+        label: String,
+        done: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unit: Option<String>,
+    },
+    Step {
+        id: String,
+        label: String,
+        state: StepStateJson,
+    },
+    Elapsed {
+        id: String,
+        label: String,
+        seconds: u64,
+        running: bool,
+        frame: u8,
+    },
+    Tree {
+        id: String,
+        columns: Vec<ColumnJson>,
+        rows: Vec<TreeRowJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<WindowJson>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ancestors: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focused: Option<String>,
+    },
+    Table {
+        id: String,
+        columns: Vec<ColumnJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sort: Option<SortJson>,
+        rows: Vec<TableRowJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<WindowJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focused: Option<String>,
+    },
+    Tiles {
+        id: String,
+        equivalent: String,
+        tiles: Vec<TileJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<String>,
+        #[serde(default, skip_serializing_if = "ShadingJson::is_flat")]
+        shading: ShadingJson,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        fallback: String,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FieldValueJson {
+    Known(String),
+    Unknown,
+    NotProvided,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CheckStateJson {
+    Passed,
+    Failed,
+    Skipped,
+    Pending,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StepStateJson {
+    Started,
+    Done,
+    Failed,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AlignJson {
+    Start,
+    End,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ColumnJson {
+    header: String,
+    align: AlignJson,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DirectionJson {
+    Ascending,
+    Descending,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SortJson {
+    column: u32,
+    direction: DirectionJson,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WindowJson {
+    offset: u64,
+    total: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TreeRowJson {
+    id: String,
+    depth: u32,
+    expandable: bool,
+    expanded: bool,
+    cells: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TableRowJson {
+    id: String,
+    cells: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ToneJson {
+    Category(u8),
+    Neutral,
+    Warning,
+}
+
+#[derive(Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum ShadingJson {
+    #[default]
+    Flat,
+    Cushion,
+}
+
+impl ShadingJson {
+    fn is_flat(&self) -> bool {
+        *self == ShadingJson::Flat
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TileJson {
+    id: String,
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    tone: ToneJson,
+    depth: u32,
+    frame: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
+}
+
+/// A count that fits `usize` on every target, wasm32 included.
+fn count(value: u32, widget: &str) -> Result<usize, JsonError> {
+    usize::try_from(value).map_err(|_| JsonError::widget("unsafe-integer", widget))
+}
+
+fn widget_from(json: WidgetJson, depth: usize) -> Result<Widget, JsonError> {
+    Ok(match json {
+        WidgetJson::Group {
+            id,
+            label,
+            children,
+        } => {
+            if depth > GROUP_DEPTH {
+                return Err(JsonError::widget("too-deep", &id));
+            }
+            let children = children
+                .into_iter()
+                .map(|child| widget_from(child, depth + 1))
+                .collect::<Result<_, _>>()?;
+            Widget::Group {
+                id,
+                label,
+                children,
+            }
+        }
+        WidgetJson::Text { id, text } => Widget::Text { id, text },
+        WidgetJson::Muted { id, text } => Widget::Muted { id, text },
+        WidgetJson::Warning { id, text } => Widget::Warning { id, text },
+        WidgetJson::Field { id, label, value } => Widget::Field {
+            id,
+            label,
+            value: match value {
+                FieldValueJson::Known(text) => FieldValue::Known(text),
+                FieldValueJson::Unknown => FieldValue::Unknown,
+                FieldValueJson::NotProvided => FieldValue::NotProvided,
+            },
+        },
+        WidgetJson::Check { id, label, state } => Widget::Check {
+            id,
+            label,
+            state: match state {
+                CheckStateJson::Passed => CheckState::Passed,
+                CheckStateJson::Failed => CheckState::Failed,
+                CheckStateJson::Skipped => CheckState::Skipped,
+                CheckStateJson::Pending => CheckState::Pending,
+            },
+        },
+        WidgetJson::Choice { id, label, enabled } => Widget::Choice(Choice { id, label, enabled }),
+        WidgetJson::Slot { id } => return Err(JsonError::widget("on-screen-only", &id)),
+        WidgetJson::Progress {
+            id,
+            label,
+            done,
+            total,
+            unit,
+        } => {
+            safe(done, Some(&id))?;
+            total.map(|total| safe(total, Some(&id))).transpose()?;
+            Widget::Progress {
+                id,
+                label,
+                done,
+                total,
+                unit,
+            }
+        }
+        WidgetJson::Step { id, label, state } => Widget::Step {
+            id,
+            label,
+            state: match state {
+                StepStateJson::Started => StepState::Started,
+                StepStateJson::Done => StepState::Done,
+                StepStateJson::Failed => StepState::Failed,
+            },
+        },
+        WidgetJson::Elapsed {
+            id,
+            label,
+            seconds,
+            running,
+            frame,
+        } => {
+            safe(seconds, Some(&id))?;
+            Widget::Elapsed {
+                id,
+                label,
+                seconds,
+                running,
+                frame,
+            }
+        }
+        WidgetJson::Tree {
+            id,
+            columns,
+            rows,
+            window,
+            ancestors,
+            focused,
+        } => {
+            let window = window.map(|w| window_from(w, &id)).transpose()?;
+            let rows = rows
+                .into_iter()
+                .map(|row| {
+                    Ok(TreeRow {
+                        id: row.id,
+                        depth: count(row.depth, &id)?,
+                        expandable: row.expandable,
+                        expanded: row.expanded,
+                        cells: row.cells,
+                    })
+                })
+                .collect::<Result<_, JsonError>>()?;
+            Widget::Tree {
+                columns: columns.into_iter().map(column_from).collect(),
+                rows,
+                window,
+                ancestors,
+                focused,
+                id,
+            }
+        }
+        WidgetJson::Table {
+            id,
+            columns,
+            sort,
+            rows,
+            window,
+            focused,
+        } => {
+            let window = window.map(|w| window_from(w, &id)).transpose()?;
+            let sort = sort
+                .map(|sort| {
+                    Ok::<_, JsonError>(Sort {
+                        column: count(sort.column, &id)?,
+                        direction: match sort.direction {
+                            DirectionJson::Ascending => SortDirection::Ascending,
+                            DirectionJson::Descending => SortDirection::Descending,
+                        },
+                    })
+                })
+                .transpose()?;
+            Widget::Table {
+                columns: columns.into_iter().map(column_from).collect(),
+                sort,
+                rows: rows
+                    .into_iter()
+                    .map(|row| TableRow {
+                        id: row.id,
+                        cells: row.cells,
+                    })
+                    .collect(),
+                window,
+                focused,
+                id,
+            }
+        }
+        WidgetJson::Tiles {
+            id,
+            equivalent,
+            tiles,
+            selected,
+            shading,
+            fallback,
+        } => {
+            let tiles = tiles
+                .into_iter()
+                .map(|tile| {
+                    Ok(Tile {
+                        id: tile.id,
+                        x: tile.x,
+                        y: tile.y,
+                        w: tile.w,
+                        h: tile.h,
+                        tone: match tile.tone {
+                            ToneJson::Category(n) => Tone::Category(n),
+                            ToneJson::Neutral => Tone::Neutral,
+                            ToneJson::Warning => Tone::Warning,
+                        },
+                        depth: count(tile.depth, &id)?,
+                        frame: tile.frame,
+                        label: tile.label,
+                        detail: tile.detail,
+                    })
+                })
+                .collect::<Result<_, JsonError>>()?;
+            Widget::Tiles {
+                equivalent,
+                tiles,
+                selected,
+                shading: match shading {
+                    ShadingJson::Flat => Shading::Flat,
+                    ShadingJson::Cushion => Shading::Cushion,
+                },
+                fallback,
+                id,
+            }
+        }
+    })
+}
+
+fn column_from(column: ColumnJson) -> Column {
+    Column {
+        header: column.header,
+        align: match column.align {
+            AlignJson::Start => Align::Start,
+            AlignJson::End => Align::End,
+        },
+    }
+}
+
+fn window_from(window: WindowJson, widget: &str) -> Result<Window, JsonError> {
+    Ok(Window {
+        offset: safe(window.offset, Some(widget))?,
+        total: safe(window.total, Some(widget))?,
+    })
+}
+
+/// A `usize` as a `u32`, the widest count every target holds.
+fn narrow(value: usize, widget: &str) -> Result<u32, JsonError> {
+    u32::try_from(value).map_err(|_| JsonError::widget("unsafe-integer", widget))
+}
+
+fn widget_to(widget: &Widget, depth: usize) -> Result<WidgetJson, JsonError> {
+    Ok(match widget {
+        Widget::Group {
+            id,
+            label,
+            children,
+        } => {
+            if depth > GROUP_DEPTH {
+                return Err(JsonError::widget("too-deep", id));
+            }
+            WidgetJson::Group {
+                id: id.clone(),
+                label: label.clone(),
+                children: children
+                    .iter()
+                    .map(|child| widget_to(child, depth + 1))
+                    .collect::<Result<_, _>>()?,
+            }
+        }
+        Widget::Text { id, text } => WidgetJson::Text {
+            id: id.clone(),
+            text: text.clone(),
+        },
+        Widget::Muted { id, text } => WidgetJson::Muted {
+            id: id.clone(),
+            text: text.clone(),
+        },
+        Widget::Warning { id, text } => WidgetJson::Warning {
+            id: id.clone(),
+            text: text.clone(),
+        },
+        Widget::Field { id, label, value } => WidgetJson::Field {
+            id: id.clone(),
+            label: label.clone(),
+            value: match value {
+                FieldValue::Known(text) => FieldValueJson::Known(text.clone()),
+                FieldValue::Unknown => FieldValueJson::Unknown,
+                FieldValue::NotProvided => FieldValueJson::NotProvided,
+            },
+        },
+        Widget::Check { id, label, state } => WidgetJson::Check {
+            id: id.clone(),
+            label: label.clone(),
+            state: match state {
+                CheckState::Passed => CheckStateJson::Passed,
+                CheckState::Failed => CheckStateJson::Failed,
+                CheckState::Skipped => CheckStateJson::Skipped,
+                CheckState::Pending => CheckStateJson::Pending,
+            },
+        },
+        Widget::Choice(choice) => WidgetJson::Choice {
+            id: choice.id.clone(),
+            label: choice.label.clone(),
+            enabled: choice.enabled,
+        },
+        // Its content is not in the document, and the placeholder alone
+        // would make a host believe it is (MUI-018).
+        Widget::Slot { id } => return Err(JsonError::widget("on-screen-only", id)),
+        Widget::Progress {
+            id,
+            label,
+            done,
+            total,
+            unit,
+        } => WidgetJson::Progress {
+            id: id.clone(),
+            label: label.clone(),
+            done: safe(*done, Some(id))?,
+            total: total.map(|total| safe(total, Some(id))).transpose()?,
+            unit: unit.clone(),
+        },
+        Widget::Step { id, label, state } => WidgetJson::Step {
+            id: id.clone(),
+            label: label.clone(),
+            state: match state {
+                StepState::Started => StepStateJson::Started,
+                StepState::Done => StepStateJson::Done,
+                StepState::Failed => StepStateJson::Failed,
+            },
+        },
+        Widget::Elapsed {
+            id,
+            label,
+            seconds,
+            running,
+            frame,
+        } => WidgetJson::Elapsed {
+            id: id.clone(),
+            label: label.clone(),
+            seconds: safe(*seconds, Some(id))?,
+            running: *running,
+            frame: *frame,
+        },
+        Widget::Tree {
+            id,
+            columns,
+            rows,
+            window,
+            ancestors,
+            focused,
+        } => WidgetJson::Tree {
+            columns: columns.iter().map(column_to).collect(),
+            rows: rows
+                .iter()
+                .map(|row| {
+                    Ok(TreeRowJson {
+                        id: row.id.clone(),
+                        depth: narrow(row.depth, id)?,
+                        expandable: row.expandable,
+                        expanded: row.expanded,
+                        cells: row.cells.clone(),
+                    })
+                })
+                .collect::<Result<_, JsonError>>()?,
+            window: window.as_ref().map(|w| window_to(w, id)).transpose()?,
+            ancestors: ancestors.clone(),
+            focused: focused.clone(),
+            id: id.clone(),
+        },
+        Widget::Table {
+            id,
+            columns,
+            sort,
+            rows,
+            window,
+            focused,
+        } => WidgetJson::Table {
+            columns: columns.iter().map(column_to).collect(),
+            sort: sort
+                .map(|sort| {
+                    Ok::<_, JsonError>(SortJson {
+                        column: narrow(sort.column, id)?,
+                        direction: match sort.direction {
+                            SortDirection::Ascending => DirectionJson::Ascending,
+                            SortDirection::Descending => DirectionJson::Descending,
+                        },
+                    })
+                })
+                .transpose()?,
+            rows: rows
+                .iter()
+                .map(|row| TableRowJson {
+                    id: row.id.clone(),
+                    cells: row.cells.clone(),
+                })
+                .collect(),
+            window: window.as_ref().map(|w| window_to(w, id)).transpose()?,
+            focused: focused.clone(),
+            id: id.clone(),
+        },
+        Widget::Tiles {
+            id,
+            equivalent,
+            tiles,
+            selected,
+            shading,
+            fallback,
+        } => WidgetJson::Tiles {
+            equivalent: equivalent.clone(),
+            tiles: tiles
+                .iter()
+                .map(|tile| {
+                    Ok(TileJson {
+                        id: tile.id.clone(),
+                        x: tile.x,
+                        y: tile.y,
+                        w: tile.w,
+                        h: tile.h,
+                        tone: match tile.tone {
+                            Tone::Category(n) => ToneJson::Category(n),
+                            Tone::Neutral => ToneJson::Neutral,
+                            Tone::Warning => ToneJson::Warning,
+                        },
+                        depth: narrow(tile.depth, id)?,
+                        frame: tile.frame,
+                        label: tile.label.clone(),
+                        detail: tile.detail.clone(),
+                    })
+                })
+                .collect::<Result<_, JsonError>>()?,
+            selected: selected.clone(),
+            shading: match shading {
+                Shading::Flat => ShadingJson::Flat,
+                Shading::Cushion => ShadingJson::Cushion,
+            },
+            fallback: fallback.clone(),
+            id: id.clone(),
+        },
+    })
+}
+
+fn column_to(column: &Column) -> ColumnJson {
+    ColumnJson {
+        header: column.header.clone(),
+        align: match column.align {
+            Align::Start => AlignJson::Start,
+            Align::End => AlignJson::End,
+        },
+    }
+}
+
+fn window_to(window: &Window, widget: &str) -> Result<WindowJson, JsonError> {
+    Ok(WindowJson {
+        offset: safe(window.offset, Some(widget))?,
+        total: safe(window.total, Some(widget))?,
+    })
+}
+
+#[cfg(test)]
+mod tests;

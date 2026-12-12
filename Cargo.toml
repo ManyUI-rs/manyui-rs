@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/manyui-core", "crates/manyui-cli", "crates/manyui-tui"]
+members = [
+    "crates/manyui-core",
+    "crates/manyui-cli",
+    "crates/manyui-tui",
+    "crates/manyui-json",
+]
 
 [workspace.package]
 version = "0.1.0"

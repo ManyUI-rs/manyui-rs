@@ -436,6 +436,11 @@ impl Document {
     pub fn title(&self) -> &str {
         &self.title
     }
+
+    /// The root widget of the body.
+    pub fn root(&self) -> &Widget {
+        &self.root
+    }
     pub fn screen_id(&self) -> &str {
         &self.screen_id
     }
