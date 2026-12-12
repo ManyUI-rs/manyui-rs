@@ -364,3 +364,24 @@ fn a_footer_refuses_choices() {
     value["footer"] = json!([{"type": "choice", "id": "c", "label": "Go", "enabled": true}]);
     assert_eq!(refused(&value).code(), "choice-in-footer");
 }
+
+#[test]
+fn the_schema_follows_the_core_limits() {
+    let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+    let defs = &schema["$defs"];
+    assert_eq!(
+        defs["tone"]["oneOf"][1]["properties"]["category"]["maximum"],
+        json!(manyui_core::TONE_CATEGORIES - 1)
+    );
+    assert_eq!(
+        defs["widget"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|widget| widget["properties"]["type"]["const"] == "tiles")
+            .unwrap()["properties"]["tiles"]["maxItems"],
+        json!(manyui_core::MAX_TILES)
+    );
+    assert_eq!(defs["safe"]["maximum"], json!(MAX_SAFE_INTEGER));
+    assert_eq!(schema["properties"]["version"]["const"], json!(VERSION));
+}
