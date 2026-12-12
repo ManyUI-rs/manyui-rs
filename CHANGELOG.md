@@ -4,6 +4,7 @@
 
 ### Changed
 
+- The Installer line goldens move to installer main 17e0cfb (ManyUI-rs 522b79f, SEC-005 on the codec); all 13 are unchanged. Assisted-by: AI.
 - `check_tree` no longer overflows on a row at depth `usize::MAX` (it computed `previous.depth + 1` before knowing the row was deeper). Assisted-by: AI.
 - The Installer line goldens move to installer 2cbb1c6 (`installer/manyui-collections`, whose installer-manyui pins 48bc4ca); all 13 are unchanged. Assisted-by: AI.
 - Fixes from Installer's review of 65c4cf5 (approved): settling the recovery key is part of the library, `LineFrontend::settle(session, terminal, already_read)` with a `KeyTerminal` trait and `Stdio` (`tcdrain`, `tcflush`, retried on EINTR); a `:stop` among the lines already read still stops; a terminal failure sends Cancel and leaves the key unsettled. The setter that started the key's time is no longer public. `LineOptions::hidden_line` never hides footer content, so a hardware action that cannot be printed refuses the screen. Tests for the outcome of a refused final screen. Assisted-by: AI.
