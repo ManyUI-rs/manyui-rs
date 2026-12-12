@@ -274,7 +274,16 @@ fn render(
         let wrapped = wrap(&row.text, width)?;
         if matches!(row.kind, RowKind::Detail) {
             let style = row.style(presentation, false);
-            detail.extend(wrapped.into_iter().map(|line| Line::styled(line, style)));
+            // At most three lines, or a third of the height: beyond, the
+            // end of the text, which tells names apart, is kept.
+            let cap = 3.min(height / 3).max(1);
+            if wrapped.len() > cap {
+                for line in tail_lines(&row.text, width, cap) {
+                    detail.push(Line::styled(line, style));
+                }
+            } else {
+                detail.extend(wrapped.into_iter().map(|line| Line::styled(line, style)));
+            }
             continue;
         }
         let focused = Some(index) == focus_index;
@@ -326,6 +335,20 @@ fn render(
     if complete && max_offset > 0 {
         return Err(RenderError::ContentDoesNotFit);
     }
+    // A focused row scrolls the page to itself, in reading order; a focused
+    // choice stays where it is and is pinned at the nearest edge (MUI-021).
+    let requested_offset = match focus {
+        Some(Focus::Item { .. }) if focused_line.is_some() => {
+            if focus_position < requested_offset {
+                focus_position
+            } else if focus_position > requested_offset + body_height {
+                focus_position - body_height
+            } else {
+                requested_offset
+            }
+        }
+        _ => requested_offset,
+    };
     let offset = requested_offset.min(max_offset);
     let visible_content_rows = body.len().saturating_sub(offset).min(body_height);
     let mut lines: Vec<Line<'_>> = body
@@ -375,6 +398,43 @@ fn render(
 /// line, and never inside a grapheme cluster. Whitespace at a break is
 /// dropped; every other character is kept in order. Each line borrows from
 /// `text`, so wrapping copies nothing.
+/// `text` in at most `cap` lines of `width` columns: its start up to the
+/// row number (`12) `), then `~` and as much of its end as fits, cut
+/// between grapheme clusters.
+fn tail_lines(text: &str, width: usize, cap: usize) -> Vec<String> {
+    let lead = text.find(") ").map_or("", |end| &text[..end + 2]);
+    let room = (width * cap).saturating_sub(lead.width() + 1);
+    let mut tail: Vec<&str> = Vec::new();
+    let mut used = 0;
+    for grapheme in text[lead.len()..].graphemes(true).rev() {
+        let size = grapheme.width();
+        if used + size > room {
+            break;
+        }
+        used += size;
+        tail.push(grapheme);
+    }
+    let mut lines = vec![String::new()];
+    let mut column = 0;
+    let pieces = [lead.graphemes(true).collect::<Vec<_>>(), vec!["~"]];
+    for grapheme in pieces
+        .iter()
+        .flatten()
+        .copied()
+        .chain(tail.into_iter().rev())
+    {
+        let size = grapheme.width();
+        if column + size > width {
+            lines.push(String::new());
+            column = 0;
+        }
+        column += size;
+        lines.last_mut().expect("one line").push_str(grapheme);
+    }
+    lines.truncate(cap);
+    lines
+}
+
 fn wrap(text: &str, width: usize) -> Result<Vec<&str>, RenderError> {
     // Byte offset of a part borrowed from `text`.
     let at = |part: &str| part.as_ptr() as usize - text.as_ptr() as usize;
@@ -907,5 +967,75 @@ mod tests {
                 "{screen}"
             );
         }
+    }
+
+    #[test]
+    fn a_focused_row_scrolls_the_page_to_itself() {
+        let rows = (0..104)
+            .map(|n| manyui_core::TableRow {
+                id: format!("r{n}"),
+                cells: vec![format!("row {n}")],
+            })
+            .collect();
+        let doc = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Table {
+                id: "t".into(),
+                columns: vec![manyui_core::Column {
+                    header: "Name".into(),
+                    align: manyui_core::Align::Start,
+                }],
+                sort: None,
+                rows,
+                window: None,
+                focused: None,
+            },
+        )
+        .unwrap();
+        let presentation = Presentation::console(Labels::english(), crate::Theme::plain());
+        let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+        let mut offset = 0;
+        for focused in (0..40).chain([103, 50, 0]) {
+            let item = format!("r{focused}");
+            let focus = Some(Focus::Item {
+                widget: "t",
+                item: &item,
+            });
+            terminal
+                .draw(|frame| {
+                    offset = render_document_paged_focus(
+                        frame,
+                        frame.area(),
+                        &doc,
+                        focus,
+                        offset,
+                        &presentation,
+                    )
+                    .unwrap()
+                    .offset;
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let numbers: Vec<usize> = (1..13)
+                .filter_map(|y| {
+                    let line: String = (1..59).map(|x| buffer[(x, y)].symbol()).collect();
+                    let line = line.trim_start().trim_start_matches("> ");
+                    line.split(')').next()?.trim().parse().ok()
+                })
+                .collect();
+            // Consecutive rows, the focused one among them: none vanish.
+            assert!(numbers.windows(2).all(|w| w[1] == w[0] + 1), "{numbers:?}");
+            assert!(numbers.contains(&(focused + 1)), "{focused}: {numbers:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_whole_row_keeps_its_end_in_a_few_lines() {
+        let lines = tail_lines(&format!("12) {}.tar.gz  1 KiB", "x".repeat(300)), 20, 3);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("12) ~"));
+        assert!(lines[2].ends_with(".tar.gz  1 KiB"));
+        assert!(lines.iter().all(|line| line.width() <= 20));
     }
 }

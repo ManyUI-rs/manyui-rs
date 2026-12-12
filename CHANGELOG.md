@@ -4,6 +4,10 @@
 
 ### Changed
 
+- Fixes from DiskMap running `diskmap-tui`:
+  - a focused tree or table row now scrolls the page to itself, in reading order. Before, it was pinned at the page's edge and the rows between vanished; focused choices still behave as before (MUI-021).
+  - The pinned whole text of a cut focused row takes at most three lines, or a third of the height. Beyond that it keeps the row number, then `~` and the end of the text (the extension tells names apart).
+  Assisted-by: AI.
 - The Installer line goldens move to installer main 17e0cfb (ManyUI-rs 522b79f, SEC-005 on the codec); all 13 are unchanged. Assisted-by: AI.
 - `check_tree` no longer overflows on a row at depth `usize::MAX` (it computed `previous.depth + 1` before knowing the row was deeper). Assisted-by: AI.
 - The Installer line goldens move to installer 2cbb1c6 (`installer/manyui-collections`, whose installer-manyui pins 48bc4ca); all 13 are unchanged. Assisted-by: AI.
