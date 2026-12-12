@@ -94,6 +94,11 @@ fn main() -> ExitCode {
         }
         Ok(Outcome::Interrupt) => ExitCode::from(130),
         Ok(Outcome::Continue) => unreachable!(),
+        // This document has no tree or table; other outcomes cannot occur.
+        Ok(other) => {
+            eprintln!("Unexpected outcome: {other:?}");
+            ExitCode::from(2)
+        }
         Err(error) => {
             eprintln!("Terminal error: {error}");
             ExitCode::FAILURE

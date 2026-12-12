@@ -1,6 +1,9 @@
 //! Toolkit-independent key handling for paged documents (MUI-022).
-use crate::{render_document_paged, Key, Navigation, PageInfo, RenderError, StaleScreen};
-use manyui_core::{Document, Labels, Screen, Select};
+use crate::{
+    paging::render_document_paged_focus, Focus, Key, Navigation, PageInfo, Presentation,
+    RenderError, StaleScreen,
+};
+use manyui_core::{Document, ItemIntent, Labels, ListFocus, ListKey, Screen, Select, Widget};
 use ratatui::{layout::Rect, Frame};
 
 /// Abstract keys for a paged document. Decoding terminal input is separate.
@@ -16,8 +19,22 @@ pub enum DocumentKey {
     PageDown,
     Top,
     Bottom,
-    /// Return a selection event for the focused enabled choice.
+    /// Return a selection event for the focused enabled choice, or activate
+    /// the focused row once it has been drawn.
     Activate,
+    /// Move focus to the next zone: the next tree or table, or the choices.
+    /// Without trees or tables, the same as `Next`.
+    NextZone,
+    /// The previous zone; without trees or tables, the same as `Previous`.
+    PreviousZone,
+    /// Tree: collapse, or go to the parent.
+    Left,
+    /// Tree: expand, or go to the first child.
+    Right,
+    /// Table: sort by the next column.
+    SortNext,
+    /// Table: reverse the sort.
+    SortReverse,
     /// The user asked to leave this screen without choosing.
     Cancel,
     /// The user interrupted the program, for example with Ctrl+C.
@@ -25,11 +42,17 @@ pub enum DocumentKey {
 }
 
 /// Result of one key. No outcome executes an intent.
+///
+/// More variants may come: match with a wildcard arm.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// Focus or offset may have changed; redraw.
     Continue,
     Select(Select),
+    /// An intent on a tree or table row, checked against the document shown
+    /// (MUI-027). The application checks it again and decides.
+    Intent(ItemIntent),
     Cancel,
     Interrupt,
 }
@@ -44,22 +67,59 @@ pub struct DocumentController {
     navigation: Navigation,
     offset: usize,
     page: Option<PageInfo>,
+    /// One focus per tree or table, in document order.
+    lists: Vec<ListFocus>,
+    /// The tree or table that has focus; `None` for the choices.
+    zone: Option<usize>,
+    revision: Option<u64>,
 }
 
 impl DocumentController {
     pub fn new(document: &Document) -> Self {
         let screen = document.choice_screen();
         let navigation = Navigation::new(&screen);
+        let lists: Vec<ListFocus> = document
+            .entries()
+            .into_iter()
+            .filter(|entry| matches!(entry.widget, Widget::Tree { .. } | Widget::Table { .. }))
+            .filter_map(|entry| ListFocus::new(document, entry.widget.id()))
+            .collect();
+        // Focus starts in the first tree or table, the screen's content.
+        let zone = (!lists.is_empty()).then_some(0);
         Self {
             screen,
             navigation,
             offset: 0,
             page: None,
+            lists,
+            zone,
+            revision: document.revision(),
         }
     }
 
-    /// ID of the focused enabled choice, if any.
+    /// The focused tree or table row: its widget and item IDs.
+    pub fn focused_item(&self) -> Option<(&str, &str)> {
+        let list = &self.lists[self.zone?];
+        Some((list.widget(), list.focused_item()?))
+    }
+
+    /// Follow a new revision of the same screen (MUI-027): focus by ID or
+    /// position, or the host's; nothing is activated until drawn.
+    fn follow(&mut self, document: &Document) {
+        if document.revision() != self.revision {
+            self.revision = document.revision();
+            for list in &mut self.lists {
+                list.rebase(document);
+            }
+        }
+    }
+
+    /// ID of the focused enabled choice, if any; `None` while a tree or
+    /// table has focus.
     pub fn focused_choice(&self) -> Option<&str> {
+        if self.zone.is_some() {
+            return None;
+        }
         self.navigation
             .focused()
             .and_then(|index| self.screen.choices.get(index))
@@ -91,18 +151,21 @@ impl DocumentController {
             self.page = None;
             return Err(RenderError::StaleScreen);
         }
-        let focused = self.focused_choice().map(str::to_owned);
-        match render_document_paged(
-            frame,
-            area,
-            document,
-            focused.as_deref(),
-            self.offset,
-            labels,
-        ) {
+        self.follow(document);
+        let focus = match self.focused_item() {
+            Some((widget, item)) => Some(Focus::Item { widget, item }),
+            None => self.focused_choice().map(Focus::Choice),
+        };
+        let presentation = Presentation::new(*labels);
+        match render_document_paged_focus(frame, area, document, focus, self.offset, &presentation)
+        {
             Ok(page) => {
                 self.offset = page.offset;
                 self.page = Some(page);
+                // The focused row is now drawn, in view: Enter may act on it.
+                if let Some(zone) = self.zone {
+                    self.lists[zone].shown();
+                }
                 Ok(page)
             }
             Err(error) => {
@@ -121,18 +184,55 @@ impl DocumentController {
         if document.screen_id() != self.screen.id {
             return Err(StaleScreen);
         }
+        self.follow(document);
+        if matches!(key, DocumentKey::NextZone | DocumentKey::PreviousZone)
+            && !self.lists.is_empty()
+        {
+            self.next_zone(key == DocumentKey::NextZone);
+            return Ok(Outcome::Continue);
+        }
+        if let Some(zone) = self.zone {
+            let page = self
+                .page
+                .map_or(1, |page| page.visible_content_rows.max(1) as u64);
+            let list_key = match key {
+                DocumentKey::Previous => ListKey::Up,
+                DocumentKey::Next => ListKey::Down,
+                DocumentKey::PageUp => ListKey::PageUp,
+                DocumentKey::PageDown => ListKey::PageDown,
+                DocumentKey::Top => ListKey::Home,
+                DocumentKey::Bottom => ListKey::End,
+                DocumentKey::Left => ListKey::Left,
+                DocumentKey::Right => ListKey::Right,
+                DocumentKey::Activate => ListKey::Activate,
+                DocumentKey::SortNext => ListKey::SortNext,
+                DocumentKey::SortReverse => ListKey::SortReverse,
+                DocumentKey::LineUp | DocumentKey::LineDown => {
+                    return Ok(self.scroll_key(key));
+                }
+                DocumentKey::Cancel => return Ok(Outcome::Cancel),
+                DocumentKey::Interrupt => return Ok(Outcome::Interrupt),
+                DocumentKey::NextZone | DocumentKey::PreviousZone => return Ok(Outcome::Continue),
+            };
+            return Ok(match self.lists[zone].handle(document, list_key, page) {
+                Some(intent) => Outcome::Intent(intent),
+                None => Outcome::Continue,
+            });
+        }
         let has_focus = self.navigation.focused().is_some();
         match key {
-            DocumentKey::Previous if has_focus => {
+            DocumentKey::Previous | DocumentKey::PreviousZone if has_focus => {
                 self.navigation.handle(&self.screen, Key::Previous)?;
             }
-            DocumentKey::Next if has_focus => {
+            DocumentKey::Next | DocumentKey::NextZone if has_focus => {
                 self.navigation.handle(&self.screen, Key::Next)?;
             }
-            DocumentKey::Previous | DocumentKey::LineUp => {
+            DocumentKey::Previous | DocumentKey::PreviousZone | DocumentKey::LineUp => {
                 self.scroll_to(|o, _| o.saturating_sub(1))
             }
-            DocumentKey::Next | DocumentKey::LineDown => self.scroll_to(|o, _| o.saturating_add(1)),
+            DocumentKey::Next | DocumentKey::NextZone | DocumentKey::LineDown => {
+                self.scroll_to(|o, _| o.saturating_add(1))
+            }
             DocumentKey::PageUp => {
                 self.scroll_to(|o, page| o.saturating_sub(page.visible_content_rows.max(1)))
             }
@@ -148,8 +248,36 @@ impl DocumentController {
             }
             DocumentKey::Cancel => return Ok(Outcome::Cancel),
             DocumentKey::Interrupt => return Ok(Outcome::Interrupt),
+            // Tree and table keys do nothing on choices.
+            DocumentKey::Left
+            | DocumentKey::Right
+            | DocumentKey::SortNext
+            | DocumentKey::SortReverse => {}
         }
         Ok(Outcome::Continue)
+    }
+
+    fn scroll_key(&mut self, key: DocumentKey) -> Outcome {
+        if key == DocumentKey::LineUp {
+            self.scroll_to(|o, _| o.saturating_sub(1));
+        } else {
+            self.scroll_to(|o, _| o.saturating_add(1));
+        }
+        Outcome::Continue
+    }
+
+    /// Zones in order: each tree or table, then the choices when one is
+    /// enabled.
+    fn next_zone(&mut self, forward: bool) {
+        let choices = self.navigation.focused().is_some();
+        let zones = self.lists.len() + usize::from(choices);
+        let current = self.zone.unwrap_or(self.lists.len());
+        let next = if forward {
+            (current + 1) % zones
+        } else {
+            (current + zones - 1) % zones
+        };
+        self.zone = (next < self.lists.len()).then_some(next);
     }
 
     fn scroll_to(&mut self, next: impl FnOnce(usize, PageInfo) -> usize) {
@@ -177,7 +305,7 @@ pub fn decode_key(event: &ratatui::crossterm::event::KeyEvent) -> Option<Documen
         return Some(DocumentKey::Interrupt);
     }
     if event.code == KeyCode::BackTab && (modifiers - KeyModifiers::SHIFT).is_empty() {
-        return Some(DocumentKey::Previous);
+        return Some(DocumentKey::PreviousZone);
     }
     if let KeyCode::Char(ch) = event.code {
         // Some terminals report Shift with an upper-case character.
@@ -191,6 +319,9 @@ pub fn decode_key(event: &ratatui::crossterm::event::KeyEvent) -> Option<Documen
             'k' => Some(DocumentKey::LineUp),
             'g' => Some(DocumentKey::Top),
             'G' => Some(DocumentKey::Bottom),
+            // Sorting changes no focus and activates nothing.
+            's' => Some(DocumentKey::SortNext),
+            'S' => Some(DocumentKey::SortReverse),
             _ => None,
         };
     }
@@ -199,7 +330,10 @@ pub fn decode_key(event: &ratatui::crossterm::event::KeyEvent) -> Option<Documen
     }
     Some(match event.code {
         KeyCode::Up => DocumentKey::Previous,
-        KeyCode::Down | KeyCode::Tab => DocumentKey::Next,
+        KeyCode::Down => DocumentKey::Next,
+        KeyCode::Tab => DocumentKey::NextZone,
+        KeyCode::Left => DocumentKey::Left,
+        KeyCode::Right => DocumentKey::Right,
         KeyCode::PageUp => DocumentKey::PageUp,
         KeyCode::PageDown => DocumentKey::PageDown,
         KeyCode::Home => DocumentKey::Top,
@@ -406,6 +540,8 @@ mod tests {
             ('g', KeyModifiers::NONE, DocumentKey::Top),
             ('G', KeyModifiers::SHIFT, DocumentKey::Bottom),
             ('G', KeyModifiers::NONE, DocumentKey::Bottom),
+            ('s', KeyModifiers::NONE, DocumentKey::SortNext),
+            ('S', KeyModifiers::SHIFT, DocumentKey::SortReverse),
         ] {
             assert_eq!(
                 decode_key(&key(KeyCode::Char(ch), modifiers)),
@@ -432,11 +568,11 @@ mod tests {
         );
         assert_eq!(
             decode_key(&key(KeyCode::BackTab, KeyModifiers::SHIFT)),
-            Some(DocumentKey::Previous)
+            Some(DocumentKey::PreviousZone)
         );
         assert_eq!(
             decode_key(&key(KeyCode::Tab, KeyModifiers::NONE)),
-            Some(DocumentKey::Next)
+            Some(DocumentKey::NextZone)
         );
         assert_eq!(
             decode_key(&key(KeyCode::Esc, KeyModifiers::NONE)),
@@ -450,5 +586,124 @@ mod tests {
         let mut release = key(KeyCode::Enter, KeyModifiers::NONE);
         release.kind = KeyEventKind::Release;
         assert_eq!(decode_key(&release), None);
+    }
+
+    fn files(revision: u64, focused: Option<&str>) -> Document {
+        let rows = (0..10)
+            .map(|n| manyui_core::TableRow {
+                id: format!("r{n}"),
+                cells: vec![format!("file {n}")],
+            })
+            .collect();
+        Document::new(
+            "files".into(),
+            "Files".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Table {
+                        id: "t".into(),
+                        columns: vec![manyui_core::Column {
+                            header: "Name".into(),
+                            align: manyui_core::Align::Start,
+                        }],
+                        sort: None,
+                        rows,
+                        window: Some(manyui_core::Window {
+                            offset: 0,
+                            total: 100,
+                        }),
+                        focused: focused.map(Into::into),
+                    },
+                    choice("back", true),
+                ],
+            },
+        )
+        .unwrap()
+        .with_revision(revision)
+    }
+
+    fn item_action(outcome: Result<Outcome, StaleScreen>) -> Option<manyui_core::ItemAction> {
+        match outcome {
+            Ok(Outcome::Intent(intent)) => Some(intent.action),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn rows_have_focus_and_activate_only_once_drawn() {
+        use manyui_core::ItemAction;
+        let doc = files(1, None);
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        let mut c = DocumentController::new(&doc);
+        assert_eq!(c.focused_item(), Some(("t", "r0")));
+        assert_eq!(c.focused_choice(), None);
+        // Not drawn yet: Enter does nothing.
+        assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
+        draw(&mut terminal, &mut c, &doc);
+        assert_eq!(
+            item_action(c.handle(&doc, DocumentKey::Activate)),
+            Some(ItemAction::Activate("r0".into()))
+        );
+        assert_eq!(
+            item_action(c.handle(&doc, DocumentKey::Next)),
+            Some(ItemAction::Select("r1".into()))
+        );
+        // Down then Enter before the redraw: the new row is not activated.
+        assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
+        draw(&mut terminal, &mut c, &doc);
+        assert_eq!(
+            item_action(c.handle(&doc, DocumentKey::Activate)),
+            Some(ItemAction::Activate("r1".into()))
+        );
+        assert!(matches!(
+            item_action(c.handle(&doc, DocumentKey::Bottom)),
+            Some(ItemAction::Need { .. })
+        ));
+        assert_eq!(c.focused_item(), Some(("t", "r1")));
+        // Tab moves to the choices and back; a choice is selected as before.
+        assert_eq!(c.handle(&doc, DocumentKey::NextZone), Ok(Outcome::Continue));
+        assert_eq!(c.focused_item(), None);
+        assert_eq!(c.focused_choice(), Some("back"));
+        assert_eq!(
+            c.handle(&doc, DocumentKey::Activate),
+            Ok(Outcome::Select(Select {
+                screen_id: "files".into(),
+                choice_id: "back".into(),
+            }))
+        );
+        assert_eq!(c.handle(&doc, DocumentKey::NextZone), Ok(Outcome::Continue));
+        assert_eq!(c.focused_item(), Some(("t", "r1")));
+        // A revision moving focus: nothing activated until drawn.
+        draw(&mut terminal, &mut c, &doc);
+        let next = files(2, Some("r5"));
+        assert_eq!(
+            c.handle(&next, DocumentKey::Activate),
+            Ok(Outcome::Continue)
+        );
+        assert_eq!(c.focused_item(), Some(("t", "r5")));
+        draw(&mut terminal, &mut c, &next);
+        assert_eq!(
+            item_action(c.handle(&next, DocumentKey::Activate)),
+            Some(ItemAction::Activate("r5".into()))
+        );
+        // Tree keys and sorting do nothing on choices.
+        c.handle(&next, DocumentKey::NextZone).unwrap();
+        for key in [DocumentKey::Left, DocumentKey::Right, DocumentKey::SortNext] {
+            assert_eq!(c.handle(&next, key), Ok(Outcome::Continue));
+        }
+    }
+
+    #[test]
+    fn without_trees_or_tables_tab_moves_between_choices() {
+        let doc = document("s", 1, vec![choice("back", true), choice("go", true)]);
+        let mut c = DocumentController::new(&doc);
+        assert_eq!(c.focused_choice(), Some("back"));
+        c.handle(&doc, DocumentKey::NextZone).unwrap();
+        assert_eq!(c.focused_choice(), Some("go"));
+        c.handle(&doc, DocumentKey::PreviousZone).unwrap();
+        assert_eq!(c.focused_choice(), Some("back"));
+        assert_eq!(c.focused_item(), None);
     }
 }

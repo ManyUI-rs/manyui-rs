@@ -18,6 +18,12 @@
 
 ### Added
 
+- `DocumentController` handles trees and tables. It keeps one `ListFocus` per tree or table; focus starts in the first one.
+  - `NextZone` and `PreviousZone` (Tab, Shift+Tab) move between the trees and tables and the choices. Without trees or tables they behave as `Next` and `Previous` did, so documents without collections behave as before.
+  - In a tree or table zone, arrows, pages, Home/End, Left/Right, Enter, `s` (`SortNext`) and `S` (`SortReverse`) go to `ListFocus`. Its intents come out as `Outcome::Intent`; `Outcome` is now `#[non_exhaustive]`.
+  - A new revision of the screen is followed automatically: focus by ID or position, or the host's.
+  - The controller calls `shown` after each successful draw, so Enter acts only on a row drawn in view.
+  - `j`/`k` still only scroll. Assisted-by: AI.
 - `manyui-tui` draws `Tree` and `Table` with the rows of line mode (`collection_lines`), aligned by terminal columns as drawn (console-font transliteration included).
   - `Focus` is a choice or a row (`Item { widget, item }`). Choice IDs and item IDs never mix: a choice and a row sharing an ID are distinct focuses.
   - `render_document_paged_focus` marks the focused row `>` in reverse video and keeps it visible while the rest scrolls, as for a focused choice (MUI-021). A focus the document does not hold is `InvalidFocus`.
