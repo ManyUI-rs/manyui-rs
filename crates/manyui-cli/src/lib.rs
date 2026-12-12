@@ -350,6 +350,7 @@ fn lay_out<'v>(
                     marker: options.numbered,
                     focused: options.focused_choice,
                     width: |text| text.chars().count(),
+                    fit: None,
                 };
                 // Every line is checked: it holds the headers, cells and
                 // ancestors as given.

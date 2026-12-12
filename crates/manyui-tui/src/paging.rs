@@ -243,8 +243,8 @@ fn render(
     }
     let entries = document.display_entries();
     let footer_entries = document.footer_entries();
-    let rows = present::rows(&entries, presentation, focus, view)?;
-    let footer_rows = present::rows(&footer_entries, presentation, focus, view)?;
+    let rows = present::rows(&entries, presentation, focus, view, width)?;
+    let footer_rows = present::rows(&footer_entries, presentation, focus, view, width)?;
     if rows.iter().chain(&footer_rows).any(|row| {
         row.text
             .chars()

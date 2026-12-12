@@ -293,7 +293,9 @@ impl DocumentController {
 /// Enter activates, Escape cancels and Ctrl+C interrupts. Serial consoles may
 /// not send navigation keys, so a few printable keys only scroll: Space/`b`
 /// page down/up, `j`/`k` one row down/up, `g`/`G` top/bottom. Printable
-/// characters never activate, cancel or move focus.
+/// characters never activate, cancel or move focus. `s` and `S` sort a
+/// table: valid only while no zone takes text input; once one does, typed
+/// letters must go to the field, never to sorting.
 #[cfg(feature = "crossterm")]
 pub fn decode_key(event: &ratatui::crossterm::event::KeyEvent) -> Option<DocumentKey> {
     use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};

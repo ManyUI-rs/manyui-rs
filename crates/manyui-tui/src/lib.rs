@@ -209,8 +209,15 @@ pub fn render_document_with_labels(
     let entries = document.display_entries();
     let footer_entries = document.footer_entries();
     let focus = focused_choice.map(Focus::Choice);
-    let mut rows = present::rows(&entries, &presentation, focus, None)?;
-    rows.extend(present::rows(&footer_entries, &presentation, focus, None)?);
+    let columns = usize::from(area.width - 2);
+    let mut rows = present::rows(&entries, &presentation, focus, None, columns)?;
+    rows.extend(present::rows(
+        &footer_entries,
+        &presentation,
+        focus,
+        None,
+        columns,
+    )?);
     let focus_index = present::focus_index(&rows, focus)?;
     if let Some(index) = focus_index {
         if Line::from(rows[index].text.as_str()).width() > usize::from(area.width - 2) {

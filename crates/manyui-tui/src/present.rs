@@ -256,6 +256,22 @@ impl Row<'_> {
     }
 }
 
+/// The longest prefix of `text` at most `room` columns wide, cut between
+/// grapheme clusters, so that no wide or combining sequence is split.
+pub(crate) fn cut(text: &str, room: usize) -> String {
+    let mut used = 0;
+    let mut result = String::new();
+    for grapheme in unicode_segmentation::UnicodeSegmentation::graphemes(text, true) {
+        let size = UnicodeWidthStr::width(grapheme);
+        if used + size > room {
+            break;
+        }
+        used += size;
+        result.push_str(grapheme);
+    }
+    result
+}
+
 /// The row that has focus; an absent choice or item is an error.
 pub(crate) fn focus_index(
     rows: &[Row<'_>],
@@ -284,6 +300,7 @@ pub(crate) fn rows<'a>(
     presentation: &Presentation<'_>,
     focus: Option<Focus<'_>>,
     view: Option<&'a PrivateView>,
+    columns: usize,
 ) -> Result<Vec<Row<'a>>, RenderError> {
     let focused_choice = match focus {
         Some(Focus::Choice(id)) => Some(id),
@@ -341,10 +358,20 @@ pub(crate) fn rows<'a>(
             Some(Focus::Item { widget, item }) if widget == entry.widget.id() => Some(item),
             _ => None,
         };
+        // Rows fit the width: a long name is cut, never refused.
+        let cut: fn(&str, usize) -> String = if presentation.console_font {
+            |text, room| cut(&console_safe(text), room)
+        } else {
+            cut
+        };
         let layout = manyui_core::CollectionLayout {
             marker: presentation.focus_marker,
             focused,
             width,
+            fit: Some(manyui_core::Fit {
+                columns: columns.saturating_sub(indent.len()),
+                cut,
+            }),
         };
         if let Some(lines) = manyui_core::collection_lines(entry.widget, &layout) {
             let widget = entry.widget.id();
@@ -490,7 +517,7 @@ mod tests {
         fn first(widget: Widget) -> (String, bool) {
             let document = Document::new("s".into(), "T".into(), widget).unwrap();
             let presentation = Presentation::console(Labels::english(), Theme::plain());
-            let rows = rows(&document.display_entries(), &presentation, None, None).unwrap();
+            let rows = rows(&document.display_entries(), &presentation, None, None, 80).unwrap();
             (
                 rows[0].text.to_string(),
                 matches!(rows[0].kind, RowKind::Warning),
@@ -575,7 +602,7 @@ mod tests {
             focus_marker: true,
             ..Presentation::new(Labels::english())
         };
-        let rows = rows(&document.display_entries(), &plain, focus, None).unwrap();
+        let rows = rows(&document.display_entries(), &plain, focus, None, 80).unwrap();
         assert_eq!(
             texts(&rows),
             [
@@ -600,7 +627,7 @@ mod tests {
         presentation: &Presentation<'_>,
         focus: Option<Focus<'_>>,
     ) -> Vec<String> {
-        texts(&rows(&document.display_entries(), presentation, focus, None).unwrap())
+        texts(&rows(&document.display_entries(), presentation, focus, None, 80).unwrap())
     }
 
     #[test]
@@ -623,7 +650,7 @@ mod tests {
         )
         .unwrap();
         let presentation = Presentation::console(Labels::english(), Theme::plain());
-        let rows = rows(&document.display_entries(), &presentation, None, None).unwrap();
+        let rows = rows(&document.display_entries(), &presentation, None, None, 80).unwrap();
         assert_eq!(
             focus_index(&rows, Some(Focus::Choice("same"))).unwrap(),
             Some(2)
@@ -667,7 +694,7 @@ mod tests {
         .unwrap();
         let presentation = Presentation::console(Labels::english(), Theme::plain());
         assert!(matches!(
-            rows(&document.display_entries(), &presentation, None, None),
+            rows(&document.display_entries(), &presentation, None, None, 80),
             Err(RenderError::UnsupportedWidget)
         ));
     }
@@ -684,7 +711,7 @@ mod tests {
         )
         .unwrap();
         let presentation = Presentation::console(Labels::english(), Theme::plain());
-        let rows = rows(&document.display_entries(), &presentation, None, None).unwrap();
+        let rows = rows(&document.display_entries(), &presentation, None, None, 80).unwrap();
         assert_eq!(rows[0].text, "e.g. host-1");
         let style = rows[0].style(&presentation, false);
         assert!(style.add_modifier.contains(Modifier::DIM));
@@ -746,7 +773,7 @@ mod tests {
         )
         .unwrap();
         let presentation = Presentation::console(Labels::english(), Theme::plain());
-        let texts: Vec<_> = rows(&doc.display_entries(), &presentation, None, None)
+        let texts: Vec<_> = rows(&doc.display_entries(), &presentation, None, None, 80)
             .unwrap()
             .iter()
             .map(|row| row.text.clone())
@@ -785,5 +812,32 @@ mod tests {
             t.border = Style::default();
             t
         });
+    }
+
+    #[test]
+    fn cuts_never_split_a_wide_or_combining_sequence() {
+        assert_eq!(cut("\u{5927}\u{304D}", 3), "\u{5927}");
+        assert_eq!(cut("e\u{301}x", 1), "e\u{301}");
+        assert_eq!(cut("abc", 0), "");
+        assert_eq!(cut("abc", 9), "abc");
+    }
+
+    #[test]
+    fn wide_rows_are_cut_to_fit_never_refused() {
+        let name = "x".repeat(255);
+        let document = Document::new(
+            "s".into(),
+            "T".into(),
+            table(&[(name.as_str(), "1 KiB")], None),
+        )
+        .unwrap();
+        let presentation = Presentation::console(Labels::english(), Theme::plain());
+        let focus = Some(Focus::Item {
+            widget: "t",
+            item: name.as_str(),
+        });
+        let rows = rows(&document.display_entries(), &presentation, focus, None, 30).unwrap();
+        assert_eq!(rows[1].text, format!("> 1) {}~   1 KiB", "x".repeat(16)));
+        assert!(rows.iter().all(|row| row.text.chars().count() <= 30));
     }
 }

@@ -18,6 +18,11 @@
 
 ### Added
 
+- Tree and table rows fit the TUI's width instead of being refused (asked by DiskMap: names of 255 bytes, ten levels deep).
+  - `CollectionLayout::fit` (`Fit { columns, cut }`): end-aligned columns such as sizes stay whole; the first start-aligned column is cut between grapheme clusters and ends with `~` (`CUT_MARKER`).
+  - If still too wide, columns are dropped from the right and the room they freed goes back to the name. Last of all, only the marker is left. The full text stays in the document for the host to show.
+  - Line mode does not fit (`fit: None`) and is unchanged.
+  - `FocusedChoiceTooWide` now concerns only choices in practice. Assisted-by: AI.
 - `DocumentController` handles trees and tables. It keeps one `ListFocus` per tree or table; focus starts in the first one.
   - `NextZone` and `PreviousZone` (Tab, Shift+Tab) move between the trees and tables and the choices. Without trees or tables they behave as `Next` and `Previous` did, so documents without collections behave as before.
   - In a tree or table zone, arrows, pages, Home/End, Left/Right, Enter, `s` (`SortNext`) and `S` (`SortReverse`) go to `ListFocus`. Its intents come out as `Outcome::Intent`; `Outcome` is now `#[non_exhaustive]`.
