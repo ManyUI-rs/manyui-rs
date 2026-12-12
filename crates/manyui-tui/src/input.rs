@@ -391,6 +391,11 @@ pub fn decode_key(event: &ratatui::crossterm::event::KeyEvent) -> Option<Documen
     if event.kind == KeyEventKind::Release {
         return None;
     }
+    // A held Enter, where the terminal reports repeats, does not activate
+    // again: it would go on to the next screen once drawn (MUI-022).
+    if event.kind == KeyEventKind::Repeat && event.code == KeyCode::Enter {
+        return None;
+    }
     let modifiers = event.modifiers;
     if modifiers == KeyModifiers::CONTROL && event.code == KeyCode::Char('c') {
         return Some(DocumentKey::Interrupt);
@@ -662,6 +667,33 @@ mod tests {
         };
         // The same cells as the console profile drawn directly.
         assert_eq!(screen(true), screen(false));
+    }
+
+    #[cfg(feature = "crossterm")]
+    #[test]
+    fn a_held_enter_does_not_activate_again() {
+        use ratatui::crossterm::event::{
+            KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
+        };
+        let event = |code, kind| KeyEvent {
+            code,
+            modifiers: KeyModifiers::NONE,
+            kind,
+            state: KeyEventState::NONE,
+        };
+        assert_eq!(
+            decode_key(&event(KeyCode::Enter, KeyEventKind::Press)),
+            Some(DocumentKey::Activate)
+        );
+        assert_eq!(
+            decode_key(&event(KeyCode::Enter, KeyEventKind::Repeat)),
+            None
+        );
+        // Navigation keys may repeat.
+        assert_eq!(
+            decode_key(&event(KeyCode::Down, KeyEventKind::Repeat)),
+            Some(DocumentKey::Next)
+        );
     }
 
     #[cfg(feature = "crossterm")]
