@@ -18,6 +18,8 @@
 
 ### Added
 
+- TUI goldens of Installer screens in `conformance/installer-line`, asked by Installer as a condition for sharing the tree and table layout with the TUI: `installer-manyui` projects real session screens (choice, French, disks, text field, plan, secret, history warning, running, failed), and this checkout's `manyui-tui` draws them on an 80×24 console with the Installer presentation. Each golden holds the symbols and an attribute mask (reverse, bold, dim). Generated before any TUI change.
+- `manyui_core::collection_lines` and `CollectionLayout`: the tree and table layout of line mode moves into the core with a caller-supplied width, so that the TUI shows the same rows; `TREE_INDENT_LEVELS` moves with it and `manyui_cli` re-exports it. Line output is unchanged. Assisted-by: AI.
 - Fixes from Installer's review of 270c02a:
   - Enter never activates a focus the person has not seen. `ListFocus::shown` and `TileFocus::shown` record the focus the adapter last drew, scrolled into view, and `Activate` acts only while focus is still on it. Focus moved by a revision (host focus, a vanished item, a need answered) or by a key not yet drawn is not activated. Only `shown` lifts this, never a timer, and every `rebase` clears it, since a revision may change how the same item looks.
   - `Parent` on a depth-0 row is refused (`IntentError::NoParent`).
