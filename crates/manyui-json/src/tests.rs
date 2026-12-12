@@ -385,3 +385,92 @@ fn the_schema_follows_the_core_limits() {
     assert_eq!(defs["safe"]["maximum"], json!(MAX_SAFE_INTEGER));
     assert_eq!(schema["properties"]["version"]["const"], json!(VERSION));
 }
+
+mod events {
+    use super::*;
+    use manyui_core::{ItemAction, ItemIntent, Select};
+
+    fn item(action: ItemAction) -> Event {
+        Event::Item(ItemIntent {
+            screen_id: "s".into(),
+            revision: Some(3),
+            widget: "map".into(),
+            action,
+        })
+    }
+
+    #[test]
+    fn every_event_round_trips_and_matches_the_schema() {
+        let schema: Value = serde_json::from_str(INTENT_SCHEMA).unwrap();
+        let validator = jsonschema::draft202012::new(&schema).unwrap();
+        let events = [
+            Event::Choice(Select {
+                screen_id: "s".into(),
+                choice_id: "ok".into(),
+            }),
+            item(ItemAction::Select("/home".into())),
+            item(ItemAction::Activate("/home".into())),
+            item(ItemAction::Toggle("/home".into())),
+            item(ItemAction::Parent("/home".into())),
+            item(ItemAction::Sort {
+                column: 2,
+                direction: SortDirection::Descending,
+            }),
+            item(ItemAction::Need {
+                first: 900,
+                count: 100,
+            }),
+            item(ItemAction::Back),
+            Event::Item(ItemIntent {
+                screen_id: "s".into(),
+                revision: None,
+                widget: "t".into(),
+                action: ItemAction::Back,
+            }),
+        ];
+        for event in events {
+            let json = encode_event(&event).unwrap();
+            assert_eq!(decode_event(&json).unwrap(), event, "{json}");
+            let value: Value = serde_json::from_str(&json).unwrap();
+            let errors: Vec<String> = validator
+                .iter_errors(&value)
+                .map(|e| e.to_string())
+                .collect();
+            assert!(errors.is_empty(), "{json}: {errors:#?}");
+        }
+    }
+
+    #[test]
+    fn the_wire_form_is_stable() {
+        assert_eq!(
+            encode_event(&item(ItemAction::Activate("/home".into()))).unwrap(),
+            r#"{"type":"item","version":"manyui-intent/1","screen_id":"s","revision":3,"widget":"map","action":{"type":"activate","item":"/home"}}"#
+        );
+        assert_eq!(
+            encode_event(&Event::Choice(Select {
+                screen_id: "s".into(),
+                choice_id: "ok".into()
+            }))
+            .unwrap(),
+            r#"{"type":"choice","version":"manyui-intent/1","screen_id":"s","choice":"ok"}"#
+        );
+    }
+
+    #[test]
+    fn malformed_events_are_refused() {
+        assert_eq!(decode_event("{}").unwrap_err().code(), "version");
+        let unknown = r#"{"type":"item","version":"manyui-intent/1","screen_id":"s","widget":"m","action":{"type":"delete","item":"x"}}"#;
+        assert_eq!(decode_event(unknown).unwrap_err().code(), "json.shape");
+        let extra = r#"{"type":"choice","version":"manyui-intent/1","screen_id":"s","choice":"ok","force":true}"#;
+        assert_eq!(decode_event(extra).unwrap_err().code(), "json.shape");
+        assert_eq!(
+            encode_event(&item(ItemAction::Need {
+                first: u64::MAX,
+                count: 1
+            }))
+            .unwrap_err()
+            .code(),
+            "unsafe-integer"
+        );
+    }
+}

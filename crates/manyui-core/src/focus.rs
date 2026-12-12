@@ -244,6 +244,29 @@ impl ListFocus {
         Some(intent)
     }
 
+    /// Focus `item` by pointer (a click or tap on its row) and select it.
+    /// Returns the select intent, checked against `document`; `None` when
+    /// the item is not held or is focused already. Like a key, it is not
+    /// activated until drawn (`shown`).
+    pub fn focus(&mut self, document: &Document, item: &str) -> Option<ItemIntent> {
+        let rows = Rows::of(document, &self.widget)?;
+        let position = rows.position_of(item)?;
+        if self.item.as_deref() == Some(item) {
+            return None;
+        }
+        let intent = ItemIntent {
+            screen_id: document.screen_id().to_owned(),
+            revision: document.revision(),
+            widget: self.widget.clone(),
+            action: ItemAction::Select(item.to_owned()),
+        };
+        document.check_item_intent(&intent).ok()?;
+        self.item = Some(item.to_owned());
+        self.position = Some(position);
+        self.pending = None;
+        Some(intent)
+    }
+
     fn action(&mut self, rows: &Rows<'_>, key: ListKey, page: u64) -> Option<ItemAction> {
         if rows.total == 0 {
             return None;
@@ -446,6 +469,25 @@ impl TileFocus {
             }
         }
         self.host = host;
+    }
+
+    /// Select `item` by pointer (a click or tap on its tile, or the tile
+    /// under a gesture's centre). Returns the select intent, checked against
+    /// `document`; `None` when it is not a tile or is selected already. Like
+    /// a key, it is not activated until drawn (`shown`).
+    pub fn select(&mut self, document: &Document, item: &str) -> Option<ItemIntent> {
+        if self.item.as_deref() == Some(item) {
+            return None;
+        }
+        let intent = ItemIntent {
+            screen_id: document.screen_id().to_owned(),
+            revision: document.revision(),
+            widget: self.widget.clone(),
+            action: ItemAction::Select(item.to_owned()),
+        };
+        document.check_item_intent(&intent).ok()?;
+        self.item = Some(item.to_owned());
+        Some(intent)
     }
 
     /// Apply one key; returns the intent, already checked against
@@ -1007,6 +1049,46 @@ mod tests {
         assert_eq!(
             action(tile.handle(&next, TileKey::Activate)),
             Some(ItemAction::Activate("a".into()))
+        );
+    }
+
+    #[test]
+    fn a_pointer_selects_a_held_row_or_tile_and_activates_only_once_drawn() {
+        let document = flat(0, 10, 1000, 1);
+        let mut focus = ListFocus::new(&document, "t").unwrap();
+        focus.shown();
+        assert_eq!(
+            action(focus.focus(&document, "r4")),
+            Some(ItemAction::Select("r4".into()))
+        );
+        assert_eq!(focus.position(), Some(4));
+        // Already focused, or not held: nothing.
+        assert_eq!(focus.focus(&document, "r4"), None);
+        assert_eq!(focus.focus(&document, "r500"), None);
+        assert_eq!(focus.focused_item(), Some("r4"));
+        // A double click's second click before the draw: not activated.
+        assert_eq!(focus.handle(&document, ListKey::Activate, 5), None);
+        focus.shown();
+        assert_eq!(
+            action(focus.handle(&document, ListKey::Activate, 5)),
+            Some(ItemAction::Activate("r4".into()))
+        );
+
+        let document = tiles(Some("a"), 1);
+        let mut tile = TileFocus::new(&document, "map").unwrap();
+        tile.shown();
+        assert_eq!(
+            action(tile.select(&document, "d")),
+            Some(ItemAction::Select("d".into()))
+        );
+        assert_eq!(tile.select(&document, "d"), None);
+        assert_eq!(tile.select(&document, "nowhere"), None);
+        assert_eq!(tile.selected(), Some("d"));
+        assert_eq!(tile.handle(&document, TileKey::Activate), None);
+        tile.shown();
+        assert_eq!(
+            action(tile.handle(&document, TileKey::Activate)),
+            Some(ItemAction::Activate("d".into()))
         );
     }
 }

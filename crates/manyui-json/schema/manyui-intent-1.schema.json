@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:manyui:manyui-intent:1",
+  "title": "manyui-intent/1",
+  "description": "An event a ManyUI adapter gives its host: a choice made, or an action on an item of a tree, table or tiles (MUI-027). It executes nothing. The host checks it against the document it showed (same screen_id, same revision, an item that document holds) and rejects it otherwise, never applying it to another screen, revision or item (MUI-003).",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": "manyui-intent/1"
+        },
+        "type": {
+          "const": "choice"
+        },
+        "screen_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "choice": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "version",
+        "type",
+        "screen_id",
+        "choice"
+      ],
+      "additionalProperties": false,
+      "description": "A choice was made."
+    },
+    {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": "manyui-intent/1"
+        },
+        "type": {
+          "const": "item"
+        },
+        "screen_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "The revision shown when the intent was made; absent for a document without revisions."
+        },
+        "widget": {
+          "type": "string",
+          "minLength": 1
+        },
+        "action": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "select"
+                },
+                "item": {
+                  "$ref": "#/$defs/itemId"
+                }
+              },
+              "required": [
+                "type",
+                "item"
+              ],
+              "additionalProperties": false,
+              "description": "Focus reached an item."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "activate"
+                },
+                "item": {
+                  "$ref": "#/$defs/itemId"
+                }
+              },
+              "required": [
+                "type",
+                "item"
+              ],
+              "additionalProperties": false,
+              "description": "Open an item: a directory, a frame (zoom in)."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "toggle"
+                },
+                "item": {
+                  "$ref": "#/$defs/itemId"
+                }
+              },
+              "required": [
+                "type",
+                "item"
+              ],
+              "additionalProperties": false,
+              "description": "Expand or collapse a tree row."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "parent"
+                },
+                "item": {
+                  "$ref": "#/$defs/itemId"
+                }
+              },
+              "required": [
+                "type",
+                "item"
+              ],
+              "additionalProperties": false,
+              "description": "Focus the parent of a tree row, which the window may not hold."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "sort"
+                },
+                "column": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "direction": {
+                  "enum": [
+                    "ascending",
+                    "descending"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "column",
+                "direction"
+              ],
+              "additionalProperties": false,
+              "description": "Sort a table by one column."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "need"
+                },
+                "first": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4096
+                }
+              },
+              "required": [
+                "type",
+                "first",
+                "count"
+              ],
+              "additionalProperties": false,
+              "description": "Rows first..first+count of a windowed tree or table are needed."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "back"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false,
+              "description": "Leave the current tiles level (zoom out)."
+            }
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "type",
+        "screen_id",
+        "widget",
+        "action"
+      ],
+      "additionalProperties": false,
+      "description": "An action on an item."
+    }
+  ],
+  "$defs": {
+    "itemId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "An opaque item ID of at most 8,192 bytes of UTF-8."
+    }
+  }
+}

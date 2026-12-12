@@ -29,6 +29,8 @@
 
 ### Added
 
+- `ListFocus::focus` and `TileFocus::select`: focus a row, or select a tile, by pointer (a click, a tap, a gesture's centre). Like keys, they emit a checked select intent and nothing is activated until drawn (MUI-029). Assisted-by: AI.
+- `manyui-json`: `manyui-intent/1`, a choice made or an action on an item as JSON, for a browser host's callback (`encode_event`, `decode_event`, `INTENT_SCHEMA`). Unknown members and actions are refused; integers stay within 2^53 − 1. Assisted-by: AI.
 - `manyui-json`, a new crate: `manyui-document/1`, public documents as JSON for hosts outside Rust (MUI-033).
   - `decode` reads a document and validates it with `manyui-core`. It refuses with a stable code (`json.syntax`, `version`, `on-screen-only`, `collection.duplicate-item-id`, ...), the widget and item IDs and, for malformed JSON, a position, never the document's text.
   - `encode` writes a document a Rust host built.

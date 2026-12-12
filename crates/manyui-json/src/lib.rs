@@ -8,6 +8,10 @@
 //! format is published as a JSON Schema (draft 2020-12), [`SCHEMA`], so that
 //! hosts can check their output in CI.
 //!
+//! What the adapter gives back, a choice made or an action on an item, is
+//! `manyui-intent/1`: [`encode_event`], [`decode_event`] and
+//! [`INTENT_SCHEMA`].
+//!
 //! On-screen-only content is never serialized (MUI-018): a `slot` is refused
 //! both ways. Integers stay within what a JavaScript number holds exactly
 //! ([`MAX_SAFE_INTEGER`]), and groups nest at most [`GROUP_DEPTH`] deep, so
@@ -867,6 +871,9 @@ fn window_to(window: &Window, widget: &str) -> Result<WindowJson, JsonError> {
         total: safe(window.total, Some(widget))?,
     })
 }
+
+mod intent;
+pub use intent::{decode_event, encode_event, Event, INTENT_SCHEMA, INTENT_VERSION};
 
 #[cfg(test)]
 mod tests;
