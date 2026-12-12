@@ -64,11 +64,14 @@ pub enum DocumentRenderError {
     /// paragraph text; nothing is written.
     UnsupportedControl,
     /// With numbered choices, a line that is not a choice reads like one
-    /// (`2) …`), so a typed number could seem to mean something else;
-    /// nothing is written.
+    /// (`2) …`), so a typed number could seem to mean something else, or a
+    /// document holds choices with a tree or table, or several trees or
+    /// tables, so a number could name two things (MUI-031); nothing is
+    /// written.
     AmbiguousChoice,
-    /// A widget this renderer does not draw yet (a tree, table or tiles);
-    /// nothing is written, never a partial view (MUI-010).
+    /// A widget this renderer does not draw (tiles: line mode shows their
+    /// equivalent tree or table on a screen of its own); nothing is written,
+    /// never a partial view (MUI-010).
     UnsupportedWidget,
 }
 
@@ -78,7 +81,8 @@ pub struct LineOptions<'a> {
     /// Number choices `1)`, `2)`… in document order, disabled ones included so
     /// that a number always names the same choice; hide choice IDs.
     pub numbered: bool,
-    /// The choice marked `>` (numbered layout only).
+    /// The choice, or the tree or table row (by item ID), marked `>`
+    /// (numbered layout only).
     pub focused_choice: Option<&'a str>,
     /// Terminal width for a QR code in a private view; `None` or too narrow
     /// writes its public fallback instead.
@@ -261,6 +265,7 @@ fn lay_out<'v>(
     }
     push(single(document.title())?.to_owned(), false, &mut lines);
     let mut number = 0;
+    let mut collections = 0;
     for (entry, footer) in document
         .display_entries()
         .into_iter()
@@ -339,9 +344,49 @@ fn lay_out<'v>(
                 false,
                 &mut lines,
             ),
-            Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. } => {
-                return Err(DocumentRenderError::UnsupportedWidget.into())
+            Widget::Tree {
+                columns,
+                rows,
+                window,
+                ancestors,
+                ..
+            } => {
+                collections += 1;
+                if !ancestors.is_empty() {
+                    let mut path = Vec::with_capacity(ancestors.len());
+                    for label in ancestors {
+                        path.push(single(label)?);
+                    }
+                    push(format!("{indent}{}", path.join(" > ")), false, &mut lines);
+                }
+                let rows = rows.iter().map(|row| {
+                    let marker = match (row.expandable, row.expanded) {
+                        (true, true) => "[-] ",
+                        (true, false) => "[+] ",
+                        (false, _) => "    ",
+                    };
+                    (
+                        row.id.as_str(),
+                        "  ".repeat(row.depth) + marker,
+                        &row.cells[..],
+                    )
+                });
+                collection_lines(&indent, columns, None, rows, *window, options, &mut lines)?
             }
+            Widget::Table {
+                columns,
+                sort,
+                rows,
+                window,
+                ..
+            } => {
+                collections += 1;
+                let rows = rows
+                    .iter()
+                    .map(|row| (row.id.as_str(), String::new(), &row.cells[..]));
+                collection_lines(&indent, columns, *sort, rows, *window, options, &mut lines)?
+            }
+            Widget::Tiles { .. } => return Err(DocumentRenderError::UnsupportedWidget.into()),
             Widget::Slot { id } => {
                 let content = view
                     .and_then(|view| view.slot(id))
@@ -381,6 +426,10 @@ fn lay_out<'v>(
         }
     }
     if options.numbered {
+        // A number must never name two things (MUI-031).
+        if collections > 1 || (collections == 1 && number > 0) {
+            return Err(DocumentRenderError::AmbiguousChoice.into());
+        }
         let ambiguous = lines.iter().any(|line| match line {
             Out::Line { text, choice } => !choice && looks_like_choice(text),
             Out::OnScreen { content, .. } => match content.expose_for_display() {
@@ -393,6 +442,121 @@ fn lay_out<'v>(
         }
     }
     Ok(lines)
+}
+
+/// The rows of a tree or table held in a document, numbered by absolute
+/// position (MUI-026, MUI-031), under a header line, columns aligned by
+/// character count, then the window as `[first-last/total]` when windowed.
+/// Each row comes as its item ID, a lead for its first cell (a tree's
+/// indentation and expansion marker) and its cells.
+fn collection_lines<'r, 'v>(
+    indent: &str,
+    columns: &[manyui_core::Column],
+    sort: Option<manyui_core::Sort>,
+    rows: impl ExactSizeIterator<Item = (&'r str, String, &'r [String])>,
+    window: Option<manyui_core::Window>,
+    options: &LineOptions<'_>,
+    lines: &mut Vec<Out<'v>>,
+) -> Result<(), DocumentRenderError> {
+    fn checked(text: &str) -> Result<&str, DocumentRenderError> {
+        if is_printable_line(text) {
+            Ok(text)
+        } else {
+            Err(DocumentRenderError::UnsupportedControl)
+        }
+    }
+    let offset = window.map_or(0, |window| window.offset);
+    let count = rows.len() as u64;
+    let last = offset + count;
+    let number_width = last.max(1).to_string().len();
+    let mut header = Vec::with_capacity(columns.len());
+    for (index, column) in columns.iter().enumerate() {
+        let mark = match sort {
+            Some(sort) if sort.column == index => match sort.direction {
+                manyui_core::SortDirection::Ascending => " ^",
+                manyui_core::SortDirection::Descending => " v",
+            },
+            _ => "",
+        };
+        header.push(format!("{}{mark}", checked(&column.header)?));
+    }
+    let mut body = Vec::with_capacity(rows.len());
+    for (position, (id, lead, cells)) in (offset + 1..).zip(rows) {
+        let mut texts = Vec::with_capacity(cells.len());
+        for (index, cell) in cells.iter().enumerate() {
+            let cell = checked(cell)?;
+            texts.push(if index == 0 {
+                format!("{lead}{cell}")
+            } else {
+                cell.to_owned()
+            });
+        }
+        body.push((position, id, texts));
+    }
+    let mut widths: Vec<usize> = header.iter().map(|text| text.chars().count()).collect();
+    for (_, _, texts) in &body {
+        for (width, text) in widths.iter_mut().zip(texts) {
+            *width = (*width).max(text.chars().count());
+        }
+    }
+    let align = |texts: &[String]| -> String {
+        let mut line = String::new();
+        for (index, ((text, width), column)) in texts.iter().zip(&widths).zip(columns).enumerate() {
+            if index > 0 {
+                line.push_str("  ");
+            }
+            let pad = " ".repeat(width - text.chars().count());
+            match column.align {
+                manyui_core::Align::Start => {
+                    line.push_str(text);
+                    line.push_str(&pad);
+                }
+                manyui_core::Align::End => {
+                    line.push_str(&pad);
+                    line.push_str(text);
+                }
+            }
+        }
+        line.trim_end().to_owned()
+    };
+    // Rows are numbered `n)` and, in a numbered layout, marked `>` when
+    // focused, as choices are; the header starts where cells start.
+    let focus_width = if options.numbered { 2 } else { 0 };
+    let lead_width = focus_width + number_width + 2;
+    if !columns.is_empty() {
+        let text = format!("{indent}{}{}", " ".repeat(lead_width), align(&header));
+        lines.push(Out::Line {
+            text: text.trim_end().to_owned(),
+            choice: false,
+        });
+    }
+    for (position, id, texts) in body {
+        let marker = match options.numbered {
+            true if options.focused_choice == Some(id) => "> ",
+            true => "  ",
+            false => "",
+        };
+        let text = format!(
+            "{indent}{marker}{position:>number_width$}) {}",
+            align(&texts)
+        );
+        lines.push(Out::Line {
+            text: text.trim_end().to_owned(),
+            choice: true,
+        });
+    }
+    if let Some(window) = window {
+        let text = if count == 0 {
+            format!("{indent}[0/{}]", window.total)
+        } else {
+            format!("{indent}[{}-{last}/{}]", offset + 1, window.total)
+        };
+        lines.push(Out::Line {
+            text,
+            choice: false,
+        });
+    }
+    Ok(())
 }
 
 fn write_lines(
@@ -741,25 +905,226 @@ mod tests {
         }
     }
 
-    #[test]
-    fn trees_tables_and_tiles_are_refused_until_drawn() {
-        let table = one(Widget::Table {
+    fn columns() -> Vec<manyui_core::Column> {
+        vec![
+            manyui_core::Column {
+                header: "Name".into(),
+                align: manyui_core::Align::Start,
+            },
+            manyui_core::Column {
+                header: "Size".into(),
+                align: manyui_core::Align::End,
+            },
+        ]
+    }
+
+    fn table_row(id: &str, name: &str, size: &str) -> manyui_core::TableRow {
+        manyui_core::TableRow {
+            id: id.into(),
+            cells: vec![name.into(), size.into()],
+        }
+    }
+
+    fn table(rows: Vec<manyui_core::TableRow>, window: Option<manyui_core::Window>) -> Widget {
+        Widget::Table {
             id: "t".into(),
-            columns: Vec::new(),
+            columns: columns(),
+            sort: Some(manyui_core::Sort {
+                column: 1,
+                direction: manyui_core::SortDirection::Descending,
+            }),
+            rows,
+            window,
+        }
+    }
+
+    #[test]
+    fn table_rows_are_numbered_by_absolute_position_with_aligned_columns() {
+        let document = one(table(
+            vec![
+                table_row("a", "alpha", "1 KiB"),
+                table_row("b", "beta", "12 MiB"),
+            ],
+            Some(manyui_core::Window {
+                offset: 9,
+                total: 120,
+            }),
+        ));
+        let options = LineOptions {
+            focused_choice: Some("b"),
+            ..numbered()
+        };
+        assert_eq!(
+            render_document_lines(&document, &Labels::english(), &options).unwrap(),
+            "T\n      Name   Size v\n  10) alpha   1 KiB\n> 11) beta   12 MiB\n[10-11/120]\n"
+        );
+        assert_eq!(
+            render_document(&document).unwrap(),
+            "T\n    Name   Size v\n10) alpha   1 KiB\n11) beta   12 MiB\n[10-11/120]\n"
+        );
+        let empty = one(table(
+            Vec::new(),
+            Some(manyui_core::Window {
+                offset: 0,
+                total: 0,
+            }),
+        ));
+        assert_eq!(
+            render_document_lines(&empty, &Labels::english(), &numbered()).unwrap(),
+            "T\n     Name  Size v\n[0/0]\n"
+        );
+    }
+
+    #[test]
+    fn tree_rows_show_depth_expansion_and_the_path_of_a_window() {
+        let row = |id: &str, depth, expandable, expanded, size: &str| manyui_core::TreeRow {
+            id: id.into(),
+            depth,
+            expandable,
+            expanded,
+            cells: vec![id.into(), size.into()],
+        };
+        let document = one(Widget::Tree {
+            id: "t".into(),
+            columns: columns(),
+            rows: vec![
+                row("docs", 2, true, true, "3 MiB"),
+                row("a.txt", 3, false, false, "1 MiB"),
+                row("pics", 2, true, false, "2 MiB"),
+            ],
+            window: Some(manyui_core::Window {
+                offset: 4,
+                total: 50,
+            }),
+            ancestors: vec!["home".into(), "alice".into()],
+        });
+        assert_eq!(
+            render_document_lines(&document, &Labels::english(), &numbered()).unwrap(),
+            concat!(
+                "T\n",
+                "home > alice\n",
+                "     Name              Size\n",
+                "  5)     [-] docs     3 MiB\n",
+                "  6)           a.txt  1 MiB\n",
+                "  7)     [+] pics     2 MiB\n",
+                "[5-7/50]\n",
+            )
+        );
+    }
+
+    #[test]
+    fn a_number_never_names_two_things() {
+        let choice = Widget::Choice(Choice {
+            id: "back".into(),
+            label: "Back".into(),
+            enabled: true,
+        });
+        let rows = || vec![table_row("a", "alpha", "1 KiB")];
+        let group = |children| {
+            one(Widget::Group {
+                id: "g".into(),
+                label: String::new(),
+                children,
+            })
+        };
+        let with_choice = group(vec![table(rows(), None), choice]);
+        let two = group(vec![
+            table(rows(), None),
+            Widget::Table {
+                id: "u".into(),
+                columns: columns(),
+                sort: None,
+                rows: rows(),
+                window: None,
+            },
+        ]);
+        for document in [&with_choice, &two] {
+            assert_eq!(
+                render_document_lines(document, &Labels::english(), &numbered()),
+                Err(DocumentRenderError::AmbiguousChoice)
+            );
+            // Choices named by ID and rows by position do not collide.
+            assert!(render_document(document).is_ok());
+        }
+        // A header that reads like a row number is refused too.
+        let mut fake = columns();
+        fake[0].header = "2) alpha".into();
+        let fake = one(Widget::Table {
+            id: "t".into(),
+            columns: fake,
             sort: None,
-            rows: Vec::new(),
+            rows: rows(),
             window: None,
+        });
+        assert_eq!(
+            render_document_lines(&fake, &Labels::english(), &numbered()),
+            Err(DocumentRenderError::AmbiguousChoice)
+        );
+    }
+
+    #[test]
+    fn every_cell_header_and_ancestor_is_checked() {
+        let bad = "a\u{202E}b";
+        let mut header = columns();
+        header[1].header = bad.into();
+        let documents = [
+            one(table(vec![table_row("a", bad, "1")], None)),
+            one(Widget::Table {
+                id: "t".into(),
+                columns: header,
+                sort: None,
+                rows: Vec::new(),
+                window: None,
+            }),
+            one(Widget::Tree {
+                id: "t".into(),
+                columns: columns(),
+                rows: vec![manyui_core::TreeRow {
+                    id: "x".into(),
+                    depth: 1,
+                    expandable: false,
+                    expanded: false,
+                    cells: vec!["x".into(), "1".into()],
+                }],
+                window: Some(manyui_core::Window {
+                    offset: 3,
+                    total: 9,
+                }),
+                ancestors: vec![bad.into()],
+            }),
+        ];
+        for document in &documents {
+            for options in [LineOptions::default(), numbered()] {
+                assert_eq!(
+                    render_document_lines(document, &Labels::english(), &options),
+                    Err(DocumentRenderError::UnsupportedControl)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tiles_are_refused_in_line_mode() {
+        let document = one(Widget::Group {
+            id: "g".into(),
+            label: String::new(),
+            children: vec![
+                table(vec![table_row("a", "alpha", "1 KiB")], None),
+                Widget::Tiles {
+                    id: "map".into(),
+                    equivalent: "t".into(),
+                    tiles: Vec::new(),
+                    selected: None,
+                    shading: manyui_core::Shading::Flat,
+                },
+            ],
         });
         for options in [LineOptions::default(), numbered()] {
             assert_eq!(
-                render_document_lines(&table, &Labels::english(), &options),
+                render_document_lines(&document, &Labels::english(), &options),
                 Err(DocumentRenderError::UnsupportedWidget)
             );
         }
-        assert_eq!(
-            render_document_with_labels(&table, &Labels::english()),
-            Err(DocumentRenderError::UnsupportedWidget)
-        );
     }
 
     #[test]

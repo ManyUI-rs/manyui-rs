@@ -16,6 +16,16 @@
 
 ### Added
 
+- Line-mode rendering of `Tree` and `Table` in `manyui-cli` (MUI-031):
+  - rows are numbered by absolute position (`offset + 1`…), numbers right-aligned, and marked `>` when focused in a numbered layout (`LineOptions::focused_choice` takes a row's item ID);
+  - a header line with the column headers, the sort column marked ` ^` (ascending) or ` v` (descending), so the direction is not shown by colour only (MUI-025);
+  - columns aligned by character count, start or end, two spaces apart;
+  - a tree's first cell is indented two spaces per depth after `[+]` (collapsed), `[-]` (expanded) or blanks (leaf);
+  - a windowed tree's ancestors print as a path header (`home > alice`), and a window as `[first-last/total]`;
+  - every header, cell and ancestor is checked like any printed line.
+  - In a numbered layout a document holding choices together with a tree or table, or several trees or tables, is refused (`AmbiguousChoice`), so a number never names two things.
+  - `Tiles` stay `UnsupportedWidget` in line mode.
+  - The Installer goldens are unchanged. Assisted-by: AI.
 - Core types and validation for MUI-024 to MUI-030 (stage 2, first part):
   - `Widget::Tree`, `Widget::Table` and `Widget::Tiles`, with `Column`/`Align`, `Sort`, `TreeRow`, `TableRow`, `Window`, `Tile`, `Tone` and `Shading`.
   - Validation, which reports `DocumentError::InvalidCollection { widget, item, problem }`, checks:
