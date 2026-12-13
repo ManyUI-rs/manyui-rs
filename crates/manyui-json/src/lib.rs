@@ -17,8 +17,9 @@
 //! ([`MAX_SAFE_INTEGER`]), and groups nest at most [`GROUP_DEPTH`] deep, so
 //! that every document [`encode`] writes, [`decode`] reads back.
 use manyui_core::{
-    Align, CheckState, Choice, Column, Document, DocumentError, FieldValue, Shading, Sort,
-    SortDirection, StepState, TableRow, Tile, Tone, TreeRow, Widget, Window,
+    Align, CheckState, Choice, Column, ControlProblem, Document, DocumentError, FieldValue,
+    FilterOption, LinkTarget, Shading, Sort, SortDirection, StatusTone, StepState, TableRow, Tile,
+    Tone, TreeRow, Widget, Window,
 };
 use serde::{Deserialize, Serialize};
 
@@ -106,6 +107,20 @@ impl From<DocumentError> for JsonError {
             DocumentError::ChoiceInFooter => Self::new("choice-in-footer"),
             DocumentError::CollectionInFooter => Self::new("collection-in-footer"),
             DocumentError::RevisionBackwards => Self::new("revision-backwards"),
+            DocumentError::ControlInFooter => Self::new("control-in-footer"),
+            DocumentError::UntrustedInFooter => Self::new("untrusted-in-footer"),
+            DocumentError::InvalidLink { widget } => Self::widget("link", &widget),
+            DocumentError::InvalidControl { widget, problem } => Self::widget(
+                match problem {
+                    ControlProblem::AppliesTo => "control.applies-to",
+                    ControlProblem::OptionId => "control.option-id",
+                    ControlProblem::Selection => "control.selection",
+                },
+                &widget,
+            ),
+            DocumentError::UntrustedColumn { widget, .. } => {
+                Self::widget("untrusted-column", &widget)
+            }
             DocumentError::InvalidCollection {
                 widget,
                 item,
@@ -180,6 +195,10 @@ pub fn decode(json: &str) -> Result<Document, JsonError> {
     if let Some(revision) = document.revision {
         built = built.with_revision(safe(revision, None)?);
     }
+    for mark in document.untrusted_columns {
+        let column = count(mark.column, &mark.widget)?;
+        built = built.with_untrusted_column(&mark.widget, column)?;
+    }
     Ok(built)
 }
 
@@ -200,6 +219,16 @@ pub fn encode(document: &Document) -> Result<String, JsonError> {
             .iter()
             .map(|widget| widget_to(widget, 1))
             .collect::<Result<_, _>>()?,
+        untrusted_columns: document
+            .untrusted_columns()
+            .iter()
+            .map(|(widget, column)| {
+                Ok(UntrustedColumnJson {
+                    column: narrow(*column, widget)?,
+                    widget: widget.clone(),
+                })
+            })
+            .collect::<Result<_, JsonError>>()?,
     };
     serde_json::to_string(&json).map_err(json_error)
 }
@@ -229,6 +258,16 @@ struct DocumentJson {
     root: WidgetJson,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     footer: Vec<WidgetJson>,
+    /// Untrusted columns (MUI-046), absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    untrusted_columns: Vec<UntrustedColumnJson>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UntrustedColumnJson {
+    widget: String,
+    column: u32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -324,6 +363,60 @@ enum WidgetJson {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         fallback: String,
     },
+    Link {
+        id: String,
+        label: String,
+        target: LinkTargetJson,
+    },
+    Status {
+        id: String,
+        label: String,
+        value: String,
+        tone: StatusToneJson,
+    },
+    Filter {
+        id: String,
+        applies_to: String,
+        label: String,
+        options: Vec<FilterOptionJson>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        selected: Option<String>,
+    },
+    Pager {
+        id: String,
+        applies_to: String,
+        label: String,
+        previous: bool,
+        next: bool,
+    },
+    Untrusted {
+        id: String,
+        label: String,
+        lines: Vec<String>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LinkTargetJson {
+    Route(String),
+    External(String),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StatusToneJson {
+    Neutral,
+    Positive,
+    Caution,
+    Critical,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilterOptionJson {
+    id: String,
+    label: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -639,6 +732,63 @@ fn widget_from(json: WidgetJson, depth: usize) -> Result<Widget, JsonError> {
                 id,
             }
         }
+        WidgetJson::Link { id, label, target } => Widget::Link {
+            id,
+            label,
+            target: match target {
+                LinkTargetJson::Route(route) => LinkTarget::Route(route),
+                LinkTargetJson::External(url) => LinkTarget::External(url),
+            },
+        },
+        WidgetJson::Status {
+            id,
+            label,
+            value,
+            tone,
+        } => Widget::Status {
+            id,
+            label,
+            value,
+            tone: match tone {
+                StatusToneJson::Neutral => StatusTone::Neutral,
+                StatusToneJson::Positive => StatusTone::Positive,
+                StatusToneJson::Caution => StatusTone::Caution,
+                StatusToneJson::Critical => StatusTone::Critical,
+            },
+        },
+        WidgetJson::Filter {
+            id,
+            applies_to,
+            label,
+            options,
+            selected,
+        } => Widget::Filter {
+            id,
+            applies_to,
+            label,
+            options: options
+                .into_iter()
+                .map(|option| FilterOption {
+                    id: option.id,
+                    label: option.label,
+                })
+                .collect(),
+            selected,
+        },
+        WidgetJson::Pager {
+            id,
+            applies_to,
+            label,
+            previous,
+            next,
+        } => Widget::Pager {
+            id,
+            applies_to,
+            label,
+            previous,
+            next,
+        },
+        WidgetJson::Untrusted { id, label, lines } => Widget::Untrusted { id, label, lines },
     })
 }
 
@@ -851,6 +1001,67 @@ fn widget_to(widget: &Widget, depth: usize) -> Result<WidgetJson, JsonError> {
             },
             fallback: fallback.clone(),
             id: id.clone(),
+        },
+        Widget::Link { id, label, target } => WidgetJson::Link {
+            id: id.clone(),
+            label: label.clone(),
+            target: match target {
+                LinkTarget::Route(route) => LinkTargetJson::Route(route.clone()),
+                LinkTarget::External(url) => LinkTargetJson::External(url.clone()),
+            },
+        },
+        Widget::Status {
+            id,
+            label,
+            value,
+            tone,
+        } => WidgetJson::Status {
+            id: id.clone(),
+            label: label.clone(),
+            value: value.clone(),
+            tone: match tone {
+                StatusTone::Neutral => StatusToneJson::Neutral,
+                StatusTone::Positive => StatusToneJson::Positive,
+                StatusTone::Caution => StatusToneJson::Caution,
+                StatusTone::Critical => StatusToneJson::Critical,
+            },
+        },
+        Widget::Filter {
+            id,
+            applies_to,
+            label,
+            options,
+            selected,
+        } => WidgetJson::Filter {
+            id: id.clone(),
+            applies_to: applies_to.clone(),
+            label: label.clone(),
+            options: options
+                .iter()
+                .map(|option| FilterOptionJson {
+                    id: option.id.clone(),
+                    label: option.label.clone(),
+                })
+                .collect(),
+            selected: selected.clone(),
+        },
+        Widget::Pager {
+            id,
+            applies_to,
+            label,
+            previous,
+            next,
+        } => WidgetJson::Pager {
+            id: id.clone(),
+            applies_to: applies_to.clone(),
+            label: label.clone(),
+            previous: *previous,
+            next: *next,
+        },
+        Widget::Untrusted { id, label, lines } => WidgetJson::Untrusted {
+            id: id.clone(),
+            label: label.clone(),
+            lines: lines.clone(),
         },
     })
 }

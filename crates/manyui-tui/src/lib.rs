@@ -207,6 +207,10 @@ pub fn render_document_with_labels(
     if area.height < 3 || area.width < 3 {
         return Err(RenderError::AreaTooSmall);
     }
+    // Untrusted columns are not drawn yet (MUI-046): refused whole.
+    if !document.untrusted_columns().is_empty() {
+        return Err(RenderError::UnsupportedWidget);
+    }
     let presentation = Presentation::new(*labels);
     let entries = document.display_entries();
     let footer_entries = document.footer_entries();
@@ -413,6 +417,9 @@ mod tests {
             pending: "en attente",
             unavailable: "indisponible",
             warning: "Attention",
+            caution: "à surveiller",
+            critical: "critique",
+            untrusted: "non vérifié",
         };
         let doc = Document::new(
             "screen".into(),
@@ -519,5 +526,96 @@ mod tests {
                 );
             })
             .unwrap();
+    }
+
+    /// One document per console widget (MUI-046), and one with an
+    /// untrusted column: none is drawn yet.
+    fn console_documents() -> Vec<Document> {
+        use manyui_core::{Align, Column, FilterOption, LinkTarget, StatusTone, TableRow, Widget};
+        let table = || Widget::Table {
+            id: "t".into(),
+            columns: vec![Column {
+                header: "Secret header".into(),
+                align: Align::Start,
+            }],
+            sort: None,
+            rows: vec![TableRow {
+                id: "r".into(),
+                cells: vec!["secret cell".into()],
+            }],
+            window: None,
+            focused: None,
+        };
+        let with = |widget: Widget| {
+            Document::new(
+                "s".into(),
+                "T".into(),
+                Widget::Group {
+                    id: "g".into(),
+                    label: String::new(),
+                    children: vec![table(), widget],
+                },
+            )
+            .unwrap()
+        };
+        vec![
+            with(Widget::Link {
+                id: "l".into(),
+                label: "secret".into(),
+                target: LinkTarget::Route("x".into()),
+            }),
+            with(Widget::Status {
+                id: "st".into(),
+                label: "secret".into(),
+                value: "v".into(),
+                tone: StatusTone::Neutral,
+            }),
+            with(Widget::Filter {
+                id: "f".into(),
+                applies_to: "t".into(),
+                label: "secret".into(),
+                options: vec![FilterOption {
+                    id: "o".into(),
+                    label: "O".into(),
+                }],
+                selected: None,
+            }),
+            with(Widget::Pager {
+                id: "p".into(),
+                applies_to: "t".into(),
+                label: "secret".into(),
+                previous: false,
+                next: true,
+            }),
+            with(Widget::Untrusted {
+                id: "u".into(),
+                label: "secret".into(),
+                lines: vec!["x".into()],
+            }),
+            Document::new("s".into(), "T".into(), table())
+                .unwrap()
+                .with_untrusted_column("t", 0)
+                .unwrap(),
+        ]
+    }
+
+    #[test]
+    fn console_widgets_are_refused_whole_until_drawn() {
+        for document in console_documents() {
+            let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+            let mut result = Ok(());
+            terminal
+                .draw(|frame| result = render_document(frame, frame.area(), &document, None))
+                .unwrap();
+            assert_eq!(result, Err(RenderError::UnsupportedWidget));
+            let drawn: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(!drawn.contains("secret"), "{drawn}");
+        }
     }
 }

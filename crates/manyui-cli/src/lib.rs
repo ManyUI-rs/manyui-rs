@@ -70,8 +70,10 @@ pub enum DocumentRenderError {
     /// written.
     AmbiguousChoice,
     /// A widget this renderer does not draw; nothing is written, never a
-    /// partial view (MUI-010). Line mode draws every widget today: tiles are
-    /// replaced by their fallback line, and their equivalent lists the items.
+    /// partial view (MUI-010). Tiles are replaced by their fallback line,
+    /// and their equivalent lists the items. The console widgets (links,
+    /// statuses, filters, pagers, untrusted text and columns, MUI-046) are
+    /// refused until line mode draws them.
     UnsupportedWidget,
 }
 
@@ -229,6 +231,10 @@ fn lay_out<'v>(
             Err(DocumentRenderError::UnsupportedControl)
         }
     }
+    // Untrusted columns are not drawn yet (MUI-046): refused whole.
+    if !document.untrusted_columns().is_empty() {
+        return Err(DocumentRenderError::UnsupportedWidget.into());
+    }
     let mut lines = Vec::new();
     let push = |text: String, choice: bool, lines: &mut Vec<Out<'v>>| {
         lines.push(Out::Line { text, choice });
@@ -369,6 +375,13 @@ fn lay_out<'v>(
                     push(format!("{indent}{}", single(fallback)?), false, &mut lines)
                 }
             }
+            // Console widgets are not drawn yet (MUI-046): refused whole,
+            // naming no content.
+            Widget::Link { .. }
+            | Widget::Status { .. }
+            | Widget::Filter { .. }
+            | Widget::Pager { .. }
+            | Widget::Untrusted { .. } => return Err(DocumentRenderError::UnsupportedWidget.into()),
             Widget::Slot { id } => {
                 let content = view
                     .and_then(|view| view.slot(id))
@@ -1258,6 +1271,9 @@ mod tests {
             pending: "en attente",
             unavailable: "indisponible",
             warning: "Attention",
+            caution: "à surveiller",
+            critical: "critique",
+            untrusted: "non vérifié",
         };
         let doc = Document::new(
             "s".into(),
@@ -1306,5 +1322,86 @@ mod tests {
         )
         .unwrap();
         assert_eq!(render_document_with_labels(&doc, &labels).unwrap(), "Informations\nRésultats\n  Nom: Produit\n  Révision: inconnu\n  Profil: absent\n  A: réussi\n  B: échoué\n  C: ignoré\n  D: en attente\n");
+    }
+
+    /// One document per console widget (MUI-046), and one with an
+    /// untrusted column: none is drawn yet.
+    fn console_documents() -> Vec<Document> {
+        use manyui_core::{Align, Column, FilterOption, LinkTarget, StatusTone, TableRow, Widget};
+        let table = || Widget::Table {
+            id: "t".into(),
+            columns: vec![Column {
+                header: "Secret header".into(),
+                align: Align::Start,
+            }],
+            sort: None,
+            rows: vec![TableRow {
+                id: "r".into(),
+                cells: vec!["secret cell".into()],
+            }],
+            window: None,
+            focused: None,
+        };
+        let with = |widget: Widget| {
+            Document::new(
+                "s".into(),
+                "T".into(),
+                Widget::Group {
+                    id: "g".into(),
+                    label: String::new(),
+                    children: vec![table(), widget],
+                },
+            )
+            .unwrap()
+        };
+        vec![
+            with(Widget::Link {
+                id: "l".into(),
+                label: "secret".into(),
+                target: LinkTarget::Route("x".into()),
+            }),
+            with(Widget::Status {
+                id: "st".into(),
+                label: "secret".into(),
+                value: "v".into(),
+                tone: StatusTone::Neutral,
+            }),
+            with(Widget::Filter {
+                id: "f".into(),
+                applies_to: "t".into(),
+                label: "secret".into(),
+                options: vec![FilterOption {
+                    id: "o".into(),
+                    label: "O".into(),
+                }],
+                selected: None,
+            }),
+            with(Widget::Pager {
+                id: "p".into(),
+                applies_to: "t".into(),
+                label: "secret".into(),
+                previous: false,
+                next: true,
+            }),
+            with(Widget::Untrusted {
+                id: "u".into(),
+                label: "secret".into(),
+                lines: vec!["x".into()],
+            }),
+            Document::new("s".into(), "T".into(), table())
+                .unwrap()
+                .with_untrusted_column("t", 0)
+                .unwrap(),
+        ]
+    }
+
+    #[test]
+    fn console_widgets_are_refused_whole_until_drawn() {
+        for document in console_documents() {
+            assert_eq!(
+                render_document(&document),
+                Err(DocumentRenderError::UnsupportedWidget)
+            );
+        }
     }
 }

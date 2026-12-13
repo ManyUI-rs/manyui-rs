@@ -31,6 +31,19 @@
 
 ### Added
 
+- Console widgets in `manyui-core` and `manyui-document/1` (MUI-046, reviewed by Installer and AgentConsole), as new variants only. Documents that use none of them keep their construction, equality, `Debug`, JSON, line output and TUI output byte-identical, and Installer's goldens are unchanged.
+  - The new widgets are `Widget::Link`, `Status`, `Filter`, `Pager` and `Untrusted`.
+    - A `Link` points either to a route, followed with `ItemAction::Follow`, or to an external URL. External URLs must be `http` or `https`, printable ASCII, with no `@` in the authority.
+    - A `Status` has a `StatusTone`. The `caution` and `critical` tones are named in text, so they survive without colour.
+    - A `Filter` offers one choice among options, through `ItemAction::Filter`. A `Pager` moves by the product's cursor through `ItemAction::Page`, and the cursor never enters the document.
+    - `Untrusted` holds untrusted lines.
+  - `Document::with_untrusted_column` marks a tree or table column as untrusted. The mark appears in `Debug` and JSON (`untrusted_columns`) only when present.
+  - `escape_untrusted` escapes by Unicode category (Cc, Cf, Zl, Zp; Unicode 15.0.0), with short names such as `<ESC>` and `<U+XXXX>` for the rest. A literal `<` is written `<<`.
+  - Links, filters, pagers and untrusted text cannot appear in a footer.
+  - Three new `Labels` fields: `caution`, `critical` and `untrusted`. Code that builds `Labels` without `..Labels::english()` must add them.
+  - Line mode and the TUI refuse these widgets and untrusted columns whole (`UnsupportedWidget`) until they draw them. Every adapter must refuse a document with `untrusted_columns` (`UnsupportedWidget`) until it draws them. No type forces it to, so this is a condition of the `manyui-slint` and `web` bumps (Installer).
+  - A filter with no `selected` has nothing chosen yet. "All" is the product's own option, and no intent clears a filter.
+  - The Installer goldens are now pinned to installer df5e048, at or after 2bdf488 as Installer requires. Only the recovery key's QR rows changed, because of installer SEC-005. Assisted-by: AI.
 - `manyui-app`, from AgentConsole's review:
   - `Route` refuses a leading `/`, dot segments (also `%2e`), encoded slashes, backslashes and percents in its path, and spaces, backslashes and `#`, so that a link built from a route (often product data, or a crafted URL) stays under the console's base. Engines treat routes as untrusted.
   - `export_engine!` allocates call buffers as boxed slices and refuses calls above `json::MAX_CALL_BYTES` (16 MiB).

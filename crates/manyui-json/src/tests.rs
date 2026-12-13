@@ -365,6 +365,183 @@ fn a_footer_refuses_choices() {
     assert_eq!(refused(&value).code(), "choice-in-footer");
 }
 
+/// The console widgets (MUI-046), and an untrusted column.
+fn console() -> Document {
+    let table = Widget::Table {
+        id: "events".into(),
+        columns: vec![
+            Column {
+                header: "Kind".into(),
+                align: Align::Start,
+            },
+            Column {
+                header: "Message".into(),
+                align: Align::Start,
+            },
+        ],
+        sort: None,
+        rows: vec![TableRow {
+            id: "e1".into(),
+            cells: vec!["Drain".into(), "worker said \u{1B}[2J".into()],
+        }],
+        window: None,
+        focused: None,
+    };
+    let root = Widget::Group {
+        id: "page".into(),
+        label: "Node n1".into(),
+        children: vec![
+            Widget::Link {
+                id: "back".into(),
+                label: "Nodes".into(),
+                target: LinkTarget::Route("nodes".into()),
+            },
+            Widget::Link {
+                id: "docs".into(),
+                label: "Documentation".into(),
+                target: LinkTarget::External("https://example.org/docs?a=1#b".into()),
+            },
+            Widget::Status {
+                id: "phase".into(),
+                label: "Phase".into(),
+                value: "Draining".into(),
+                tone: StatusTone::Caution,
+            },
+            Widget::Filter {
+                id: "kind".into(),
+                applies_to: "events".into(),
+                label: "Kind".into(),
+                options: vec![
+                    FilterOption {
+                        id: "drain".into(),
+                        label: "Drain".into(),
+                    },
+                    FilterOption {
+                        id: "power".into(),
+                        label: "Power".into(),
+                    },
+                ],
+                selected: Some("drain".into()),
+            },
+            Widget::Filter {
+                id: "size".into(),
+                applies_to: "events".into(),
+                label: "Per page".into(),
+                options: vec![FilterOption {
+                    id: "50".into(),
+                    label: "50".into(),
+                }],
+                selected: None,
+            },
+            table,
+            Widget::Pager {
+                id: "pages".into(),
+                applies_to: "events".into(),
+                label: "Events 51 to 100".into(),
+                previous: true,
+                next: false,
+            },
+            Widget::Untrusted {
+                id: "log".into(),
+                label: "Run log".into(),
+                lines: vec!["\u{1B}]0;owned\u{7}".into(), "<ESC>".into()],
+            },
+        ],
+    };
+    Document::new("node-n1".into(), "Node".into(), root)
+        .unwrap()
+        .with_footer(vec![Widget::Status {
+            id: "conn".into(),
+            label: "Stream".into(),
+            value: "live".into(),
+            tone: StatusTone::Positive,
+        }])
+        .unwrap()
+        .with_untrusted_column("events", 1)
+        .unwrap()
+}
+
+#[test]
+fn console_widgets_round_trip_and_match_the_schema() {
+    let document = console();
+    let json = encode(&document).unwrap();
+    assert_eq!(decode(&json).unwrap(), document);
+    let value: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        value["untrusted_columns"],
+        json!([{"widget": "events", "column": 1}])
+    );
+    assert_eq!(
+        value["root"]["children"][0]["target"],
+        json!({"route": "nodes"})
+    );
+    let errors: Vec<String> = validator()
+        .iter_errors(&value)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
+#[test]
+fn a_document_without_console_widgets_has_no_new_member() {
+    let json = encode(&everything()).unwrap();
+    assert!(!json.contains("untrusted"), "{json}");
+}
+
+#[test]
+fn console_widgets_are_refused_when_invalid() {
+    let link =
+        |url: &str| json!({"type": "link", "id": "l", "label": "L", "target": {"external": url}});
+    for url in [
+        "https://good.example@evil.example/",
+        "javascript:alert(1)",
+        "https://",
+        "https://exa mple.org",
+        "https://exämple.org",
+        "https://a.example/\\b",
+    ] {
+        assert_eq!(refused(&document_with(link(url))).code(), "link", "{url}");
+    }
+    let route = json!({"type": "link", "id": "l", "label": "L", "target": {"route": "a\u{202E}b"}});
+    assert_eq!(refused(&document_with(route)).code(), "link");
+    let pager = json!({"type": "pager", "id": "p", "applies_to": "nothing", "label": "1", "previous": false, "next": true});
+    let error = refused(&document_with(pager));
+    assert_eq!(
+        (error.code(), error.widget_id()),
+        ("control.applies-to", Some("p"))
+    );
+    let table = json!({"type": "table", "id": "t", "columns": [], "rows": []});
+    let filter = |options: Value, selected: Value| {
+        let mut filter = json!({"type": "filter", "id": "f", "applies_to": "t", "label": "F", "options": options});
+        if !selected.is_null() {
+            filter["selected"] = selected;
+        }
+        document_with(
+            json!({"type": "group", "id": "g", "label": "", "children": [table.clone(), filter]}),
+        )
+    };
+    let twice = json!([{"id": "a", "label": "A"}, {"id": "a", "label": "B"}]);
+    assert_eq!(
+        refused(&filter(twice, Value::Null)).code(),
+        "control.option-id"
+    );
+    let one = json!([{"id": "a", "label": "A"}]);
+    assert_eq!(
+        refused(&filter(one.clone(), json!("b"))).code(),
+        "control.selection"
+    );
+    assert!(decode(&filter(one, json!("a")).to_string()).is_ok());
+    let mut value = document_with(json!({"type": "text", "id": "t", "text": "x"}));
+    value["footer"] =
+        json!([{"type": "untrusted", "id": "u", "label": "Note", "lines": ["Enter to confirm"]}]);
+    assert_eq!(refused(&value).code(), "untrusted-in-footer");
+    value["footer"] = json!([{"type": "link", "id": "l", "label": "L", "target": {"route": "x"}}]);
+    assert_eq!(refused(&value).code(), "control-in-footer");
+    let mut value = document_with(json!({"type": "text", "id": "t", "text": "x"}));
+    value["untrusted_columns"] = json!([{"widget": "t", "column": 0}]);
+    assert_eq!(refused(&value).code(), "untrusted-column");
+}
+
 #[test]
 fn the_schema_follows_the_core_limits() {
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
@@ -421,6 +598,10 @@ mod events {
                 count: 100,
             }),
             item(ItemAction::Back),
+            item(ItemAction::Follow),
+            item(ItemAction::Filter("drain".into())),
+            item(ItemAction::Page(manyui_core::PageStep::Previous)),
+            item(ItemAction::Page(manyui_core::PageStep::Next)),
             Event::Item(ItemIntent {
                 screen_id: "s".into(),
                 revision: None,

@@ -3,7 +3,7 @@
 //! here executes anything: the host checks each event against the document
 //! it showed (`Interaction::select`, `Document::check_item_intent`) and
 //! decides.
-use manyui_core::{ItemAction, ItemIntent, Select, SortDirection};
+use manyui_core::{ItemAction, ItemIntent, PageStep, Select, SortDirection};
 use serde::{Deserialize, Serialize};
 
 use crate::{json_error, safe, JsonError};
@@ -51,6 +51,16 @@ enum ActionJson {
     Sort { column: u32, direction: Direction },
     Need { first: u64, count: u32 },
     Back,
+    Follow,
+    Filter { option: String },
+    Page { step: StepJson },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StepJson {
+    Previous,
+    Next,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -95,6 +105,16 @@ pub fn encode_event(event: &Event) -> Result<String, JsonError> {
                         count: *count,
                     },
                     ItemAction::Back => ActionJson::Back,
+                    ItemAction::Follow => ActionJson::Follow,
+                    ItemAction::Filter(option) => ActionJson::Filter {
+                        option: option.clone(),
+                    },
+                    ItemAction::Page(step) => ActionJson::Page {
+                        step: match step {
+                            PageStep::Previous => StepJson::Previous,
+                            PageStep::Next => StepJson::Next,
+                        },
+                    },
                 },
             }
         }
@@ -149,6 +169,12 @@ pub fn decode_event(json: &str) -> Result<Event, JsonError> {
                     count,
                 },
                 ActionJson::Back => ItemAction::Back,
+                ActionJson::Follow => ItemAction::Follow,
+                ActionJson::Filter { option } => ItemAction::Filter(option),
+                ActionJson::Page { step } => ItemAction::Page(match step {
+                    StepJson::Previous => PageStep::Previous,
+                    StepJson::Next => PageStep::Next,
+                }),
             };
             Event::Item(ItemIntent {
                 screen_id,

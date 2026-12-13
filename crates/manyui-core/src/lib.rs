@@ -8,6 +8,7 @@ mod focus;
 mod intent;
 mod layout;
 mod on_screen;
+mod untrusted;
 
 pub use collections::{
     Align, CollectionProblem, Column, Shading, Sort, SortDirection, TableRow, Tile, Tone, TreeRow,
@@ -15,8 +16,9 @@ pub use collections::{
 };
 
 pub use document::{
-    elapsed_text, progress_amount, CheckState, Document, DocumentError, Entry, FieldValue, Labels,
-    StepState, Widget,
+    elapsed_text, progress_amount, status_text, CheckState, ControlProblem, Document,
+    DocumentError, Entry, FieldValue, FilterOption, Labels, LinkTarget, PageStep, StatusTone,
+    StepState, Widget, LINK_BYTES,
 };
 pub use focus::{ListFocus, ListKey, TileFocus, TileKey, NEED_BLOCK};
 pub use intent::{IntentError, ItemAction, ItemIntent};
@@ -27,6 +29,7 @@ pub use on_screen::{
     is_bidi_control, qr_half_block, qr_half_block_size, Exposed, OnScreen, OnScreenError,
     PrivateView, QR_QUIET_ZONE,
 };
+pub use untrusted::{escape_untrusted, is_escaped_in_untrusted, UNTRUSTED_UNICODE_VERSION};
 
 use std::collections::HashSet;
 

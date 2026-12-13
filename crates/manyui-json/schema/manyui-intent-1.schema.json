@@ -187,6 +187,56 @@
               ],
               "additionalProperties": false,
               "description": "Leave the current tiles level (zoom out)."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "follow"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false,
+              "description": "Follow a link to a route of the console (MUI-046)."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "filter"
+                },
+                "option": {
+                  "$ref": "#/$defs/itemId"
+                }
+              },
+              "required": [
+                "type",
+                "option"
+              ],
+              "additionalProperties": false,
+              "description": "Choose a filter's option (MUI-046)."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "page"
+                },
+                "step": {
+                  "enum": [
+                    "previous",
+                    "next"
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "step"
+              ],
+              "additionalProperties": false,
+              "description": "Move a pager (MUI-046)."
             }
           ]
         }

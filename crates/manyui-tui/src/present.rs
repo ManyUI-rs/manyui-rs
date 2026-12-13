@@ -471,6 +471,13 @@ pub(crate) fn rows<'a>(
                 Widget::Slot { .. } => unreachable!("handled above"),
                 Widget::Tree { .. } | Widget::Table { .. } => unreachable!("handled above"),
                 Widget::Tiles { .. } => unreachable!("handled above"),
+                // Console widgets are not drawn yet (MUI-046): refused
+                // whole, naming no content.
+                Widget::Link { .. }
+                | Widget::Status { .. }
+                | Widget::Filter { .. }
+                | Widget::Pager { .. }
+                | Widget::Untrusted { .. } => return Err(RenderError::UnsupportedWidget),
                 Widget::Group { label, .. } => (format!("{indent}{label}"), None, RowKind::Normal),
                 Widget::Text { text, .. } => (format!("{indent}{text}"), None, RowKind::Normal),
                 Widget::Muted { text, .. } => (format!("{indent}{text}"), None, RowKind::Muted),
