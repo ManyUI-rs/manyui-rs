@@ -245,12 +245,12 @@ fn rows_lines<'a>(
         match layout.fit {
             Some(fit) if width(text) > column_width => {
                 let room = column_width.saturating_sub(CUT_MARKER.len());
-                let cut = (fit.cut)(text, room);
-                // An escape is shown whole or not at all.
+                // Untrusted text is cut between escapes, on its own text:
+                // an escape is shown whole or not at all.
                 let kept = if untrusted {
-                    crate::whole_escapes(text, &cut)
+                    crate::untrusted::cut_escaped(text, room, width, fit.cut)
                 } else {
-                    &cut
+                    (fit.cut)(text, room)
                 };
                 format!("{kept}{CUT_MARKER}")
             }

@@ -1372,6 +1372,46 @@ mod tests {
         }
 
         #[test]
+        fn with_the_console_font_a_cut_never_splits_an_escape_nor_panics() {
+            // Installer's cases: characters the console font replaces,
+            // whose byte lengths change, before an escape.
+            let console = Presentation::console(Labels::english(), Theme::plain());
+            for cell in [
+                "日日日\u{1B}abcdefghijklmnopqrstuvwxyz",
+                "日日é\u{1B}éééééééééééééé\u{2019}x<y\u{202E}z",
+            ] {
+                let document = objectives(cell);
+                for columns in 6..=60 {
+                    let lines = texts(
+                        &rows(
+                            &document.display_entries(),
+                            &console,
+                            None,
+                            None,
+                            columns,
+                            document.untrusted_columns(),
+                        )
+                        .unwrap(),
+                    );
+                    let row = &lines[1];
+                    let kept = row.split('~').next().unwrap_or_default();
+                    let mut rest = kept;
+                    // Every `<` left opens a whole escape: `<<` or `<…>`.
+                    while let Some(open) = rest.find('<') {
+                        rest = &rest[open..];
+                        if rest.starts_with("<<") {
+                            rest = &rest[2..];
+                        } else {
+                            let close = rest.find('>');
+                            assert!(close.is_some(), "{columns}: {row}");
+                            rest = &rest[close.unwrap_or_default() + 1..];
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
         fn a_cut_focused_untrusted_row_is_shown_whole_escaped_and_wrapped() {
             let document = objectives("日本\u{1B}語の目標");
             let focus = Some(Focus::Item {

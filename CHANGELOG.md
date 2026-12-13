@@ -40,13 +40,14 @@
   - `Document::with_untrusted_column` marks a tree or table column as untrusted. The mark appears in `Debug` and JSON (`untrusted_columns`) only when present.
   - `escape_untrusted` escapes by Unicode category (Cc, Cf, Zl, Zp; Unicode 15.0.0), with short names such as `<ESC>` and `<U+XXXX>` for the rest. A literal `<` is written `<<`.
   - Links, filters, pagers and untrusted text cannot appear in a footer.
+  - A link's route holds no whitespace, `<`, `>`, control, format or bidirectional character, so that `label <route>` reads as one link.
   - Three new `Labels` fields: `caution`, `critical` and `untrusted`. Code that builds `Labels` without `..Labels::english()` must add them.
   - Line mode and the TUI draw them with the same text, from `link_text`, `status_text`, `filter_text` and `pager_text`.
     - A link is shown as `label <route>` or `label <url>`, and is never opened.
     - A tone is shown as `(caution)` or `(critical)`. In the TUI, a critical status is drawn like a warning.
     - A filter is shown as `Kind: [ ] All  [x] Drain`, and a pager as `< label >`.
     - Untrusted text appears under a heading `label (unverified):`, each line escaped after `| `. In the TUI, it is wrapped between escapes and every row keeps `| `. An escape wider than the screen is refused, never split.
-    - Untrusted columns are escaped before they are fitted, and their headers end with `(unverified)`. A cut never falls inside an escape (`whole_escapes`). The full text of a focused cut row is escaped and wrapped between escapes.
+    - Untrusted columns are escaped before they are fitted, and their headers end with `(unverified)`. A cut never falls inside an escape: an untrusted cell is cut piece by piece on its escaped text, keeping each escape whole or dropping it, and the text between escapes goes through the renderer's own cut, which may transliterate it for the console font. `whole_escapes` never panics. The full text of a focused cut row is escaped and wrapped between escapes.
     - None of these widgets is numbered in line mode, so a number names only a choice or a row. Acting on them comes with the console hosts.
   - Every adapter must refuse a document with `untrusted_columns` (`UnsupportedWidget`) until it draws them. No type forces it to, so this is a condition of the `manyui-slint` and `web` bumps (Installer).
   - A filter with no `selected` has nothing chosen yet. "All" is the product's own option, and no intent clears a filter.

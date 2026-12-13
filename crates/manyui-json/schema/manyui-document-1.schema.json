@@ -690,7 +690,7 @@
                       "type": "string",
                       "minLength": 1,
                       "maxLength": 2048,
-                      "description": "At most 2,048 bytes of UTF-8 with no control or bidirectional character; JSON Schema counts characters, not bytes: the decoder checks."
+                      "description": "At most 2,048 bytes of UTF-8 with no whitespace, '<', '>', control, format or bidirectional character; JSON Schema counts characters, not bytes: the decoder checks."
                     }
                   },
                   "required": [

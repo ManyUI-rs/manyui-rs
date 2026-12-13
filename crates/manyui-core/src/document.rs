@@ -250,7 +250,8 @@ pub enum Widget {
 /// Where a [`Widget::Link`] leads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkTarget {
-    /// A route of the product's console (MUI-040), opaque to ManyUI.
+    /// A route of the product's console (MUI-040), opaque to ManyUI: no
+    /// whitespace, `<`, `>`, control, format or bidirectional character.
     Route(String),
     /// An `http` or `https` URL: printable ASCII, no `@` in its authority,
     /// at most [`LINK_BYTES`].
@@ -872,8 +873,10 @@ fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), Docum
     Ok(())
 }
 
-/// A route: not empty, at most [`LINK_BYTES`], no control or bidirectional
-/// character (manyui-app's `Route` checks more). A URL: `http://` or
+/// A route: not empty, at most [`LINK_BYTES`], no whitespace, `<`, `>`, or
+/// character untrusted text escapes (controls, format and bidirectional
+/// characters), so that `label <route>` reads as one link (manyui-app's
+/// `Route` checks more). A URL: `http://` or
 /// `https://`, printable ASCII without a backslash, a non-empty authority with no
 /// `@`, at most [`LINK_BYTES`].
 fn valid_link(target: &LinkTarget) -> bool {
@@ -881,9 +884,9 @@ fn valid_link(target: &LinkTarget) -> bool {
         LinkTarget::Route(route) => {
             !route.is_empty()
                 && route.len() <= LINK_BYTES
-                && !route
-                    .chars()
-                    .any(|c| c.is_control() || crate::is_bidi_control(c))
+                && !route.chars().any(|c| {
+                    c.is_whitespace() || matches!(c, '<' | '>') || crate::is_escaped_in_untrusted(c)
+                })
         }
         LinkTarget::External(url) => {
             let Some(rest) = url
@@ -1283,6 +1286,24 @@ mod console_widgets {
             tone: StatusTone::Positive,
         })
         .is_ok());
+    }
+
+    #[test]
+    fn a_route_reads_as_one_link() {
+        let valid = |route: &str| valid_link(&LinkTarget::Route(route.into()));
+        assert!(valid("nodes/n1?since=3"));
+        assert!(valid("nœuds/é"));
+        for bad in [
+            "",
+            "x> (critical)",
+            "a b",
+            "a<b",
+            "a\u{200B}b",
+            "a\u{2028}b",
+            "a\u{1B}",
+        ] {
+            assert!(!valid(bad), "{bad:?}");
+        }
     }
 
     #[test]
