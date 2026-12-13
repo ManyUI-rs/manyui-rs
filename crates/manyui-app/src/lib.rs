@@ -105,14 +105,24 @@ pub enum Subscription {
         period_ms: u32,
     },
     /// Read an event stream (for example server-sent events) at `path`.
-    /// After a disconnection, resume from the last [`StreamEvent::resume`]
-    /// the host received, or from `resume` before the first, never by
-    /// fetching everything again: in the query parameter `resume_query`
-    /// (ClusterConsole: `since`), or else as the stream's own last event ID.
+    /// `events` names the event types to read (ClusterConsole: `watch` and
+    /// `error`); empty reads unnamed events (`message`).
+    ///
+    /// After a disconnection the host resumes, never by fetching
+    /// everything again, from the latest of:
+    /// - `resume`, before any event;
+    /// - the last event's own ID ([`StreamEvent::id`]), where the product
+    ///   sends one;
+    /// - the last [`Effect::ResumeAt`] the engine gave, where the resume
+    ///   point is inside the data (ClusterConsole: the event's `revision`).
+    ///
+    /// The point goes in the query parameter `resume_query` (ClusterConsole:
+    /// `since`), or else as the stream's own last event ID.
     Stream {
         id: SubscriptionId,
         path: ApiPath,
         query: Vec<(String, String)>,
+        events: Vec<String>,
         resume: Option<String>,
         resume_query: Option<String>,
     },
@@ -130,9 +140,11 @@ impl Subscription {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamEvent {
     pub subscription: SubscriptionId,
+    /// The event's type: one of the subscription's `events`, or `message`.
+    pub event: String,
     pub data: String,
-    /// Where to resume after this event (an event ID or a revision).
-    pub resume: Option<String>,
+    /// The event's own ID, where the product sends one.
+    pub id: Option<String>,
 }
 
 /// What an engine asks its host to do. No effect executes an intent: the
@@ -162,6 +174,12 @@ pub enum Effect {
     HandOff {
         path: ApiPath,
         label: String,
+    },
+    /// After a disconnection, resume this stream from `resume`: the point
+    /// the engine read in an event's data (ClusterConsole: its `revision`).
+    ResumeAt {
+        subscription: SubscriptionId,
+        resume: String,
     },
 }
 

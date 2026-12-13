@@ -72,6 +72,7 @@ impl Engine for Nodes {
                 id: SubscriptionId(2),
                 path: ApiPath::new("/api/v1/watch").unwrap(),
                 query: Vec::new(),
+                events: vec!["watch".into(), "error".into()],
                 resume: Some("12".into()),
                 resume_query: Some("since".into()),
             }),
@@ -89,7 +90,13 @@ impl Engine for Nodes {
 
     fn on_event(&mut self, event: StreamEvent) -> Vec<Effect> {
         self.show(&[event.data]);
-        vec![Effect::Redraw]
+        vec![
+            Effect::ResumeAt {
+                subscription: event.subscription,
+                resume: "13".into(),
+            },
+            Effect::Redraw,
+        ]
     }
 
     fn on_intent(&mut self, intent: AppIntent) -> Vec<Effect> {
@@ -121,7 +128,7 @@ fn a_host_opens_a_route_performs_requests_and_draws_the_view() {
                 {"type": "request", "id": 1, "method": "GET", "path": "/api/v1/nodes",
                  "query": [["limit", "50"]], "body": null},
                 {"type": "subscribe", "kind": "stream", "id": 2, "path": "/api/v1/watch",
-                 "query": [], "resume": "12", "resumeQuery": "since"},
+                 "query": [], "events": ["watch", "error"], "resume": "12", "resumeQuery": "since"},
             ],
         })
     );
@@ -146,9 +153,13 @@ fn a_host_opens_a_route_performs_requests_and_draws_the_view() {
     assert_eq!(document.screen_id(), "nodes");
     let streamed = call(
         &mut engine,
-        &json!({"call": "event", "subscription": 2, "data": "n3", "resume": "13"}),
+        &json!({"call": "event", "subscription": 2, "event": "watch", "data": "n3"}),
     );
     assert_eq!(streamed["ok"], true);
+    assert_eq!(
+        streamed["effects"],
+        json!([{"type": "resumeAt", "subscription": 2, "resume": "13"}, {"type": "redraw"}])
+    );
     assert!(streamed["view"].is_object());
     let again = call(&mut engine, &json!({"call": "view"}));
     assert_eq!(again["view"], streamed["view"]);

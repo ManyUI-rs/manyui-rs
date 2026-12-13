@@ -4,7 +4,8 @@
 //! The host sends one call at a time to [`call`]:
 //! - `{"call": "open", "route": "nodes"}`;
 //! - `{"call": "response", "request": 1, "status": 200, "body": "…"}`;
-//! - `{"call": "event", "subscription": 2, "data": "…", "resume": "13"}`;
+//! - `{"call": "event", "subscription": 2, "event": "watch", "data": "…",
+//!   "id": null}`;
 //! - `{"call": "intent", "intent": {…}}`, where the intent is
 //!   `manyui-intent/1` or `{"type": "navigate", "route": "…"}`;
 //! - `{"call": "view"}`, for the view as it is.
@@ -68,6 +69,7 @@ pub fn effect(effect: &Effect) -> Value {
             id,
             path,
             query: q,
+            events,
             resume,
             resume_query,
         }) => json!({
@@ -76,9 +78,14 @@ pub fn effect(effect: &Effect) -> Value {
             "id": id.0,
             "path": path.as_str(),
             "query": query(q),
+            "events": events,
             "resume": resume,
             "resumeQuery": resume_query,
         }),
+        Effect::ResumeAt {
+            subscription,
+            resume,
+        } => json!({"type": "resumeAt", "subscription": subscription.0, "resume": resume}),
         Effect::Unsubscribe(id) => json!({"type": "unsubscribe", "id": id.0}),
         Effect::Redraw => json!({"type": "redraw"}),
         Effect::Navigate(route) => json!({"type": "navigate", "route": route.as_str()}),
@@ -171,8 +178,9 @@ fn effects_of(
         }
         "event" => Ok(engine.on_event(StreamEvent {
             subscription: SubscriptionId(number(call, "subscription")?),
+            event: optional_text(call, "event")?.unwrap_or_else(|| "message".to_owned()),
             data: text(call, "data")?.to_owned(),
-            resume: optional_text(call, "resume")?,
+            id: optional_text(call, "id")?,
         })),
         "intent" => {
             let intent = intent(call.get("intent").ok_or("shape")?)?;
