@@ -41,7 +41,14 @@
   - `escape_untrusted` escapes by Unicode category (Cc, Cf, Zl, Zp; Unicode 15.0.0), with short names such as `<ESC>` and `<U+XXXX>` for the rest. A literal `<` is written `<<`.
   - Links, filters, pagers and untrusted text cannot appear in a footer.
   - Three new `Labels` fields: `caution`, `critical` and `untrusted`. Code that builds `Labels` without `..Labels::english()` must add them.
-  - Line mode and the TUI refuse these widgets and untrusted columns whole (`UnsupportedWidget`) until they draw them. Every adapter must refuse a document with `untrusted_columns` (`UnsupportedWidget`) until it draws them. No type forces it to, so this is a condition of the `manyui-slint` and `web` bumps (Installer).
+  - Line mode and the TUI draw them with the same text, from `link_text`, `status_text`, `filter_text` and `pager_text`.
+    - A link is shown as `label <route>` or `label <url>`, and is never opened.
+    - A tone is shown as `(caution)` or `(critical)`. In the TUI, a critical status is drawn like a warning.
+    - A filter is shown as `Kind: [ ] All  [x] Drain`, and a pager as `< label >`.
+    - Untrusted text appears under a heading `label (unverified):`, each line escaped after `| `. In the TUI, it is wrapped between escapes and every row keeps `| `. An escape wider than the screen is refused, never split.
+    - Untrusted columns are escaped before they are fitted, and their headers end with `(unverified)`. A cut never falls inside an escape (`whole_escapes`). The full text of a focused cut row is escaped and wrapped between escapes.
+    - None of these widgets is numbered in line mode, so a number names only a choice or a row. Acting on them comes with the console hosts.
+  - Every adapter must refuse a document with `untrusted_columns` (`UnsupportedWidget`) until it draws them. No type forces it to, so this is a condition of the `manyui-slint` and `web` bumps (Installer).
   - A filter with no `selected` has nothing chosen yet. "All" is the product's own option, and no intent clears a filter.
   - The Installer goldens are now pinned to installer df5e048, at or after 2bdf488 as Installer requires. Only the recovery key's QR rows changed, because of installer SEC-005. Assisted-by: AI.
 - `manyui-app`, from AgentConsole's review:

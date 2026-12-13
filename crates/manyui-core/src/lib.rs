@@ -16,9 +16,9 @@ pub use collections::{
 };
 
 pub use document::{
-    elapsed_text, progress_amount, status_text, CheckState, ControlProblem, Document,
-    DocumentError, Entry, FieldValue, FilterOption, Labels, LinkTarget, PageStep, StatusTone,
-    StepState, Widget, LINK_BYTES,
+    elapsed_text, filter_text, link_text, pager_text, progress_amount, status_text, CheckState,
+    ControlProblem, Document, DocumentError, Entry, FieldValue, FilterOption, Labels, LinkTarget,
+    PageStep, StatusTone, StepState, Widget, LINK_BYTES,
 };
 pub use focus::{ListFocus, ListKey, TileFocus, TileKey, NEED_BLOCK};
 pub use intent::{IntentError, ItemAction, ItemIntent};
@@ -29,7 +29,9 @@ pub use on_screen::{
     is_bidi_control, qr_half_block, qr_half_block_size, Exposed, OnScreen, OnScreenError,
     PrivateView, QR_QUIET_ZONE,
 };
-pub use untrusted::{escape_untrusted, is_escaped_in_untrusted, UNTRUSTED_UNICODE_VERSION};
+pub use untrusted::{
+    escape_untrusted, is_escaped_in_untrusted, whole_escapes, UNTRUSTED_UNICODE_VERSION,
+};
 
 use std::collections::HashSet;
 

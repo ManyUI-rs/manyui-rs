@@ -70,9 +70,55 @@ pub fn escape_untrusted(text: &str) -> String {
     out
 }
 
+/// `prefix`, a prefix of `escaped` (text from [`escape_untrusted`]),
+/// shortened so that it never ends inside an escape: if it ends within
+/// `<…>` or `<<`, it ends before that escape instead, so that an escape is
+/// shown whole or not at all.
+pub fn whole_escapes<'a>(escaped: &str, prefix: &'a str) -> &'a str {
+    let end = prefix.len();
+    let bytes = escaped.as_bytes();
+    let mut at = 0;
+    while at < end && at < bytes.len() {
+        let next = if bytes[at] == b'<' {
+            if bytes.get(at + 1) == Some(&b'<') {
+                at + 2
+            } else {
+                escaped[at..]
+                    .find('>')
+                    .map_or(bytes.len(), |close| at + close + 1)
+            }
+        } else {
+            at + escaped[at..].chars().next().map_or(1, char::len_utf8)
+        };
+        if next > end {
+            return &prefix[..at];
+        }
+        at = next;
+    }
+    prefix
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_never_falls_inside_an_escape() {
+        let escaped = escape_untrusted("ab\u{202E}c<d");
+        assert_eq!(escaped, "ab<U+202E>c<<d");
+        let cut = |n: usize| whole_escapes(&escaped, &escaped[..n]);
+        assert_eq!(cut(2), "ab");
+        for inside in 3..10 {
+            assert_eq!(cut(inside), "ab", "{inside}");
+        }
+        assert_eq!(cut(10), "ab<U+202E>");
+        assert_eq!(cut(11), "ab<U+202E>c");
+        assert_eq!(cut(12), "ab<U+202E>c");
+        assert_eq!(cut(13), "ab<U+202E>c<<");
+        assert_eq!(cut(escaped.len()), escaped);
+        let wide = escape_untrusted("日本\u{1B}語");
+        assert_eq!(whole_escapes(&wide, &wide[..8]), "日本");
+    }
 
     #[test]
     fn controls_and_format_characters_are_escaped_visibly() {

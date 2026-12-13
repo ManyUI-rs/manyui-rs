@@ -207,22 +207,20 @@ pub fn render_document_with_labels(
     if area.height < 3 || area.width < 3 {
         return Err(RenderError::AreaTooSmall);
     }
-    // Untrusted columns are not drawn yet (MUI-046): refused whole.
-    if !document.untrusted_columns().is_empty() {
-        return Err(RenderError::UnsupportedWidget);
-    }
     let presentation = Presentation::new(*labels);
     let entries = document.display_entries();
     let footer_entries = document.footer_entries();
     let focus = focused_choice.map(Focus::Choice);
     let columns = usize::from(area.width - 2);
-    let mut rows = present::rows(&entries, &presentation, focus, None, columns)?;
+    let untrusted = document.untrusted_columns();
+    let mut rows = present::rows(&entries, &presentation, focus, None, columns, untrusted)?;
     rows.extend(present::rows(
         &footer_entries,
         &presentation,
         focus,
         None,
         columns,
+        untrusted,
     )?);
     // Tiles need a paged view (`render_document_paged_focus`).
     if rows
@@ -529,7 +527,7 @@ mod tests {
     }
 
     /// One document per console widget (MUI-046), and one with an
-    /// untrusted column: none is drawn yet.
+    /// untrusted column.
     fn console_documents() -> Vec<Document> {
         use manyui_core::{Align, Column, FilterOption, LinkTarget, StatusTone, TableRow, Widget};
         let table = || Widget::Table {
@@ -600,22 +598,14 @@ mod tests {
     }
 
     #[test]
-    fn console_widgets_are_refused_whole_until_drawn() {
+    fn console_widgets_are_drawn() {
         for document in console_documents() {
             let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
-            let mut result = Ok(());
+            let mut result = Err(RenderError::AreaTooSmall);
             terminal
                 .draw(|frame| result = render_document(frame, frame.area(), &document, None))
                 .unwrap();
-            assert_eq!(result, Err(RenderError::UnsupportedWidget));
-            let drawn: String = terminal
-                .backend()
-                .buffer()
-                .content()
-                .iter()
-                .map(|c| c.symbol())
-                .collect();
-            assert!(!drawn.contains("secret"), "{drawn}");
+            assert_eq!(result, Ok(()));
         }
     }
 }

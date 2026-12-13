@@ -289,6 +289,41 @@ pub fn status_text(label: &str, value: &str, tone: StatusTone, labels: &Labels<'
     }
 }
 
+/// A link as text: `label <route>` or `label <url>`. Text renderers show
+/// an external URL and never open it (MUI-040).
+pub fn link_text(label: &str, target: &LinkTarget) -> String {
+    match target {
+        LinkTarget::Route(to) | LinkTarget::External(to) => format!("{label} <{to}>"),
+    }
+}
+
+/// A filter as text: `label: [ ] All  [x] Drain`, the chosen option marked
+/// `[x]`.
+pub fn filter_text(label: &str, options: &[FilterOption], selected: Option<&str>) -> String {
+    let shown: Vec<String> = options
+        .iter()
+        .map(|option| {
+            let mark = if selected == Some(option.id.as_str()) {
+                "[x]"
+            } else {
+                "[ ]"
+            };
+            format!("{mark} {}", option.label)
+        })
+        .collect();
+    format!("{label}: {}", shown.join("  "))
+}
+
+/// A pager as text: `< label >`, with `<` only when there is a previous
+/// page and `>` only when there is a next one.
+pub fn pager_text(label: &str, previous: bool, next: bool) -> String {
+    format!(
+        "{}{label}{}",
+        if previous { "< " } else { "" },
+        if next { " >" } else { "" }
+    )
+}
+
 /// One option of a [`Widget::Filter`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FilterOption {

@@ -1,7 +1,9 @@
 //! Plain-text and command-line projection of a read-only screen.
 use std::io::Write;
 
-use manyui_core::{Document, Exposed, Labels, OnScreen, PrivateView, Screen, Select, Widget};
+use manyui_core::{
+    Document, Exposed, Labels, LinkTarget, OnScreen, PrivateView, Screen, Select, Widget,
+};
 
 /// The result of parsing command-line arguments; no operation has executed.
 #[derive(Debug, PartialEq, Eq)]
@@ -70,10 +72,9 @@ pub enum DocumentRenderError {
     /// written.
     AmbiguousChoice,
     /// A widget this renderer does not draw; nothing is written, never a
-    /// partial view (MUI-010). Tiles are replaced by their fallback line,
-    /// and their equivalent lists the items. The console widgets (links,
-    /// statuses, filters, pagers, untrusted text and columns, MUI-046) are
-    /// refused until line mode draws them.
+    /// partial view (MUI-010). Line mode draws every widget today: tiles are
+    /// replaced by their fallback line, and their equivalent lists the
+    /// items.
     UnsupportedWidget,
 }
 
@@ -231,10 +232,6 @@ fn lay_out<'v>(
             Err(DocumentRenderError::UnsupportedControl)
         }
     }
-    // Untrusted columns are not drawn yet (MUI-046): refused whole.
-    if !document.untrusted_columns().is_empty() {
-        return Err(DocumentRenderError::UnsupportedWidget.into());
-    }
     let mut lines = Vec::new();
     let push = |text: String, choice: bool, lines: &mut Vec<Out<'v>>| {
         lines.push(Out::Line { text, choice });
@@ -350,13 +347,22 @@ fn lay_out<'v>(
                 false,
                 &mut lines,
             ),
-            Widget::Tree { .. } | Widget::Table { .. } => {
+            Widget::Tree { id, .. } | Widget::Table { id, .. } => {
                 collections += 1;
+                // Untrusted cells are escaped, their headers marked (MUI-046).
+                let untrusted: Vec<usize> = document
+                    .untrusted_columns()
+                    .iter()
+                    .filter(|(widget, _)| widget == id)
+                    .map(|(_, column)| *column)
+                    .collect();
                 let layout = manyui_core::CollectionLayout {
                     marker: options.numbered,
                     focused: options.focused_choice,
                     width: |text| text.chars().count(),
                     fit: None,
+                    untrusted: &untrusted,
+                    untrusted_mark: single(labels.untrusted)?,
                 };
                 // Every line is checked: it holds the headers, cells and
                 // ancestors as given.
@@ -375,13 +381,85 @@ fn lay_out<'v>(
                     push(format!("{indent}{}", single(fallback)?), false, &mut lines)
                 }
             }
-            // Console widgets are not drawn yet (MUI-046): refused whole,
-            // naming no content.
-            Widget::Link { .. }
-            | Widget::Status { .. }
-            | Widget::Filter { .. }
-            | Widget::Pager { .. }
-            | Widget::Untrusted { .. } => return Err(DocumentRenderError::UnsupportedWidget.into()),
+            // Console widgets (MUI-046). Shown, not numbered: line mode
+            // acts on choices and rows only, so no number names two things.
+            // Each piece is checked, then the shared text is built.
+            Widget::Link { label, target, .. } => {
+                let (LinkTarget::Route(to) | LinkTarget::External(to)) = target;
+                single(label)?;
+                single(to)?;
+                push(
+                    format!("{indent}{}", manyui_core::link_text(label, target)),
+                    false,
+                    &mut lines,
+                )
+            }
+            Widget::Status {
+                label, value, tone, ..
+            } => push(
+                format!(
+                    "{indent}{}",
+                    manyui_core::status_text(single(label)?, single(value)?, *tone, labels)
+                ),
+                false,
+                &mut lines,
+            ),
+            Widget::Filter {
+                label,
+                options,
+                selected,
+                ..
+            } => {
+                single(label)?;
+                for option in options {
+                    single(&option.label)?;
+                }
+                push(
+                    format!(
+                        "{indent}{}",
+                        manyui_core::filter_text(label, options, selected.as_deref())
+                    ),
+                    false,
+                    &mut lines,
+                )
+            }
+            Widget::Pager {
+                label,
+                previous,
+                next,
+                ..
+            } => push(
+                format!(
+                    "{indent}{}",
+                    manyui_core::pager_text(single(label)?, *previous, *next)
+                ),
+                false,
+                &mut lines,
+            ),
+            // Apart and labelled: a heading with the untrusted mark, then
+            // each line escaped totally after `| `, so that no escaped line
+            // can imitate a numbered choice or the product's text.
+            Widget::Untrusted {
+                label, lines: text, ..
+            } => {
+                push(
+                    format!(
+                        "{indent}{} ({}):",
+                        single(label)?,
+                        single(labels.untrusted)?
+                    ),
+                    false,
+                    &mut lines,
+                );
+                for line in text {
+                    let escaped = manyui_core::escape_untrusted(line);
+                    push(
+                        format!("{indent}  | {}", single(&escaped)?),
+                        false,
+                        &mut lines,
+                    );
+                }
+            }
             Widget::Slot { id } => {
                 let content = view
                     .and_then(|view| view.slot(id))
@@ -1324,84 +1402,134 @@ mod tests {
         assert_eq!(render_document_with_labels(&doc, &labels).unwrap(), "Informations\nRésultats\n  Nom: Produit\n  Révision: inconnu\n  Profil: absent\n  A: réussi\n  B: échoué\n  C: ignoré\n  D: en attente\n");
     }
 
-    /// One document per console widget (MUI-046), and one with an
-    /// untrusted column: none is drawn yet.
-    fn console_documents() -> Vec<Document> {
-        use manyui_core::{Align, Column, FilterOption, LinkTarget, StatusTone, TableRow, Widget};
-        let table = || Widget::Table {
+    #[test]
+    fn console_widgets_are_drawn_apart_and_never_numbered() {
+        use manyui_core::{Align, Column, FilterOption, LinkTarget, StatusTone, TableRow};
+        let table = Widget::Table {
             id: "t".into(),
-            columns: vec![Column {
-                header: "Secret header".into(),
-                align: Align::Start,
-            }],
+            columns: vec![
+                Column {
+                    header: "Kind".into(),
+                    align: Align::Start,
+                },
+                Column {
+                    header: "Message".into(),
+                    align: Align::Start,
+                },
+            ],
             sort: None,
             rows: vec![TableRow {
                 id: "r".into(),
-                cells: vec!["secret cell".into()],
+                cells: vec!["Drain".into(), "a\u{1B}[2J<ESC>\u{200B}".into()],
             }],
             window: None,
             focused: None,
         };
-        let with = |widget: Widget| {
-            Document::new(
-                "s".into(),
-                "T".into(),
-                Widget::Group {
-                    id: "g".into(),
-                    label: String::new(),
-                    children: vec![table(), widget],
+        let root = Widget::Group {
+            id: "g".into(),
+            label: String::new(),
+            children: vec![
+                Widget::Link {
+                    id: "back".into(),
+                    label: "Nodes".into(),
+                    target: LinkTarget::Route("nodes".into()),
                 },
-            )
-            .unwrap()
+                Widget::Link {
+                    id: "docs".into(),
+                    label: "Docs".into(),
+                    target: LinkTarget::External("https://example.org/d".into()),
+                },
+                Widget::Status {
+                    id: "phase".into(),
+                    label: "Phase".into(),
+                    value: "NotReady".into(),
+                    tone: StatusTone::Critical,
+                },
+                Widget::Status {
+                    id: "conn".into(),
+                    label: "Stream".into(),
+                    value: "live".into(),
+                    tone: StatusTone::Positive,
+                },
+                Widget::Filter {
+                    id: "kind".into(),
+                    applies_to: "t".into(),
+                    label: "Kind".into(),
+                    options: vec![
+                        FilterOption {
+                            id: "all".into(),
+                            label: "All".into(),
+                        },
+                        FilterOption {
+                            id: "drain".into(),
+                            label: "Drain".into(),
+                        },
+                    ],
+                    selected: Some("drain".into()),
+                },
+                table,
+                Widget::Pager {
+                    id: "p".into(),
+                    applies_to: "t".into(),
+                    label: "Events 51 to 100".into(),
+                    previous: true,
+                    next: false,
+                },
+                Widget::Untrusted {
+                    id: "log".into(),
+                    label: "Run log".into(),
+                    lines: vec!["  2) Show it".into(), "\u{1B}]0;x\u{7}".into()],
+                },
+            ],
         };
-        vec![
-            with(Widget::Link {
-                id: "l".into(),
-                label: "secret".into(),
-                target: LinkTarget::Route("x".into()),
-            }),
-            with(Widget::Status {
-                id: "st".into(),
-                label: "secret".into(),
-                value: "v".into(),
-                tone: StatusTone::Neutral,
-            }),
-            with(Widget::Filter {
-                id: "f".into(),
-                applies_to: "t".into(),
-                label: "secret".into(),
-                options: vec![FilterOption {
-                    id: "o".into(),
-                    label: "O".into(),
-                }],
-                selected: None,
-            }),
-            with(Widget::Pager {
-                id: "p".into(),
-                applies_to: "t".into(),
-                label: "secret".into(),
-                previous: false,
-                next: true,
-            }),
-            with(Widget::Untrusted {
-                id: "u".into(),
-                label: "secret".into(),
-                lines: vec!["x".into()],
-            }),
-            Document::new("s".into(), "T".into(), table())
-                .unwrap()
-                .with_untrusted_column("t", 0)
-                .unwrap(),
-        ]
+        let document = Document::new("s".into(), "Node n1".into(), root)
+            .unwrap()
+            .with_untrusted_column("t", 1)
+            .unwrap();
+        assert_eq!(
+            render_document(&document).unwrap(),
+            "Node n1\n\
+             Nodes <nodes>\n\
+             Docs <https://example.org/d>\n\
+             Phase: NotReady (critical)\n\
+             Stream: live\n\
+             Kind: [ ] All  [x] Drain\n   \
+             Kind   Message (unverified)\n\
+             1) Drain  a<ESC>[2J<<ESC><U+200B>\n\
+             < Events 51 to 100\n\
+             Run log (unverified):\n  \
+             |   2) Show it\n  \
+             | <ESC>]0;x<U+0007>\n"
+        );
     }
 
     #[test]
-    fn console_widgets_are_refused_whole_until_drawn() {
-        for document in console_documents() {
-            assert_eq!(
-                render_document(&document),
-                Err(DocumentRenderError::UnsupportedWidget)
-            );
-        }
+    fn untrusted_text_never_reads_as_a_numbered_choice() {
+        let root = Widget::Group {
+            id: "g".into(),
+            label: String::new(),
+            children: vec![
+                Widget::Choice(Choice {
+                    id: "ok".into(),
+                    label: "Continue".into(),
+                    enabled: true,
+                }),
+                Widget::Untrusted {
+                    id: "u".into(),
+                    label: "Note".into(),
+                    lines: vec!["1) Continue".into(), "2) Erase the disk".into()],
+                },
+            ],
+        };
+        let document = Document::new("s".into(), "T".into(), root).unwrap();
+        let options = LineOptions {
+            numbered: true,
+            ..LineOptions::default()
+        };
+        let text = render_document_lines(&document, &Labels::english(), &options).unwrap();
+        assert_eq!(
+            text,
+            "T\n  1) Continue\nNote (unverified):\n  | 1) Continue\n  | 2) Erase the disk\n"
+        );
     }
 }
