@@ -250,7 +250,8 @@ pub enum Widget {
 /// Where a [`Widget::Link`] leads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkTarget {
-    /// A route of the product's console (MUI-040), opaque to ManyUI.
+    /// A route of the product's console (MUI-040), opaque to ManyUI: no
+    /// whitespace, `<`, `>`, control, format or bidirectional character.
     Route(String),
     /// An `http` or `https` URL: printable ASCII, no `@` in its authority,
     /// at most [`LINK_BYTES`].
@@ -287,6 +288,41 @@ pub fn status_text(label: &str, value: &str, tone: StatusTone, labels: &Labels<'
         Some(mark) => format!("{label}: {value} ({mark})"),
         None => format!("{label}: {value}"),
     }
+}
+
+/// A link as text: `label <route>` or `label <url>`. Text renderers show
+/// an external URL and never open it (MUI-040).
+pub fn link_text(label: &str, target: &LinkTarget) -> String {
+    match target {
+        LinkTarget::Route(to) | LinkTarget::External(to) => format!("{label} <{to}>"),
+    }
+}
+
+/// A filter as text: `label: [ ] All  [x] Drain`, the chosen option marked
+/// `[x]`.
+pub fn filter_text(label: &str, options: &[FilterOption], selected: Option<&str>) -> String {
+    let shown: Vec<String> = options
+        .iter()
+        .map(|option| {
+            let mark = if selected == Some(option.id.as_str()) {
+                "[x]"
+            } else {
+                "[ ]"
+            };
+            format!("{mark} {}", option.label)
+        })
+        .collect();
+    format!("{label}: {}", shown.join("  "))
+}
+
+/// A pager as text: `< label >`, with `<` only when there is a previous
+/// page and `>` only when there is a next one.
+pub fn pager_text(label: &str, previous: bool, next: bool) -> String {
+    format!(
+        "{}{label}{}",
+        if previous { "< " } else { "" },
+        if next { " >" } else { "" }
+    )
 }
 
 /// One option of a [`Widget::Filter`].
@@ -837,8 +873,10 @@ fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), Docum
     Ok(())
 }
 
-/// A route: not empty, at most [`LINK_BYTES`], no control or bidirectional
-/// character (manyui-app's `Route` checks more). A URL: `http://` or
+/// A route: not empty, at most [`LINK_BYTES`], no whitespace, `<`, `>`, or
+/// character untrusted text escapes (controls, format and bidirectional
+/// characters), so that `label <route>` reads as one link (manyui-app's
+/// `Route` checks more). A URL: `http://` or
 /// `https://`, printable ASCII without a backslash, a non-empty authority with no
 /// `@`, at most [`LINK_BYTES`].
 fn valid_link(target: &LinkTarget) -> bool {
@@ -846,9 +884,9 @@ fn valid_link(target: &LinkTarget) -> bool {
         LinkTarget::Route(route) => {
             !route.is_empty()
                 && route.len() <= LINK_BYTES
-                && !route
-                    .chars()
-                    .any(|c| c.is_control() || crate::is_bidi_control(c))
+                && !route.chars().any(|c| {
+                    c.is_whitespace() || matches!(c, '<' | '>') || crate::is_escaped_in_untrusted(c)
+                })
         }
         LinkTarget::External(url) => {
             let Some(rest) = url
@@ -1248,6 +1286,24 @@ mod console_widgets {
             tone: StatusTone::Positive,
         })
         .is_ok());
+    }
+
+    #[test]
+    fn a_route_reads_as_one_link() {
+        let valid = |route: &str| valid_link(&LinkTarget::Route(route.into()));
+        assert!(valid("nodes/n1?since=3"));
+        assert!(valid("nœuds/é"));
+        for bad in [
+            "",
+            "x> (critical)",
+            "a b",
+            "a<b",
+            "a\u{200B}b",
+            "a\u{2028}b",
+            "a\u{1B}",
+        ] {
+            assert!(!valid(bad), "{bad:?}");
+        }
     }
 
     #[test]

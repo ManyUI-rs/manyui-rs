@@ -36,6 +36,13 @@ pub struct CollectionLayout<'a> {
     /// Fit rows in a number of columns (a TUI); `None` keeps every cell
     /// whole (line mode).
     pub fit: Option<Fit>,
+    /// Columns holding untrusted text (`Document::is_untrusted_column`,
+    /// MUI-046): each cell is escaped with [`crate::escape_untrusted`]
+    /// before it is fitted, a cut never falls inside an escape, and the
+    /// header ends with ` (` `untrusted_mark` `)`. Empty for none.
+    pub untrusted: &'a [usize],
+    /// The mark of an untrusted column's header, `Labels::untrusted`.
+    pub untrusted_mark: &'a str,
 }
 
 /// How rows are fitted in a width, so that no row is refused for being
@@ -150,7 +157,11 @@ fn rows_lines<'a>(
                 },
                 _ => "",
             };
-            format!("{}{mark}", column.header)
+            if layout.untrusted.contains(&index) {
+                format!("{}{mark} ({})", column.header, layout.untrusted_mark)
+            } else {
+                format!("{}{mark}", column.header)
+            }
         })
         .collect();
     // The widest indentation and marker before a name (trees only).
@@ -166,10 +177,15 @@ fn rows_lines<'a>(
                 .iter()
                 .enumerate()
                 .map(|(index, cell)| {
+                    let cell = if layout.untrusted.contains(&index) {
+                        crate::escape_untrusted(cell)
+                    } else {
+                        cell.clone()
+                    };
                     if index == 0 {
                         format!("{lead}{cell}")
                     } else {
-                        cell.clone()
+                        cell
                     }
                 })
                 .collect();
@@ -225,11 +241,18 @@ fn rows_lines<'a>(
             shown -= 1;
         }
     }
-    let cell = |text: &String, column_width: usize| -> String {
+    let cell = |text: &String, column_width: usize, untrusted: bool| -> String {
         match layout.fit {
             Some(fit) if width(text) > column_width => {
                 let room = column_width.saturating_sub(CUT_MARKER.len());
-                format!("{}{CUT_MARKER}", (fit.cut)(text, room))
+                // Untrusted text is cut between escapes, on its own text:
+                // an escape is shown whole or not at all.
+                let kept = if untrusted {
+                    crate::untrusted::cut_escaped(text, room, width, fit.cut)
+                } else {
+                    (fit.cut)(text, room)
+                };
+                format!("{kept}{CUT_MARKER}")
             }
             _ => text.clone(),
         }
@@ -246,7 +269,7 @@ fn rows_lines<'a>(
             if index > 0 {
                 line.push_str("  ");
             }
-            let text = &cell(text, *column_width);
+            let text = &cell(text, *column_width, layout.untrusted.contains(&index));
             let pad = " ".repeat(column_width.saturating_sub(width(text)));
             match column.align {
                 Align::Start => {
@@ -353,6 +376,8 @@ mod tests {
                 columns,
                 cut: |text, room| text.chars().take(room).collect(),
             }),
+            untrusted: &[],
+            untrusted_mark: "",
         };
         collection_lines(&table(), &layout)
             .unwrap()
@@ -380,6 +405,8 @@ mod tests {
                 columns: 30,
                 cut: |text, room| text.chars().take(room).collect(),
             }),
+            untrusted: &[],
+            untrusted_mark: "",
         };
         let widget = table();
         let lines = collection_lines(&widget, &layout).unwrap();
@@ -459,6 +486,8 @@ mod tests {
                 columns: 40,
                 cut: |text, room| text.chars().take(room).collect(),
             }),
+            untrusted: &[],
+            untrusted_mark: "",
         };
         let lines: Vec<String> = collection_lines(&tree, &layout)
             .unwrap()

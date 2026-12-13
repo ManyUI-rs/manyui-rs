@@ -283,6 +283,49 @@ fn row_cells<'a>(widget: &'a Widget, item: &str) -> Option<&'a [String]> {
     }
 }
 
+/// The pieces of a text, for wrapping: an escape of untrusted text whole
+/// (`<…>` or `<<`, MUI-046) when `escaped`, else one grapheme cluster.
+fn tokens(text: &str, escaped: bool) -> Vec<&str> {
+    let mut result = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let size = if escaped && rest.starts_with("<<") {
+            2
+        } else if escaped && rest.starts_with('<') {
+            rest.find('>').map_or(rest.len(), |close| close + 1)
+        } else {
+            unicode_segmentation::UnicodeSegmentation::graphemes(rest, true)
+                .next()
+                .map_or(rest.len(), str::len)
+        };
+        result.push(&rest[..size]);
+        rest = &rest[size..];
+    }
+    result
+}
+
+/// `tokens` packed into lines at most `room` wide, never splitting one, or
+/// `None` if one is wider than `room`. At least one line, maybe empty.
+fn pack(tokens: &[&str], room: usize, width: fn(&str) -> usize) -> Option<Vec<String>> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut used = 0;
+    for token in tokens {
+        let size = width(token);
+        if size > room {
+            return None;
+        }
+        if used + size > room {
+            lines.push(std::mem::take(&mut line));
+            used = 0;
+        }
+        line.push_str(token);
+        used += size;
+    }
+    lines.push(line);
+    Some(lines)
+}
+
 /// The longest prefix of `text` at most `room` columns wide, cut between
 /// grapheme clusters, so that no wide or combining sequence is split.
 pub(crate) fn cut(text: &str, room: usize) -> String {
@@ -331,12 +374,15 @@ pub(crate) fn focus_index(
 /// (`OnScreenOnly`). On-screen text that the console font cannot draw exactly
 /// is refused rather than altered (`UnsupportedOnScreenText`): a recovery key
 /// with a `?` in place of a character would be silently wrong.
+/// `untrusted` is the document's untrusted columns
+/// (`Document::untrusted_columns`, MUI-046).
 pub(crate) fn rows<'a>(
     entries: &[Entry<'a>],
     presentation: &Presentation<'_>,
     focus: Option<Focus<'_>>,
     view: Option<&'a PrivateView>,
     columns: usize,
+    untrusted: &[(String, usize)],
 ) -> Result<Vec<Row<'a>>, RenderError> {
     let focused_choice = match focus {
         Some(Focus::Choice(id)) => Some(id),
@@ -411,13 +457,46 @@ pub(crate) fn rows<'a>(
             });
             continue;
         }
-        // A tree or table: the rows of line mode (MUI-031), aligned by
-        // terminal columns as drawn, the focused row marked `>`.
         let width: fn(&str) -> usize = if presentation.console_font {
             |text| UnicodeWidthStr::width(console_safe(text).as_str())
         } else {
             UnicodeWidthStr::width
         };
+        // Untrusted text (MUI-043, MUI-046): apart under a heading with the
+        // untrusted mark, each line escaped totally and wrapped here, never
+        // inside an escape, every row after `| `, so that no row of it can
+        // pass for the product's text.
+        if let Widget::Untrusted { label, lines, .. } = entry.widget {
+            result.push(Row {
+                text: presentation.text(&format!("{indent}{label} ({}):", labels.untrusted)),
+                choice: None,
+                item: None,
+                kind: RowKind::Normal,
+            });
+            let lead = format!("{indent}  | ");
+            let room = columns.saturating_sub(width(&lead));
+            for line in lines {
+                let escaped = manyui_core::escape_untrusted(line);
+                let pieces = pack(&tokens(&escaped, true), room, width)
+                    .ok_or(RenderError::ContentDoesNotFit)?;
+                for piece in pieces {
+                    result.push(Row {
+                        text: presentation.text(&format!("{lead}{piece}")),
+                        choice: None,
+                        item: None,
+                        kind: RowKind::Muted,
+                    });
+                }
+            }
+            continue;
+        }
+        // A tree or table: the rows of line mode (MUI-031), aligned by
+        // terminal columns as drawn, the focused row marked `>`.
+        let marked: Vec<usize> = untrusted
+            .iter()
+            .filter(|(widget, _)| widget == entry.widget.id())
+            .map(|(_, column)| *column)
+            .collect();
         let focused = match focus {
             Some(Focus::Item { widget, item }) if widget == entry.widget.id() => Some(item),
             _ => None,
@@ -436,6 +515,8 @@ pub(crate) fn rows<'a>(
                 columns: columns.saturating_sub(indent.len()),
                 cut,
             }),
+            untrusted: &marked,
+            untrusted_mark: labels.untrusted,
         };
         if let Some(lines) = manyui_core::collection_lines(entry.widget, &layout) {
             let widget = entry.widget.id();
@@ -455,12 +536,50 @@ pub(crate) fn rows<'a>(
                 if let (true, Some(item), Some(position)) = (line.cut, line.item, line.position) {
                     if focused == Some(item) {
                         let cells = row_cells(entry.widget, item).unwrap_or_default();
-                        result.push(Row {
-                            text: presentation.text(&format!("{position}) {}", cells.join("  "))),
-                            choice: None,
-                            item: None,
-                            kind: RowKind::Detail,
-                        });
+                        if marked.is_empty() {
+                            result.push(Row {
+                                text: presentation
+                                    .text(&format!("{position}) {}", cells.join("  "))),
+                                choice: None,
+                                item: None,
+                                kind: RowKind::Detail,
+                            });
+                        } else {
+                            // Untrusted cells escaped, and wrapped here so
+                            // that no escape is split across rows.
+                            let lead = format!("{position}) ");
+                            let escaped: Vec<(String, bool)> = cells
+                                .iter()
+                                .enumerate()
+                                .map(|(index, cell)| {
+                                    if marked.contains(&index) {
+                                        (manyui_core::escape_untrusted(cell), true)
+                                    } else {
+                                        (cell.clone(), false)
+                                    }
+                                })
+                                .collect();
+                            let mut pieces = Vec::new();
+                            for (index, (text, untrusted)) in escaped.iter().enumerate() {
+                                if index > 0 {
+                                    pieces.extend(tokens("  ", false));
+                                }
+                                pieces.extend(tokens(text, *untrusted));
+                            }
+                            let room = columns.saturating_sub(width(&lead));
+                            let lines =
+                                pack(&pieces, room, width).ok_or(RenderError::ContentDoesNotFit)?;
+                            let blank = " ".repeat(width(&lead));
+                            for (index, line) in lines.iter().enumerate() {
+                                let start = if index == 0 { &lead } else { &blank };
+                                result.push(Row {
+                                    text: presentation.text(&format!("{start}{line}")),
+                                    choice: None,
+                                    item: None,
+                                    kind: RowKind::Detail,
+                                });
+                            }
+                        }
                     }
                 }
             }
@@ -471,13 +590,54 @@ pub(crate) fn rows<'a>(
                 Widget::Slot { .. } => unreachable!("handled above"),
                 Widget::Tree { .. } | Widget::Table { .. } => unreachable!("handled above"),
                 Widget::Tiles { .. } => unreachable!("handled above"),
-                // Console widgets are not drawn yet (MUI-046): refused
-                // whole, naming no content.
-                Widget::Link { .. }
-                | Widget::Status { .. }
-                | Widget::Filter { .. }
-                | Widget::Pager { .. }
-                | Widget::Untrusted { .. } => return Err(RenderError::UnsupportedWidget),
+                Widget::Untrusted { .. } => unreachable!("handled above"),
+                // Console widgets (MUI-046), as in line mode. A critical
+                // status is drawn like a warning; its tone is in the text.
+                Widget::Link { label, target, .. } => (
+                    format!("{indent}{}", manyui_core::link_text(label, target)),
+                    None,
+                    RowKind::Normal,
+                ),
+                Widget::Status {
+                    label, value, tone, ..
+                } => (
+                    format!(
+                        "{indent}{}",
+                        manyui_core::status_text(label, value, *tone, labels)
+                    ),
+                    None,
+                    if *tone == manyui_core::StatusTone::Critical {
+                        RowKind::Warning
+                    } else {
+                        RowKind::Normal
+                    },
+                ),
+                Widget::Filter {
+                    label,
+                    options,
+                    selected,
+                    ..
+                } => (
+                    format!(
+                        "{indent}{}",
+                        manyui_core::filter_text(label, options, selected.as_deref())
+                    ),
+                    None,
+                    RowKind::Normal,
+                ),
+                Widget::Pager {
+                    label,
+                    previous,
+                    next,
+                    ..
+                } => (
+                    format!(
+                        "{indent}{}",
+                        manyui_core::pager_text(label, *previous, *next)
+                    ),
+                    None,
+                    RowKind::Normal,
+                ),
                 Widget::Group { label, .. } => (format!("{indent}{label}"), None, RowKind::Normal),
                 Widget::Text { text, .. } => (format!("{indent}{text}"), None, RowKind::Normal),
                 Widget::Muted { text, .. } => (format!("{indent}{text}"), None, RowKind::Muted),
@@ -601,7 +761,15 @@ mod tests {
         fn first(widget: Widget) -> (String, bool) {
             let document = Document::new("s".into(), "T".into(), widget).unwrap();
             let presentation = Presentation::console(Labels::english(), Theme::plain());
-            let rows = rows(&document.display_entries(), &presentation, None, None, 80).unwrap();
+            let rows = rows(
+                &document.display_entries(),
+                &presentation,
+                None,
+                None,
+                80,
+                &[],
+            )
+            .unwrap();
             (
                 rows[0].text.to_string(),
                 matches!(rows[0].kind, RowKind::Warning),
@@ -686,7 +854,7 @@ mod tests {
             focus_marker: true,
             ..Presentation::new(Labels::english())
         };
-        let rows = rows(&document.display_entries(), &plain, focus, None, 80).unwrap();
+        let rows = rows(&document.display_entries(), &plain, focus, None, 80, &[]).unwrap();
         assert_eq!(
             texts(&rows),
             [
@@ -711,7 +879,17 @@ mod tests {
         presentation: &Presentation<'_>,
         focus: Option<Focus<'_>>,
     ) -> Vec<String> {
-        texts(&rows(&document.display_entries(), presentation, focus, None, 80).unwrap())
+        texts(
+            &rows(
+                &document.display_entries(),
+                presentation,
+                focus,
+                None,
+                80,
+                &[],
+            )
+            .unwrap(),
+        )
     }
 
     #[test]
@@ -734,7 +912,15 @@ mod tests {
         )
         .unwrap();
         let presentation = Presentation::console(Labels::english(), Theme::plain());
-        let rows = rows(&document.display_entries(), &presentation, None, None, 80).unwrap();
+        let rows = rows(
+            &document.display_entries(),
+            &presentation,
+            None,
+            None,
+            80,
+            &[],
+        )
+        .unwrap();
         assert_eq!(
             focus_index(&rows, Some(Focus::Choice("same"))).unwrap(),
             Some(2)
@@ -777,7 +963,15 @@ mod tests {
         )
         .unwrap();
         let presentation = Presentation::console(Labels::english(), Theme::plain());
-        let rows = rows(&document.display_entries(), &presentation, None, None, 80).unwrap();
+        let rows = rows(
+            &document.display_entries(),
+            &presentation,
+            None,
+            None,
+            80,
+            &[],
+        )
+        .unwrap();
         assert!(matches!(
             rows.last().unwrap().kind,
             RowKind::Tiles {
@@ -809,7 +1003,15 @@ mod tests {
         )
         .unwrap();
         let presentation = Presentation::console(Labels::english(), Theme::plain());
-        let rows = rows(&document.display_entries(), &presentation, None, None, 80).unwrap();
+        let rows = rows(
+            &document.display_entries(),
+            &presentation,
+            None,
+            None,
+            80,
+            &[],
+        )
+        .unwrap();
         assert_eq!(rows[0].text, "e.g. host-1");
         let style = rows[0].style(&presentation, false);
         assert!(style.add_modifier.contains(Modifier::DIM));
@@ -871,7 +1073,7 @@ mod tests {
         )
         .unwrap();
         let presentation = Presentation::console(Labels::english(), Theme::plain());
-        let texts: Vec<_> = rows(&doc.display_entries(), &presentation, None, None, 80)
+        let texts: Vec<_> = rows(&doc.display_entries(), &presentation, None, None, 80, &[])
             .unwrap()
             .iter()
             .map(|row| row.text.clone())
@@ -934,7 +1136,15 @@ mod tests {
             widget: "t",
             item: name.as_str(),
         });
-        let rows = rows(&document.display_entries(), &presentation, focus, None, 30).unwrap();
+        let rows = rows(
+            &document.display_entries(),
+            &presentation,
+            focus,
+            None,
+            30,
+            &[],
+        )
+        .unwrap();
         assert_eq!(rows[1].text, format!("> 1) {}~   1 KiB", "x".repeat(16)));
         assert!(rows
             .iter()
@@ -947,10 +1157,274 @@ mod tests {
             .unwrap();
         assert_eq!(detail.text, format!("1) {name}  1 KiB"));
         // Unfocused or uncut rows have none.
-        let rows = super::rows(&document.display_entries(), &presentation, None, None, 30).unwrap();
+        let rows = super::rows(
+            &document.display_entries(),
+            &presentation,
+            None,
+            None,
+            30,
+            &[],
+        )
+        .unwrap();
         assert!(!rows.iter().any(|row| matches!(row.kind, RowKind::Detail)));
-        let rows =
-            super::rows(&document.display_entries(), &presentation, focus, None, 400).unwrap();
+        let rows = super::rows(
+            &document.display_entries(),
+            &presentation,
+            focus,
+            None,
+            400,
+            &[],
+        )
+        .unwrap();
         assert!(!rows.iter().any(|row| matches!(row.kind, RowKind::Detail)));
+    }
+
+    mod console_widgets {
+        use super::*;
+        use manyui_core::{Align, Column, FilterOption, LinkTarget, StatusTone, TableRow};
+
+        fn plain() -> Presentation<'static> {
+            Presentation {
+                choice_ids: false,
+                ..Presentation::new(Labels::english())
+            }
+        }
+
+        fn drawn(document: &Document, focus: Option<Focus<'_>>, columns: usize) -> Vec<String> {
+            texts(
+                &rows(
+                    &document.display_entries(),
+                    &plain(),
+                    focus,
+                    None,
+                    columns,
+                    document.untrusted_columns(),
+                )
+                .unwrap(),
+            )
+        }
+
+        fn widgets() -> Document {
+            let root = Widget::Group {
+                id: "g".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Link {
+                        id: "back".into(),
+                        label: "Nodes".into(),
+                        target: LinkTarget::Route("nodes".into()),
+                    },
+                    Widget::Status {
+                        id: "phase".into(),
+                        label: "Phase".into(),
+                        value: "NotReady".into(),
+                        tone: StatusTone::Critical,
+                    },
+                    Widget::Status {
+                        id: "drain".into(),
+                        label: "Drain".into(),
+                        value: "running".into(),
+                        tone: StatusTone::Caution,
+                    },
+                    Widget::Table {
+                        id: "t".into(),
+                        columns: vec![Column {
+                            header: "Kind".into(),
+                            align: Align::Start,
+                        }],
+                        sort: None,
+                        rows: Vec::new(),
+                        window: None,
+                        focused: None,
+                    },
+                    Widget::Filter {
+                        id: "kind".into(),
+                        applies_to: "t".into(),
+                        label: "Kind".into(),
+                        options: vec![FilterOption {
+                            id: "all".into(),
+                            label: "All".into(),
+                        }],
+                        selected: Some("all".into()),
+                    },
+                    Widget::Pager {
+                        id: "p".into(),
+                        applies_to: "t".into(),
+                        label: "1 to 50".into(),
+                        previous: false,
+                        next: true,
+                    },
+                    Widget::Untrusted {
+                        id: "log".into(),
+                        label: "Run log".into(),
+                        lines: vec!["abc\u{202E}defgh<ij".into()],
+                    },
+                ],
+            };
+            Document::new("s".into(), "T".into(), root).unwrap()
+        }
+
+        #[test]
+        fn console_widgets_are_drawn_as_in_line_mode() {
+            let document = widgets();
+            let presentation = plain();
+            let all = rows(
+                &document.display_entries(),
+                &presentation,
+                None,
+                None,
+                80,
+                &[],
+            )
+            .unwrap();
+            assert_eq!(
+                texts(&all),
+                [
+                    "Nodes <nodes>",
+                    "Phase: NotReady (critical)",
+                    "Drain: running (caution)",
+                    "   Kind",
+                    "Kind: [x] All",
+                    "1 to 50 >",
+                    "Run log (unverified):",
+                    "  | abc<U+202E>defgh<<ij",
+                ]
+            );
+            // The critical tone is drawn like a warning, besides its word.
+            assert!(matches!(all[1].kind, RowKind::Warning));
+            assert!(matches!(all[2].kind, RowKind::Normal));
+        }
+
+        #[test]
+        fn untrusted_lines_wrap_between_escapes_and_keep_their_mark() {
+            // 4 columns of `  | `, then 10: "abc<U+202E>" is 11 wide.
+            let lines = drawn(&widgets(), None, 14);
+            let log = lines
+                .iter()
+                .skip_while(|line| !line.starts_with("Run log"))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                log,
+                [
+                    "Run log (unverified):",
+                    "  | abc",
+                    "  | <U+202E>de",
+                    "  | fgh<<ij"
+                ]
+            );
+            // An escape wider than the room (7 of 11) is refused, never
+            // split; at 12 it fits exactly.
+            assert!(rows(&widgets().display_entries(), &plain(), None, None, 11, &[],).is_err());
+        }
+
+        fn objectives(cell: &str) -> Document {
+            Document::new(
+                "s".into(),
+                "T".into(),
+                Widget::Table {
+                    id: "m".into(),
+                    columns: vec![
+                        Column {
+                            header: "Objective".into(),
+                            align: Align::Start,
+                        },
+                        Column {
+                            header: "State".into(),
+                            align: Align::End,
+                        },
+                    ],
+                    sort: None,
+                    rows: vec![TableRow {
+                        id: "m1".into(),
+                        cells: vec![cell.into(), "open".into()],
+                    }],
+                    window: None,
+                    focused: None,
+                },
+            )
+            .unwrap()
+            .with_untrusted_column("m", 0)
+            .unwrap()
+        }
+
+        #[test]
+        fn an_untrusted_cell_is_escaped_before_it_is_cut_never_inside_an_escape() {
+            let document = objectives("fix \u{200B}the build now");
+            // Whole: escaped, the header marked.
+            assert_eq!(
+                drawn(&document, None, 80),
+                [
+                    "   Objective (unverified)     State",
+                    "1) fix <U+200B>the build now   open",
+                ]
+            );
+            // Every width that cuts the cell: never inside `<U+200B>`.
+            for columns in 14..=36 {
+                let lines = drawn(&document, None, columns);
+                let row = &lines[1];
+                if let Some(cut) = row.find('~') {
+                    let kept = &row[..cut];
+                    let opened = kept.matches('<').count();
+                    let closed = kept.matches('>').count();
+                    assert_eq!(opened, closed, "{columns}: {row}");
+                }
+            }
+        }
+
+        #[test]
+        fn with_the_console_font_a_cut_never_splits_an_escape_nor_panics() {
+            // Installer's cases: characters the console font replaces,
+            // whose byte lengths change, before an escape.
+            let console = Presentation::console(Labels::english(), Theme::plain());
+            for cell in [
+                "日日日\u{1B}abcdefghijklmnopqrstuvwxyz",
+                "日日é\u{1B}éééééééééééééé\u{2019}x<y\u{202E}z",
+            ] {
+                let document = objectives(cell);
+                for columns in 6..=60 {
+                    let lines = texts(
+                        &rows(
+                            &document.display_entries(),
+                            &console,
+                            None,
+                            None,
+                            columns,
+                            document.untrusted_columns(),
+                        )
+                        .unwrap(),
+                    );
+                    let row = &lines[1];
+                    let kept = row.split('~').next().unwrap_or_default();
+                    let mut rest = kept;
+                    // Every `<` left opens a whole escape: `<<` or `<…>`.
+                    while let Some(open) = rest.find('<') {
+                        rest = &rest[open..];
+                        if rest.starts_with("<<") {
+                            rest = &rest[2..];
+                        } else {
+                            let close = rest.find('>');
+                            assert!(close.is_some(), "{columns}: {row}");
+                            rest = &rest[close.unwrap_or_default() + 1..];
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn a_cut_focused_untrusted_row_is_shown_whole_escaped_and_wrapped() {
+            let document = objectives("日本\u{1B}語の目標");
+            let focus = Some(Focus::Item {
+                widget: "m",
+                item: "m1",
+            });
+            let lines = drawn(&document, focus, 20);
+            assert!(lines[1].contains('~'), "{lines:?}");
+            let detail: Vec<&String> = lines.iter().skip(2).collect();
+            assert_eq!(detail, ["1) 日本<ESC>語の目標", "     open"]);
+            for line in &lines {
+                assert!(!line.contains('\u{1B}'), "{line:?}");
+            }
+        }
     }
 }

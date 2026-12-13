@@ -70,9 +70,142 @@ pub fn escape_untrusted(text: &str) -> String {
     out
 }
 
+/// `prefix`, a prefix of `escaped` (text from [`escape_untrusted`]),
+/// shortened so that it never ends inside an escape: if it ends within
+/// `<…>` or `<<`, it ends before that escape instead, so that an escape is
+/// shown whole or not at all. Empty if `prefix` is not a prefix of
+/// `escaped`; it never panics.
+pub fn whole_escapes<'a>(escaped: &str, prefix: &'a str) -> &'a str {
+    if !escaped.starts_with(prefix) {
+        return "";
+    }
+    let end = prefix.len();
+    let bytes = escaped.as_bytes();
+    let mut at = 0;
+    while at < end && at < bytes.len() {
+        let next = if bytes[at] == b'<' {
+            if bytes.get(at + 1) == Some(&b'<') {
+                at + 2
+            } else {
+                escaped[at..]
+                    .find('>')
+                    .map_or(bytes.len(), |close| at + close + 1)
+            }
+        } else {
+            at + escaped[at..].chars().next().map_or(1, char::len_utf8)
+        };
+        if next > end {
+            return &prefix[..at];
+        }
+        at = next;
+    }
+    prefix
+}
+
+/// The pieces of escaped text: each escape (`<…>` or `<<`) whole, marked
+/// `true`, and the text between escapes, marked `false`.
+pub(crate) fn escaped_pieces(escaped: &str) -> Vec<(&str, bool)> {
+    let mut pieces = Vec::new();
+    let mut rest = escaped;
+    while !rest.is_empty() {
+        let (size, escape) = match rest.find('<') {
+            Some(0) if rest.starts_with("<<") => (2, true),
+            Some(0) => (rest.find('>').map_or(rest.len(), |close| close + 1), true),
+            Some(open) => (open, false),
+            None => (rest.len(), false),
+        };
+        pieces.push((&rest[..size], escape));
+        rest = &rest[size..];
+    }
+    pieces
+}
+
+/// `escaped` cut to at most `room` wide as `width` measures it, never
+/// inside an escape: escapes are kept whole or dropped, and the text
+/// between them is cut with `cut`, which may also transliterate it (the
+/// console font) as it does for any cell.
+pub(crate) fn cut_escaped(
+    escaped: &str,
+    room: usize,
+    width: fn(&str) -> usize,
+    cut: fn(&str, usize) -> String,
+) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for (piece, escape) in escaped_pieces(escaped) {
+        let size = width(piece);
+        if used + size <= room {
+            out.push_str(piece);
+            used += size;
+            continue;
+        }
+        if !escape {
+            out.push_str(&cut(piece, room - used));
+        }
+        break;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_escapes_is_total() {
+        assert_eq!(whole_escapes("ab<ESC>", "?"), "");
+        assert_eq!(whole_escapes("日<ESC>", "?<E"), "");
+        assert_eq!(whole_escapes("é<ESC>", "é<E"), "é");
+    }
+
+    #[test]
+    fn cut_escaped_never_splits_an_escape_whatever_the_cut_does() {
+        fn chars(text: &str) -> usize {
+            text.chars().count()
+        }
+        // A cut that transliterates, as the console font does: byte
+        // lengths change, the result is no prefix of the input.
+        fn ascii(text: &str, room: usize) -> String {
+            text.chars()
+                .map(|c| if c.is_ascii() { c } else { '?' })
+                .take(room)
+                .collect()
+        }
+        let escaped = escape_untrusted("日日é\u{1B}éé<x\u{202E}y");
+        assert_eq!(escaped, "日日é<ESC>éé<<x<U+202E>y");
+        for room in 0..=escaped.chars().count() + 2 {
+            let cut = cut_escaped(&escaped, room, chars, ascii);
+            assert!(chars(&cut) <= room, "{room}: {cut}");
+            // Every escape left is whole.
+            for (piece, escape) in escaped_pieces(&cut) {
+                assert!(
+                    !escape || piece == "<<" || piece.ends_with('>'),
+                    "{room}: {cut}"
+                );
+            }
+        }
+        assert_eq!(cut_escaped(&escaped, 5, chars, ascii), "日日é");
+        assert_eq!(cut_escaped(&escaped, 2, chars, ascii), "??");
+        assert_eq!(cut_escaped(&escaped, 8, chars, ascii), "日日é<ESC>");
+    }
+
+    #[test]
+    fn a_cut_never_falls_inside_an_escape() {
+        let escaped = escape_untrusted("ab\u{202E}c<d");
+        assert_eq!(escaped, "ab<U+202E>c<<d");
+        let cut = |n: usize| whole_escapes(&escaped, &escaped[..n]);
+        assert_eq!(cut(2), "ab");
+        for inside in 3..10 {
+            assert_eq!(cut(inside), "ab", "{inside}");
+        }
+        assert_eq!(cut(10), "ab<U+202E>");
+        assert_eq!(cut(11), "ab<U+202E>c");
+        assert_eq!(cut(12), "ab<U+202E>c");
+        assert_eq!(cut(13), "ab<U+202E>c<<");
+        assert_eq!(cut(escaped.len()), escaped);
+        let wide = escape_untrusted("日本\u{1B}語");
+        assert_eq!(whole_escapes(&wide, &wide[..8]), "日本");
+    }
 
     #[test]
     fn controls_and_format_characters_are_escaped_visibly() {
