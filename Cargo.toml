@@ -5,6 +5,9 @@ members = [
     "crates/manyui-cli",
     "crates/manyui-tui",
     "crates/manyui-json",
+    # Product consoles (MUI-038): never a dependency of manyui-core,
+    # manyui-cli or manyui-tui.
+    "crates/manyui-app",
 ]
 
 [workspace.package]

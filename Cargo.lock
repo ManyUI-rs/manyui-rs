@@ -458,6 +458,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "manyui-app"
+version = "0.1.0"
+dependencies = [
+ "manyui-core",
+]
+
+[[package]]
 name = "manyui-cli"
 version = "0.1.0"
 dependencies = [

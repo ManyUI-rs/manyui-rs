@@ -31,6 +31,7 @@
 
 ### Added
 
+- `manyui-app` (MUI-038 to MUI-041), a new crate for product console engines, never a dependency of `manyui-core`, `manyui-cli` or `manyui-tui`. It holds the `Engine` trait (sans-IO: `open`, `on_response`, `on_event`, `on_intent`, `view`) and the `Effect`s a host carries out (requests, subscriptions, navigation, sign-in, hand-off to the web interface). It also has checked `Route`s and `ApiPath`s: no scheme, authority, dot segment (even percent-encoded), backslash, encoded slash or control character. `resolve` keeps a URL to the API base (`https`, or `http` to loopback only). `View` adds navigation entries and a staleness period, and `History` keeps routes for back outside a browser. Nothing in the existing crates changes. Assisted-by: AI.
 - `DocumentController::render_with`: the controller's render with a presentation, such as the console profile, for `webterminal` (MUI-035). `render` is unchanged and calls it. Assisted-by: AI.
 - `ListFocus::focus` and `TileFocus::select`: focus a row, or select a tile, by pointer (a click, a tap, a gesture's centre). Like keys, they emit a checked select intent and nothing is activated until drawn (MUI-029). Assisted-by: AI.
 - `manyui-json`: `manyui-intent/1`, a choice made or an action on an item as JSON, for a browser host's callback (`encode_event`, `decode_event`, `INTENT_SCHEMA`). Unknown members and actions are refused; integers stay within 2^53 − 1. Assisted-by: AI.
