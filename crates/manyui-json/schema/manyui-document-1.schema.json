@@ -689,7 +689,8 @@
                     "route": {
                       "type": "string",
                       "minLength": 1,
-                      "maxLength": 2048
+                      "maxLength": 2048,
+                      "description": "At most 2,048 bytes of UTF-8 with no control or bidirectional character; JSON Schema counts characters, not bytes: the decoder checks."
                     }
                   },
                   "required": [
@@ -803,7 +804,7 @@
             "options"
           ],
           "additionalProperties": false,
-          "description": "One choice among options narrowing a tree or table of the body (MUI-046); `selected` absent for all."
+          "description": "One choice among options narrowing a tree or table of the body (MUI-046); `selected` absent when nothing is chosen yet. \"All\" is an option of the product's when it offers it."
         },
         {
           "type": "object",

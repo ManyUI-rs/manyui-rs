@@ -41,7 +41,8 @@
   - `escape_untrusted` escapes by Unicode category (Cc, Cf, Zl, Zp; Unicode 15.0.0), with short names such as `<ESC>` and `<U+XXXX>` for the rest. A literal `<` is written `<<`.
   - Links, filters, pagers and untrusted text cannot appear in a footer.
   - Three new `Labels` fields: `caution`, `critical` and `untrusted`. Code that builds `Labels` without `..Labels::english()` must add them.
-  - Line mode and the TUI refuse these widgets and untrusted columns whole (`UnsupportedWidget`) until they draw them.
+  - Line mode and the TUI refuse these widgets and untrusted columns whole (`UnsupportedWidget`) until they draw them. Every adapter must refuse a document with `untrusted_columns` (`UnsupportedWidget`) until it draws them. No type forces it to, so this is a condition of the `manyui-slint` and `web` bumps (Installer).
+  - A filter with no `selected` has nothing chosen yet. "All" is the product's own option, and no intent clears a filter.
   - The Installer goldens are now pinned to installer df5e048, at or after 2bdf488 as Installer requires. Only the recovery key's QR rows changed, because of installer SEC-005. Assisted-by: AI.
 - `manyui-app`, from AgentConsole's review:
   - `Route` refuses a leading `/`, dot segments (also `%2e`), encoded slashes, backslashes and percents in its path, and spaces, backslashes and `#`, so that a link built from a route (often product data, or a crafted URL) stays under the console's base. Engines treat routes as untrusted.

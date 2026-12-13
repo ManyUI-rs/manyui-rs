@@ -216,7 +216,9 @@ pub enum Widget {
     },
     /// One choice among `options` narrowing the tree or table `applies_to`
     /// (MUI-046). The engine asks the product again; `selected` is the
-    /// option shown as chosen, none for all.
+    /// option shown as chosen, none when nothing is chosen yet. "All" is
+    /// one of the product's options when it offers it: no intent clears a
+    /// filter, so that there is only one way to say all.
     Filter {
         id: String,
         applies_to: String,
@@ -577,6 +579,10 @@ impl Document {
     }
 
     /// The untrusted columns, in the order marked.
+    ///
+    /// No type forces an adapter to read this: every adapter refuses a
+    /// document with untrusted columns (`UnsupportedWidget`) until it draws
+    /// them escaped and marked, never as public text (MUI-010, MUI-043).
     pub fn untrusted_columns(&self) -> &[(String, usize)] {
         &self.untrusted
     }
