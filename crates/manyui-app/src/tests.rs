@@ -116,6 +116,23 @@ fn routes_and_labels_are_plain_text() {
     assert_eq!(Route::new(""), Err(RouteError::Length));
     assert_eq!(Route::new("nodes\n"), Err(RouteError::Character));
     assert_eq!(Route::new("nodes\u{202E}"), Err(RouteError::Character));
+    assert!(Route::new("nodes/n%201?label=a/b&x=..").is_ok());
+    for bad in ["nodes x", "a\\b", "a#b"] {
+        assert_eq!(Route::new(bad), Err(RouteError::Character), "{bad}");
+    }
+    for bad in [
+        "/evil.example/x",
+        "//evil.example/x",
+        "../admin",
+        "a/./b",
+        "a/%2e%2E/b",
+        "..%2f",
+        "a%2fb",
+        "a%5Cb",
+        "a%25b",
+    ] {
+        assert_eq!(Route::new(bad), Err(RouteError::Shape), "{bad}");
+    }
     let doc = Document::new(
         "s".into(),
         "Nodes".into(),

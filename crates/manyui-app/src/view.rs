@@ -15,15 +15,21 @@ pub const NAV_ENTRIES: usize = 64;
 pub enum RouteError {
     /// Empty or longer than [`ROUTE_BYTES`].
     Length,
-    /// A control or bidirectional formatting character.
+    /// A control or bidirectional formatting character, a space, a
+    /// backslash or `#`.
     Character,
+    /// A leading `/` (a route is relative to the console's base), or a
+    /// `.` or `..` segment, or an encoded slash, backslash or percent, in
+    /// its path: a route can never lead a link off the console.
+    Shape,
 }
 
 impl fmt::Display for RouteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Length => "route is empty or too long",
-            Self::Character => "route holds a control or bidirectional character",
+            Self::Character => "route holds a character it may not",
+            Self::Shape => "route is absolute or holds a dot segment or encoded separator",
         })
     }
 }
@@ -35,7 +41,9 @@ fn plain(text: &str) -> bool {
 }
 
 /// A view's name, as the engine defines it: an opaque string such as
-/// `nodes?label=gpu` or `nodes/n1`. `web` maps it to the page's URL (deep
+/// `nodes?label=gpu` or `nodes/n1`, relative to the console's base. Routes
+/// come from product data and from URLs anyone can craft: engines treat
+/// them as untrusted input, and hosts check them again. `web` maps it to the page's URL (deep
 /// links, reload, back and forward); a native host keeps it in its
 /// [`crate::History`]; `cli` takes it as an argument. It is never a URL an
 /// adapter opens.
@@ -52,8 +60,27 @@ impl Route {
         if route.is_empty() || route.len() > ROUTE_BYTES {
             return Err(RouteError::Length);
         }
-        if !plain(route) {
+        if !plain(route)
+            || route
+                .chars()
+                .any(|c| c.is_whitespace() || matches!(c, '\\' | '#'))
+        {
             return Err(RouteError::Character);
+        }
+        // Routes often hold product data (names, IDs): checked so that a
+        // link built from one stays under the console's base (MUI-040).
+        let path = route.split('?').next().unwrap_or("");
+        if path.starts_with('/') {
+            return Err(RouteError::Shape);
+        }
+        for segment in path.split('/') {
+            let lower = segment.to_ascii_lowercase();
+            if lower.contains("%2f") || lower.contains("%5c") || lower.contains("%25") {
+                return Err(RouteError::Shape);
+            }
+            if matches!(lower.replace("%2e", ".").as_str(), "." | "..") {
+                return Err(RouteError::Shape);
+            }
         }
         Ok(Self(route.to_owned()))
     }

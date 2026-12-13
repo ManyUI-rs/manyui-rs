@@ -26,11 +26,15 @@ macro_rules! export_engine {
                     const { RefCell::new(::std::vec::Vec::new()) };
             }
 
-            /// A buffer of `len` bytes for the page to fill.
+            /// A buffer of `len` bytes for the page to fill, or null above
+            /// `MAX_CALL_BYTES`.
             #[no_mangle]
             pub extern "C" fn manyui_app_alloc(len: usize) -> *mut u8 {
-                let mut buffer = ::std::mem::ManuallyDrop::new(::std::vec![0u8; len]);
-                buffer.as_mut_ptr()
+                if len > $crate::json::MAX_CALL_BYTES {
+                    return ::std::ptr::null_mut();
+                }
+                let buffer: ::std::boxed::Box<[u8]> = ::std::vec![0u8; len].into_boxed_slice();
+                ::std::boxed::Box::into_raw(buffer).cast::<u8>()
             }
 
             /// Take back a buffer that no call consumed.
@@ -40,7 +44,7 @@ macro_rules! export_engine {
             /// consumed.
             #[no_mangle]
             pub unsafe extern "C" fn manyui_app_free(ptr: *mut u8, len: usize) {
-                drop(::std::vec::Vec::from_raw_parts(ptr, len, len));
+                drop(::std::boxed::Box::from_raw(::std::ptr::slice_from_raw_parts_mut(ptr, len)));
             }
 
             /// Apply one call; returns the answer's length.
@@ -50,7 +54,8 @@ macro_rules! export_engine {
             /// consumed.
             #[no_mangle]
             pub unsafe extern "C" fn manyui_app_call(ptr: *mut u8, len: usize) -> usize {
-                let request = ::std::vec::Vec::from_raw_parts(ptr, len, len);
+                let request = ::std::boxed::Box::from_raw(::std::ptr::slice_from_raw_parts_mut(ptr, len))
+                    .into_vec();
                 let answer = match ::std::string::String::from_utf8(request) {
                     Ok(text) => ENGINE.with_borrow_mut(|engine| {
                         let engine = engine.get_or_insert_with(|| ::std::boxed::Box::new($make));

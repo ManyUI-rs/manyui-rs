@@ -27,6 +27,10 @@ use crate::{
 /// The version every answer carries.
 pub const VERSION: &str = "manyui-app/1";
 
+/// The longest call a WebAssembly engine takes, in bytes: a response body
+/// is at most this, less its envelope. Hosts cap bodies below it.
+pub const MAX_CALL_BYTES: usize = 16 << 20;
+
 fn query(pairs: &[(String, String)]) -> Value {
     Value::Array(
         pairs
