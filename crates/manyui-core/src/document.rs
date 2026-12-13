@@ -3,7 +3,7 @@ use std::collections::HashSet;
 
 use crate::collections::{
     check_focused, check_table, check_tiles, check_tree, CollectionProblem, Column, Shading, Sort,
-    TableRow, Tile, TreeRow, Window,
+    TableRow, Tile, TreeRow, Window, ITEM_ID_BYTES,
 };
 use crate::{Choice, Screen};
 
@@ -36,6 +36,12 @@ pub struct Labels<'a> {
     pub unavailable: &'a str,
     /// Prefix that keeps a warning distinguishable without colour.
     pub warning: &'a str,
+    /// The mark of a [`StatusTone::Caution`] status, without colour.
+    pub caution: &'a str,
+    /// The mark of a [`StatusTone::Critical`] status, without colour.
+    pub critical: &'a str,
+    /// The mark of untrusted text and columns (MUI-043).
+    pub untrusted: &'a str,
 }
 
 impl Labels<'static> {
@@ -49,6 +55,9 @@ impl Labels<'static> {
             pending: "pending",
             unavailable: "unavailable",
             warning: "Warning",
+            caution: "caution",
+            critical: "critical",
+            untrusted: "unverified",
         }
     }
 }
@@ -189,6 +198,118 @@ pub enum Widget {
         shading: Shading,
         fallback: String,
     },
+    /// A link (MUI-046): to a route of the product's console, followed by
+    /// an [`crate::ItemAction::Follow`] intent, or to an allowlisted
+    /// external page, which text renderers show and never open.
+    Link {
+        id: String,
+        label: String,
+        target: LinkTarget,
+    },
+    /// A status in the product's own word, such as a node's phase, with a
+    /// tone that stays distinguishable without colour (MUI-046).
+    Status {
+        id: String,
+        label: String,
+        value: String,
+        tone: StatusTone,
+    },
+    /// One choice among `options` narrowing the tree or table `applies_to`
+    /// (MUI-046). The engine asks the product again; `selected` is the
+    /// option shown as chosen, none for all.
+    Filter {
+        id: String,
+        applies_to: String,
+        label: String,
+        options: Vec<FilterOption>,
+        selected: Option<String>,
+    },
+    /// Moves through the pages of the tree or table `applies_to` with the
+    /// product's cursor, which the engine keeps (MUI-046). `label` is
+    /// public text such as "Events 51 to 100".
+    Pager {
+        id: String,
+        applies_to: String,
+        label: String,
+        previous: bool,
+        next: bool,
+    },
+    /// Text from outside the product's record, such as a run log or a note
+    /// (MUI-043, MUI-046): shown apart under `label` and the untrusted
+    /// mark, each line escaped with [`crate::escape_untrusted`]. It never
+    /// becomes an action or a link, and is never in a footer.
+    Untrusted {
+        id: String,
+        label: String,
+        lines: Vec<String>,
+    },
+}
+
+/// Where a [`Widget::Link`] leads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkTarget {
+    /// A route of the product's console (MUI-040), opaque to ManyUI.
+    Route(String),
+    /// An `http` or `https` URL: printable ASCII, no `@` in its authority,
+    /// at most [`LINK_BYTES`].
+    External(String),
+}
+
+/// The longest route or URL of a link, in bytes.
+pub const LINK_BYTES: usize = 2048;
+
+/// The tone of a [`Widget::Status`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusTone {
+    Neutral,
+    Positive,
+    Caution,
+    Critical,
+}
+
+impl StatusTone {
+    /// The word text renderers print after the value, so that the tone
+    /// survives without colour: none for neutral and positive.
+    pub fn mark<'a>(self, labels: &Labels<'a>) -> Option<&'a str> {
+        match self {
+            Self::Neutral | Self::Positive => None,
+            Self::Caution => Some(labels.caution),
+            Self::Critical => Some(labels.critical),
+        }
+    }
+}
+
+/// `label: value`, then the tone's mark in parentheses if it has one.
+pub fn status_text(label: &str, value: &str, tone: StatusTone, labels: &Labels<'_>) -> String {
+    match tone.mark(labels) {
+        Some(mark) => format!("{label}: {value} ({mark})"),
+        None => format!("{label}: {value}"),
+    }
+}
+
+/// One option of a [`Widget::Filter`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FilterOption {
+    pub id: String,
+    pub label: String,
+}
+
+/// A move of a [`Widget::Pager`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageStep {
+    Previous,
+    Next,
+}
+
+/// What is wrong with a filter or pager.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlProblem {
+    /// `applies_to` names no tree or table of the document's body.
+    AppliesTo,
+    /// An option ID is empty, too long or repeated.
+    OptionId,
+    /// `selected` is not one of the options.
+    Selection,
 }
 
 /// The state of a [`Widget::Step`].
@@ -238,6 +359,11 @@ impl Widget {
             | Self::Tree { id, .. }
             | Self::Table { id, .. }
             | Self::Tiles { id, .. }
+            | Self::Link { id, .. }
+            | Self::Status { id, .. }
+            | Self::Filter { id, .. }
+            | Self::Pager { id, .. }
+            | Self::Untrusted { id, .. }
             | Self::Slot { id } => id,
             Self::Choice(choice) => &choice.id,
         }
@@ -268,6 +394,28 @@ pub enum DocumentError {
     /// Trees, tables and tiles cannot be in the footer, which is always
     /// shown whole.
     CollectionInFooter,
+    /// A link's route is empty, too long or holds a control or
+    /// bidirectional character, or its URL is not a plain `http` or
+    /// `https` URL (MUI-046).
+    InvalidLink {
+        widget: String,
+    },
+    /// A filter or pager is invalid.
+    InvalidControl {
+        widget: String,
+        problem: ControlProblem,
+    },
+    /// Links, filters and pagers cannot be in the footer, which holds the
+    /// product's own prompts.
+    ControlInFooter,
+    /// Untrusted text cannot be in the footer, beside the product's own
+    /// prompts and confirmations.
+    UntrustedInFooter,
+    /// An untrusted column names no column of a tree or table of the body.
+    UntrustedColumn {
+        widget: String,
+        column: usize,
+    },
 }
 
 /// Host IDs in an error are public (MUI-018) but up to 8 KiB: `Debug`
@@ -308,6 +456,22 @@ impl std::fmt::Debug for DocumentError {
                 .finish(),
             Self::RevisionBackwards => f.write_str("RevisionBackwards"),
             Self::CollectionInFooter => f.write_str("CollectionInFooter"),
+            Self::InvalidLink { widget } => f
+                .debug_struct("InvalidLink")
+                .field("widget", &ShortId(widget))
+                .finish(),
+            Self::InvalidControl { widget, problem } => f
+                .debug_struct("InvalidControl")
+                .field("widget", &ShortId(widget))
+                .field("problem", problem)
+                .finish(),
+            Self::ControlInFooter => f.write_str("ControlInFooter"),
+            Self::UntrustedInFooter => f.write_str("UntrustedInFooter"),
+            Self::UntrustedColumn { widget, column } => f
+                .debug_struct("UntrustedColumn")
+                .field("widget", &ShortId(widget))
+                .field("column", column)
+                .finish(),
         }
     }
 }
@@ -324,10 +488,13 @@ pub struct Document {
     root: Widget,
     footer: Vec<Widget>,
     revision: Option<u64>,
+    /// Untrusted columns (MUI-046): tree or table ID and column, in the
+    /// order marked.
+    untrusted: Vec<(String, usize)>,
 }
 
-/// As derived, with the revision only when there is one, so that a document
-/// without one prints as before revisions existed.
+/// As derived, with the revision and the untrusted columns only when there
+/// are some, so that a document without them prints as before they existed.
 impl std::fmt::Debug for Document {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut out = f.debug_struct("Document");
@@ -337,6 +504,9 @@ impl std::fmt::Debug for Document {
             .field("footer", &self.footer);
         if let Some(revision) = &self.revision {
             out.field("revision", revision);
+        }
+        if !self.untrusted.is_empty() {
+            out.field("untrusted", &self.untrusted);
         }
         out.finish()
     }
@@ -362,7 +532,53 @@ impl Document {
             root,
             footer: Vec::new(),
             revision: None,
+            untrusted: Vec::new(),
         })
+    }
+
+    /// Mark column `column` of the tree or table `widget` of the body as
+    /// untrusted text (MUI-043, MUI-046): renderers escape each of its cells
+    /// with [`crate::escape_untrusted`] before fitting it, and mark its
+    /// header. Marking a column twice changes nothing.
+    pub fn with_untrusted_column(
+        mut self,
+        widget: &str,
+        column: usize,
+    ) -> Result<Self, DocumentError> {
+        let columns = self
+            .entries()
+            .into_iter()
+            .find_map(|entry| match entry.widget {
+                Widget::Tree { id, columns, .. } | Widget::Table { id, columns, .. }
+                    if id == widget =>
+                {
+                    Some(columns.len())
+                }
+                _ => None,
+            });
+        if !columns.is_some_and(|count| column < count) {
+            return Err(DocumentError::UntrustedColumn {
+                widget: widget.to_owned(),
+                column,
+            });
+        }
+        if !self.is_untrusted_column(widget, column) {
+            self.untrusted.push((widget.to_owned(), column));
+        }
+        Ok(self)
+    }
+
+    /// Whether column `column` of the tree or table `widget` holds
+    /// untrusted text.
+    pub fn is_untrusted_column(&self, widget: &str, column: usize) -> bool {
+        self.untrusted
+            .iter()
+            .any(|(id, marked)| id == widget && *marked == column)
+    }
+
+    /// The untrusted columns, in the order marked.
+    pub fn untrusted_columns(&self) -> &[(String, usize)] {
+        &self.untrusted
     }
 
     /// Mark this document as revision `revision` of a screen that changes
@@ -409,6 +625,10 @@ impl Document {
                 Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. } => {
                     return Err(DocumentError::CollectionInFooter)
                 }
+                Widget::Link { .. } | Widget::Filter { .. } | Widget::Pager { .. } => {
+                    return Err(DocumentError::ControlInFooter)
+                }
+                Widget::Untrusted { .. } => return Err(DocumentError::UntrustedInFooter),
                 Widget::Group { children, .. } => pending.extend(children.iter()),
                 _ => {}
             }
@@ -480,6 +700,11 @@ impl Document {
                     | Widget::Tree { .. }
                     | Widget::Table { .. }
                     | Widget::Tiles { .. }
+                    | Widget::Link { .. }
+                    | Widget::Status { .. }
+                    | Widget::Filter { .. }
+                    | Widget::Pager { .. }
+                    | Widget::Untrusted { .. }
                     | Widget::Slot { .. } => None,
                 })
                 .collect(),
@@ -491,6 +716,7 @@ fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), Docum
     let mut ids = HashSet::new();
     let mut collections = HashSet::new();
     let mut tiles = Vec::new();
+    let mut controls = Vec::new();
     let mut pending: Vec<&Widget> = roots.collect();
     while let Some(node) = pending.pop() {
         if node.id().is_empty() {
@@ -542,7 +768,54 @@ fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), Docum
                 check_tiles(list, selected.as_deref()).map_err(invalid)?;
                 tiles.push((node.id(), equivalent.as_str()));
             }
+            Widget::Link { id, target, .. } => {
+                if !valid_link(target) {
+                    return Err(DocumentError::InvalidLink { widget: id.clone() });
+                }
+            }
+            Widget::Filter {
+                id,
+                applies_to,
+                options,
+                selected,
+                ..
+            } => {
+                let mut seen = HashSet::new();
+                for option in options {
+                    if option.id.is_empty()
+                        || option.id.len() > ITEM_ID_BYTES
+                        || !seen.insert(option.id.as_str())
+                    {
+                        return Err(DocumentError::InvalidControl {
+                            widget: id.clone(),
+                            problem: ControlProblem::OptionId,
+                        });
+                    }
+                }
+                if selected
+                    .as_ref()
+                    .is_some_and(|chosen| !seen.contains(chosen.as_str()))
+                {
+                    return Err(DocumentError::InvalidControl {
+                        widget: id.clone(),
+                        problem: ControlProblem::Selection,
+                    });
+                }
+                controls.push((id.as_str(), applies_to.as_str()));
+            }
+            Widget::Pager { id, applies_to, .. } => {
+                controls.push((id.as_str(), applies_to.as_str()))
+            }
             _ => {}
+        }
+    }
+    // A filter or pager acts on a list of the same document.
+    for (widget, applies_to) in controls {
+        if !collections.contains(applies_to) {
+            return Err(DocumentError::InvalidControl {
+                widget: widget.to_owned(),
+                problem: ControlProblem::AppliesTo,
+            });
         }
     }
     // A treemap is never the only way to reach its items (MUI-028).
@@ -556,6 +829,35 @@ fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), Docum
         }
     }
     Ok(())
+}
+
+/// A route: not empty, at most [`LINK_BYTES`], no control or bidirectional
+/// character (manyui-app's `Route` checks more). A URL: `http://` or
+/// `https://`, printable ASCII without a backslash, a non-empty authority with no
+/// `@`, at most [`LINK_BYTES`].
+fn valid_link(target: &LinkTarget) -> bool {
+    match target {
+        LinkTarget::Route(route) => {
+            !route.is_empty()
+                && route.len() <= LINK_BYTES
+                && !route
+                    .chars()
+                    .any(|c| c.is_control() || crate::is_bidi_control(c))
+        }
+        LinkTarget::External(url) => {
+            let Some(rest) = url
+                .strip_prefix("https://")
+                .or_else(|| url.strip_prefix("http://"))
+            else {
+                return false;
+            };
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            url.len() <= LINK_BYTES
+                && url.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
+                && !authority.is_empty()
+                && !authority.contains('@')
+        }
+    }
 }
 
 fn display(roots: &[Widget]) -> Vec<Entry<'_>> {
@@ -785,6 +1087,196 @@ mod tests {
                 choice_id: "verify".into()
             }),
             Err(Error::UnknownChoice)
+        );
+    }
+}
+
+#[cfg(test)]
+mod console_widgets {
+    use super::*;
+    use crate::{IntentError, ItemAction, ItemIntent};
+
+    fn table() -> Widget {
+        Widget::Table {
+            id: "events".into(),
+            columns: vec![Column {
+                header: "Message".into(),
+                align: crate::Align::Start,
+            }],
+            sort: None,
+            rows: vec![TableRow {
+                id: "e1".into(),
+                cells: vec!["x".into()],
+            }],
+            window: None,
+            focused: None,
+        }
+    }
+
+    fn page() -> Document {
+        let root = Widget::Group {
+            id: "page".into(),
+            label: String::new(),
+            children: vec![
+                Widget::Link {
+                    id: "back".into(),
+                    label: "Nodes".into(),
+                    target: LinkTarget::Route("nodes".into()),
+                },
+                Widget::Link {
+                    id: "out".into(),
+                    label: "Docs".into(),
+                    target: LinkTarget::External("https://example.org/".into()),
+                },
+                Widget::Filter {
+                    id: "kind".into(),
+                    applies_to: "events".into(),
+                    label: "Kind".into(),
+                    options: vec![FilterOption {
+                        id: "drain".into(),
+                        label: "Drain".into(),
+                    }],
+                    selected: None,
+                },
+                table(),
+                Widget::Pager {
+                    id: "pages".into(),
+                    applies_to: "events".into(),
+                    label: "1 to 50".into(),
+                    previous: false,
+                    next: true,
+                },
+            ],
+        };
+        Document::new("s".into(), "T".into(), root)
+            .unwrap()
+            .with_revision(1)
+    }
+
+    fn intent(widget: &str, action: ItemAction) -> ItemIntent {
+        ItemIntent {
+            screen_id: "s".into(),
+            revision: Some(1),
+            widget: widget.into(),
+            action,
+        }
+    }
+
+    #[test]
+    fn intents_on_links_filters_and_pagers_are_checked() {
+        let doc = page();
+        let check = |widget: &str, action| doc.check_item_intent(&intent(widget, action));
+        assert_eq!(check("back", ItemAction::Follow), Ok(()));
+        assert_eq!(
+            check("out", ItemAction::Follow),
+            Err(IntentError::UnsupportedAction)
+        );
+        assert_eq!(check("kind", ItemAction::Filter("drain".into())), Ok(()));
+        assert_eq!(
+            check("kind", ItemAction::Filter("power".into())),
+            Err(IntentError::UnknownItem)
+        );
+        assert_eq!(check("pages", ItemAction::Page(PageStep::Next)), Ok(()));
+        assert_eq!(
+            check("pages", ItemAction::Page(PageStep::Previous)),
+            Err(IntentError::UnsupportedAction)
+        );
+        assert_eq!(
+            check("events", ItemAction::Follow),
+            Err(IntentError::UnsupportedAction)
+        );
+        assert_eq!(
+            check("kind", ItemAction::Page(PageStep::Next)),
+            Err(IntentError::UnsupportedAction)
+        );
+    }
+
+    #[test]
+    fn untrusted_columns_are_document_state_shown_only_when_present() {
+        let plain = Document::new("s".into(), "T".into(), table()).unwrap();
+        let debug = format!("{plain:?}");
+        assert!(!debug.contains("untrusted"), "{debug}");
+        let marked = plain.clone().with_untrusted_column("events", 0).unwrap();
+        assert!(marked.is_untrusted_column("events", 0));
+        assert!(!plain.is_untrusted_column("events", 0));
+        assert_ne!(marked, plain);
+        assert!(format!("{marked:?}").ends_with(r#"untrusted: [("events", 0)] }"#));
+        assert_eq!(
+            marked.clone().with_untrusted_column("events", 0).unwrap(),
+            marked
+        );
+        assert_eq!(
+            plain.clone().with_untrusted_column("events", 1),
+            Err(DocumentError::UntrustedColumn {
+                widget: "events".into(),
+                column: 1
+            })
+        );
+        assert!(plain.with_untrusted_column("nothing", 0).is_err());
+    }
+
+    #[test]
+    fn the_footer_holds_no_control_and_no_untrusted_text() {
+        let doc = Document::new("s".into(), "T".into(), table()).unwrap();
+        let footer = |widget: Widget| doc.clone().with_footer(vec![widget]);
+        assert_eq!(
+            footer(Widget::Untrusted {
+                id: "u".into(),
+                label: "Note".into(),
+                lines: vec!["Enter: confirm".into()],
+            }),
+            Err(DocumentError::UntrustedInFooter)
+        );
+        assert_eq!(
+            footer(Widget::Link {
+                id: "l".into(),
+                label: "L".into(),
+                target: LinkTarget::Route("x".into()),
+            }),
+            Err(DocumentError::ControlInFooter)
+        );
+        assert!(footer(Widget::Status {
+            id: "st".into(),
+            label: "Stream".into(),
+            value: "live".into(),
+            tone: StatusTone::Positive,
+        })
+        .is_ok());
+    }
+
+    #[test]
+    fn external_links_are_plain_ascii_without_userinfo() {
+        let valid = |url: &str| valid_link(&LinkTarget::External(url.into()));
+        assert!(valid("https://example.org"));
+        assert!(valid("http://xn--exmple-cua.org/a?b=c@d#e"));
+        for bad in [
+            "https://good.example@evil.example",
+            "https://user:pw@example.org/",
+            "ftp://example.org",
+            "HTTPS://example.org",
+            "https:///path",
+            "https://exämple.org",
+            "https://example.org/a b",
+            "https://example.org/\u{7}",
+        ] {
+            assert!(!valid(bad), "{bad}");
+        }
+        assert!(!valid(&format!(
+            "https://example.org/{}",
+            "a".repeat(LINK_BYTES)
+        )));
+    }
+
+    #[test]
+    fn status_text_keeps_the_tone_without_colour() {
+        let labels = Labels::english();
+        assert_eq!(
+            status_text("Phase", "Draining", StatusTone::Caution, &labels),
+            "Phase: Draining (caution)"
+        );
+        assert_eq!(
+            status_text("Phase", "Ready", StatusTone::Positive, &labels),
+            "Phase: Ready"
         );
     }
 }

@@ -1,7 +1,7 @@
 //! Intents on the items of a tree, table or tiles (MUI-024 to MUI-029), and
 //! their check against the document shown (MUI-027). Nothing here executes
 //! an intent: the application decides, after its own checks.
-use crate::{Document, SortDirection, Widget, WINDOW_ROWS};
+use crate::{Document, LinkTarget, PageStep, SortDirection, Widget, WINDOW_ROWS};
 
 /// An action on a collection, made against one revision of one screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -10,7 +10,7 @@ pub struct ItemIntent {
     /// The revision shown when the intent was made, `None` for a document
     /// without revisions.
     pub revision: Option<u64>,
-    /// The widget ID of the tree, table or tiles.
+    /// The widget ID of the tree, table, tiles, link, filter or pager.
     pub widget: String,
     pub action: ItemAction,
 }
@@ -40,6 +40,12 @@ pub enum ItemAction {
     /// Leave the current tiles level (zoom out). The host ignores it at the
     /// top level.
     Back,
+    /// Follow a link to a route of the console (MUI-046).
+    Follow,
+    /// Choose a filter's option (MUI-046).
+    Filter(String),
+    /// Move a pager (MUI-046).
+    Page(PageStep),
 }
 
 /// Why an item intent does not apply to the document shown. The application
@@ -93,7 +99,12 @@ impl Document {
             .find(|widget| {
                 matches!(
                     widget,
-                    Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. }
+                    Widget::Tree { .. }
+                        | Widget::Table { .. }
+                        | Widget::Tiles { .. }
+                        | Widget::Link { .. }
+                        | Widget::Filter { .. }
+                        | Widget::Pager { .. }
                 ) && widget.id() == intent.widget
             })
             .ok_or(IntentError::UnknownWidget)?;
@@ -147,7 +158,28 @@ impl Document {
                     return Err(IntentError::InvalidRange);
                 }
             }
-            (ItemAction::Back, Widget::Tiles { .. }) => {}
+            (ItemAction::Back, Widget::Tiles { .. })
+            | (
+                ItemAction::Follow,
+                Widget::Link {
+                    target: LinkTarget::Route(_),
+                    ..
+                },
+            ) => {}
+            (ItemAction::Filter(option), Widget::Filter { options, .. }) => {
+                if !options.iter().any(|known| known.id == *option) {
+                    return Err(IntentError::UnknownItem);
+                }
+            }
+            (ItemAction::Page(step), Widget::Pager { previous, next, .. }) => {
+                let allowed = match step {
+                    PageStep::Previous => *previous,
+                    PageStep::Next => *next,
+                };
+                if !allowed {
+                    return Err(IntentError::UnsupportedAction);
+                }
+            }
             _ => return Err(IntentError::UnsupportedAction),
         }
         Ok(())

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:manyui:manyui-document:1",
   "title": "manyui-document/1",
-  "description": "A public ManyUI document (MUI-033). Every text is public: on-screen-only content (a slot) is never serialized (MUI-018). Integers stay within 2^53 - 1. The schema checks shape only; the decoder also validates the document (unique widget IDs, collections, tiles) and refuses it with a stable code: json.syntax, json.shape, version, on-screen-only, unsafe-integer, too-deep, empty-screen-id, empty-widget-id, duplicate-widget-id, choice-in-footer, collection-in-footer, revision-backwards, collection.empty-item-id, collection.item-id-too-long, collection.duplicate-item-id, collection.cell-count, collection.depth, collection.window, collection.sort-column, collection.tile-geometry, collection.tile-nesting, collection.too-many-tiles, collection.tone, collection.selection, collection.equivalent, collection.invalid, invalid. More codes may come; a host treats an unknown one as a refusal.",
+  "description": "A public ManyUI document (MUI-033). Every text is public: on-screen-only content (a slot) is never serialized (MUI-018). Integers stay within 2^53 - 1. The schema checks shape only; the decoder also validates the document (unique widget IDs, collections, tiles) and refuses it with a stable code: json.syntax, json.shape, version, on-screen-only, unsafe-integer, too-deep, empty-screen-id, empty-widget-id, duplicate-widget-id, choice-in-footer, collection-in-footer, revision-backwards, collection.empty-item-id, collection.item-id-too-long, collection.duplicate-item-id, collection.cell-count, collection.depth, collection.window, collection.sort-column, collection.tile-geometry, collection.tile-nesting, collection.too-many-tiles, collection.tone, collection.selection, collection.equivalent, collection.invalid, link, control.applies-to, control.option-id, control.selection, control-in-footer, untrusted-in-footer, untrusted-column, invalid. More codes may come; a host treats an unknown one as a refusal.",
   "type": "object",
   "properties": {
     "version": {
@@ -26,7 +26,29 @@
       "items": {
         "$ref": "#/$defs/widget"
       },
-      "description": "Always shown whole: no choice, tree, table or tiles."
+      "description": "Always shown whole: no choice, tree, table, tiles, link, filter, pager or untrusted text."
+    },
+    "untrusted_columns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "widget": {
+            "$ref": "#/$defs/id"
+          },
+          "column": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "required": [
+          "widget",
+          "column"
+        ],
+        "additionalProperties": false
+      },
+      "description": "Columns of trees or tables of the body that hold untrusted text (MUI-043, MUI-046): renderers escape each cell, then fit it. Absent when there are none."
     }
   },
   "required": [
@@ -646,6 +668,203 @@
           ],
           "additionalProperties": false,
           "description": "A treemap; `equivalent` names a tree or table of the same document (MUI-028)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "link"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "type": "string"
+            },
+            "target": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "route": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2048
+                    }
+                  },
+                  "required": [
+                    "route"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "external": {
+                      "type": "string",
+                      "pattern": "^https?://[!-~]+$",
+                      "maxLength": 2048
+                    }
+                  },
+                  "required": [
+                    "external"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "label",
+            "target"
+          ],
+          "additionalProperties": false,
+          "description": "A link (MUI-046): to a route of the console, or to an external http(s) URL that text renderers only show. A URL is printable ASCII with no backslash and no @ in its authority (the decoder checks)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "status"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "type": "string"
+            },
+            "value": {
+              "type": "string"
+            },
+            "tone": {
+              "enum": [
+                "neutral",
+                "positive",
+                "caution",
+                "critical"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "label",
+            "value",
+            "tone"
+          ],
+          "additionalProperties": false,
+          "description": "A status in the product's own word, with a tone that renderers keep without colour (MUI-046)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "filter"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "applies_to": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "type": "string"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/itemId"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "label"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "selected": {
+              "$ref": "#/$defs/itemId"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "applies_to",
+            "label",
+            "options"
+          ],
+          "additionalProperties": false,
+          "description": "One choice among options narrowing a tree or table of the body (MUI-046); `selected` absent for all."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "pager"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "applies_to": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "type": "string"
+            },
+            "previous": {
+              "type": "boolean"
+            },
+            "next": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "applies_to",
+            "label",
+            "previous",
+            "next"
+          ],
+          "additionalProperties": false,
+          "description": "Moves through the pages of a tree or table of the body; the cursor stays with the engine (MUI-046)."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "untrusted"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "type": "string"
+            },
+            "lines": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "label",
+            "lines"
+          ],
+          "additionalProperties": false,
+          "description": "Text from outside the product's record (MUI-043, MUI-046): shown apart, labelled, each line escaped. Never in the footer."
         }
       ]
     }

@@ -259,6 +259,10 @@ fn render(
     if Line::from(title.as_str()).width() > width {
         return Err(RenderError::ContentDoesNotFit);
     }
+    // Untrusted columns are not drawn yet (MUI-046): refused whole.
+    if !document.untrusted_columns().is_empty() {
+        return Err(RenderError::UnsupportedWidget);
+    }
     let entries = document.display_entries();
     let footer_entries = document.footer_entries();
     let rows = present::rows(&entries, presentation, focus, view, width)?;
