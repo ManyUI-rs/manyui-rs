@@ -8,3 +8,14 @@ rust-version.workspace = true
 
 [dependencies]
 manyui-core.workspace = true
+# MIT OR Apache-2.0; only with `json`, the `manyui-app/1` encoding a
+# browser host drives a WebAssembly engine with.
+manyui-json = { path = "../manyui-json", optional = true }
+serde_json = { version = "1", optional = true }
+
+[features]
+json = ["dep:manyui-json", "dep:serde_json"]
+
+[dev-dependencies]
+serde_json = "1"
+manyui-json = { path = "../manyui-json" }

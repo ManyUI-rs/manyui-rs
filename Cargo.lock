@@ -462,6 +462,8 @@ name = "manyui-app"
 version = "0.1.0"
 dependencies = [
  "manyui-core",
+ "manyui-json",
+ "serde_json",
 ]
 
 [[package]]

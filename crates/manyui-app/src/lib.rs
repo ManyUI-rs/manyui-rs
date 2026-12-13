@@ -24,8 +24,12 @@
 //! Authentication, authorization and every decision stay with the product.
 //! Nothing here executes an intent (MUI-004).
 
+#[cfg(feature = "json")]
+pub mod json;
 mod path;
 mod view;
+#[cfg(feature = "json")]
+mod wasm;
 
 pub use path::{resolve, ApiPath, PathError};
 pub use view::{NavEntry, Route, RouteError, View, ViewError};
@@ -103,12 +107,14 @@ pub enum Subscription {
     /// Read an event stream (for example server-sent events) at `path`.
     /// After a disconnection, resume from the last [`StreamEvent::resume`]
     /// the host received, or from `resume` before the first, never by
-    /// fetching everything again.
+    /// fetching everything again: in the query parameter `resume_query`
+    /// (ClusterConsole: `since`), or else as the stream's own last event ID.
     Stream {
         id: SubscriptionId,
         path: ApiPath,
         query: Vec<(String, String)>,
         resume: Option<String>,
+        resume_query: Option<String>,
     },
 }
 
