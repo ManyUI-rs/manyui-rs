@@ -13,12 +13,17 @@ pub enum PathError {
     /// A scheme or an authority (`//`): a path is always relative to the
     /// API base.
     NotRelative,
-    /// A control character, a space, a backslash, `?` or `#`.
+    /// A control character, a space, a backslash, `;`, `?` or `#`. A `;`
+    /// would start path parameters, which some servers strip before
+    /// resolving dot segments (`..;x`).
     Character,
     /// A `.` or `..` segment, plain or percent-encoded.
     DotSegment,
-    /// An encoded slash or backslash (`%2f`, `%5c`), an encoded control
-    /// character, or a `%` not followed by two hexadecimal digits.
+    /// An encoded slash or backslash (`%2f`, `%5c`), an encoded percent
+    /// (`%25`, which a server decoding twice would read as an encoding),
+    /// encoded text that is not UTF-8 or holds a control or bidirectional
+    /// character (C1 included, `%C2%80`; an encoded space is allowed), or a `%` not followed by two
+    /// hexadecimal digits.
     Encoding,
     /// The API base is not `https://`, or `http://` to a loopback address,
     /// or has user information, a query or a fragment.
@@ -72,7 +77,7 @@ fn decoded(segment: &str) -> Result<Vec<u8>, PathError> {
                 return Err(PathError::Encoding);
             };
             let value = high * 16 + low;
-            if value == b'/' || value == b'\\' || value < 0x20 || value == 0x7f {
+            if matches!(value, b'/' | b'\\' | b'%') {
                 return Err(PathError::Encoding);
             }
             out.push(value);
@@ -81,6 +86,15 @@ fn decoded(segment: &str) -> Result<Vec<u8>, PathError> {
             out.push(byte);
             index += 1;
         }
+    }
+    // Checked as characters, so that a control encoded in UTF-8 (C1) is
+    // refused like a single-byte one.
+    let text = std::str::from_utf8(&out).map_err(|_| PathError::Encoding)?;
+    if text
+        .chars()
+        .any(|c| c.is_control() || manyui_core::is_bidi_control(c))
+    {
+        return Err(PathError::Encoding);
     }
     Ok(out)
 }
@@ -100,7 +114,7 @@ impl ApiPath {
         }
         if path
             .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '?' | '#'))
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | ';' | '?' | '#'))
         {
             return Err(PathError::Character);
         }
@@ -154,7 +168,9 @@ fn encode(text: &str, out: &mut String) {
 /// [`PathError::Base`] unless `base` is `https://`, or `http://` to a
 /// loopback address (`localhost`, `127.0.0.0/8`, `[::1]`), without user
 /// information, query or fragment; [`PathError::Character`] for a control
-/// character in the query.
+/// character in the query. `localhost.`, with a trailing dot, is not taken
+/// for loopback. The base is the host's configuration: its own path prefix
+/// is kept as given, not checked for dot segments.
 pub fn resolve(
     base: &str,
     path: &ApiPath,

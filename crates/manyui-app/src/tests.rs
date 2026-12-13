@@ -40,6 +40,18 @@ fn paths_stay_relative_to_the_api_base() {
         ("/api/a%7F", PathError::Encoding),
         ("/api/a%", PathError::Encoding),
         ("/api/a%g1", PathError::Encoding),
+        // Path parameters, which some servers strip before dot segments.
+        ("/api/..;x/admin", PathError::Character),
+        ("/api/.;/admin", PathError::Character),
+        ("/api/a;b", PathError::Character),
+        // Double encoding: a server decoding twice would see `..`.
+        ("/api/%252e%252e/admin", PathError::Encoding),
+        ("/api/a%25", PathError::Encoding),
+        // Controls encoded in UTF-8 (C1), and other encoded controls.
+        ("/api/a%C2%80", PathError::Encoding),
+        ("/api/a%c2%9f", PathError::Encoding),
+        ("/api/a%E2%80%AE", PathError::Encoding),
+        ("/api/a%FF", PathError::Encoding),
     ];
     for (bad, error) in refused {
         assert_eq!(path(bad), Err(error), "{bad:?}");
@@ -74,6 +86,7 @@ fn a_url_keeps_the_base_origin_and_prefix() {
         assert!(resolve(base, &nodes, &[]).is_ok(), "{base}");
     }
     for base in [
+        "http://localhost.",
         "http://cluster.example.org",
         "http://127.0.0.1.evil.example",
         "ftp://host",
