@@ -116,6 +116,32 @@ impl Rgb {
             mid(self.2, other.2),
         )
     }
+
+    /// The ink a dim cell gets with this foreground on `background`:
+    /// halfway between the two.
+    pub fn dimmed(self, background: Rgb) -> Rgb {
+        self.halfway(background)
+    }
+
+    /// WCAG 2 relative luminance, from 0 (black) to 1 (white).
+    pub fn luminance(self) -> f64 {
+        let channel = |v: u8| {
+            let c = f64::from(v) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(self.0) + 0.7152 * channel(self.1) + 0.0722 * channel(self.2)
+    }
+
+    /// WCAG 2 contrast ratio between two colours, from 1 to 21. Text needs
+    /// at least 4.5 (AA); check dim text with [`Rgb::dimmed`].
+    pub fn contrast(self, other: Rgb) -> f64 {
+        let (a, b) = (self.luminance(), other.luminance());
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
 }
 
 /// Colours for ratatui's default and its 16 named colours.
@@ -134,6 +160,11 @@ pub struct Palette {
 impl Palette {
     /// The Linux virtual console's VGA colours, light gray on black: the
     /// values manyui-tui maps theme tokens to.
+    ///
+    /// Not an accessible palette as is: dim text (light gray halfway to
+    /// black, #555555) has a contrast of about 2.9:1 on black, below the
+    /// 4.5:1 text needs. Hosts check their own palette with
+    /// [`Rgb::contrast`] and [`Rgb::dimmed`], or avoid dim.
     pub const fn vga() -> Self {
         Self {
             foreground: Rgb(0xaa, 0xaa, 0xaa),
@@ -591,6 +622,20 @@ mod tests {
         assert_eq!(indexed(196, &named), Rgb(255, 0, 0));
         assert_eq!(indexed(232, &named), Rgb(8, 8, 8));
         assert_eq!(indexed(255, &named), Rgb(238, 238, 238));
+    }
+
+    #[test]
+    fn wcag_contrast() {
+        let black = Rgb(0, 0, 0);
+        let white = Rgb(255, 255, 255);
+        assert!((black.contrast(white) - 21.0).abs() < 1e-9);
+        assert!((white.contrast(white) - 1.0).abs() < 1e-9);
+        let vga = Palette::vga();
+        let dim = vga.foreground.dimmed(vga.background);
+        assert_eq!(dim, Rgb(0x55, 0x55, 0x55));
+        let ratio = dim.contrast(vga.background);
+        assert!(ratio > 2.8 && ratio < 3.0, "{ratio}");
+        assert!(vga.foreground.contrast(vga.background) >= 4.5);
     }
 
     #[test]
