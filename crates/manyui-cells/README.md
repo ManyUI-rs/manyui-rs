@@ -32,8 +32,11 @@ restart or fork). A draw that starts writing discards the pending frame,
 even if it then fails. `is_on_screen` means a committed frame is on screen,
 not that an action is allowed (`can_act`).
 
-Host duties, which the token cannot prove: own the framebuffers, and never
-draw into or reuse a buffer still in flight for scanout; bind each
+Host duties, which the token cannot prove: own the framebuffers; draw only
+into a buffer distinct from those displayed or in flight for scanout, and
+keep it unchanged from the draw until its acknowledgement (discarding a
+pending frame neither removes the committed image nor protects a buffer
+being scanned out); bind each
 `FrameToken` to the platform's own submission (flip cookie, CRTC,
 generation) and acknowledge only an authenticated event for that very
 submission; when content or context is uncertain, call `invalidate` rather

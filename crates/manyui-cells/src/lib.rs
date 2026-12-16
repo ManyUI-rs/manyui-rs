@@ -326,9 +326,11 @@ impl CellRenderer {
     /// was; once it starts writing, the pending frame is discarded, so its
     /// late acknowledgement is refused and closes keys.
     ///
-    /// The target must not be a buffer still in flight for scanout: draw
-    /// into a buffer the platform no longer reads, and bind the token to
-    /// the platform's own submission (flip cookie, CRTC, generation).
+    /// The target must be distinct from every buffer displayed or in
+    /// flight for scanout, and stay unchanged from this draw until its
+    /// acknowledgement. Bind the token to the platform's own submission
+    /// (flip cookie, CRTC, generation); neither the token nor
+    /// [`ControllerGate::can_act`] is a hardware event.
     pub fn draw(
         &mut self,
         gate: &mut ControllerGate,
