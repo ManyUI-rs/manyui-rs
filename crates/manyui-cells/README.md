@@ -15,11 +15,17 @@ Unicode scalar value, one cell wide, with a glyph, and bold, dim or reversed
 at most. Anything else refuses the whole frame before a pixel is written;
 nothing is normalized or substituted. Errors carry positions, never text.
 
-Drawn is not presented: `draw_document` lays out a copy of the host's
-`DocumentController` and returns a `PendingFrame`. The host swaps the copy
-in (`PendingFrame::presented`) only once its platform reports that frame
-actually scanned out, so focus that moved is never activated unseen
-(MUI-029); a failed or dropped frame leaves the host's controller as it was.
+Drawn is not presented: a `ControllerGate` owns the document and its
+`DocumentController`. `CellRenderer::draw` lays out a copy and returns a
+`FrameToken`; `ControllerGate::presented(token)` commits that copy only when
+it is the pending frame of the current epoch, which every key, document
+change and loss (`invalidate`) advances. A late, superseded or foreign
+acknowledgement is refused and closes keys until a current frame is
+presented; keys are also closed before the first frame and after a document
+change, and Activate on a choice whose focus moved since the presented frame
+is refused (MUI-029 for choices). Host duties: acknowledge only the frame
+the platform actually scanned out, and call `invalidate` on any surface,
+seat, VT or focus change.
 
 A frame proves its cells, not that the document is entirely visible: the
 layout is paged (`PageInfo::max_offset`), a title may be cut in the border,

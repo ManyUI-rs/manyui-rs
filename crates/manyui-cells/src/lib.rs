@@ -17,16 +17,19 @@
 //!
 //! # Drawn is not presented
 //!
-//! [`CellRenderer::draw_document`] never changes the host's
-//! [`DocumentController`]. It lays out a copy, which marks the focused
-//! row as shown (and so activatable, MUI-029), and returns it inside a
-//! [`PendingFrame`]. Pixels in a CPU buffer are not an acknowledgement:
-//! the host swaps the copy in ([`PendingFrame::presented`]) only once its
-//! platform reports that this very frame was scanned out, for example
-//! through manyui-kms's presentation gate. Until then, and whenever a
-//! draw fails, the host's controller still describes the frame actually
-//! on screen, so a row that moved into focus cannot be activated unseen.
-//! On surface, seat or focus loss the host resets its controller.
+//! A CPU draw is not an acknowledgement. A [`ControllerGate`] owns the
+//! document and its [`DocumentController`]; [`CellRenderer::draw`] lays
+//! out a copy (which marks the focused row as shown, MUI-029) and returns
+//! a [`FrameToken`] bound to the gate and its current epoch. The host
+//! passes the token to [`ControllerGate::presented`] only when its
+//! platform reports that very frame scanned out, for example through
+//! manyui-kms's presentation gate. The copy is committed only if it is
+//! still the pending frame and no key, document change or loss
+//! ([`ControllerGate::invalidate`]) happened since; a late, superseded or
+//! foreign acknowledgement is refused and closes keys until a current
+//! frame is presented. Keys are also closed before the first frame and
+//! after any document change, and Activate on a choice whose focus moved
+//! since the presented frame is refused.
 //!
 //! # Supported cells
 //!
@@ -63,11 +66,15 @@
 #[cfg(test)]
 mod corpus;
 mod font;
+mod gate;
 
 pub use font::{CellFont, FontError, TerminusSize, Weight, TERMINUS_NOTICE, TERMINUS_VERSION};
+pub use gate::{ControllerGate, FrameToken, GateError};
 
 use manyui_core::{Document, Widget};
-use manyui_tui::{DocumentController, PageInfo, Presentation, RenderError};
+#[cfg(doc)]
+use manyui_tui::{DocumentController, PageInfo};
+use manyui_tui::{Presentation, RenderError};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
@@ -254,35 +261,6 @@ pub const MAX_TARGET_SIDE: u32 = 16_384;
 /// Largest accepted target area, in pixels: 8K UHD (7680 × 4320).
 pub const MAX_TARGET_PIXELS: u64 = 7_680 * 4_320;
 
-/// A frame drawn on the target but not yet known to be on screen.
-///
-/// Holds the laid-out copy of the controller. Drop it if the frame is
-/// never presented: the host's controller is then unchanged.
-#[must_use = "swap the controller in only after actual presentation"]
-#[derive(Debug)]
-pub struct PendingFrame {
-    controller: DocumentController,
-    page: PageInfo,
-}
-
-impl PendingFrame {
-    /// The page bounds of this frame.
-    pub fn page(&self) -> PageInfo {
-        self.page
-    }
-
-    /// The controller that matches this frame, to replace the host's.
-    ///
-    /// Call only once the platform has reported that this frame was
-    /// actually presented (scanned out), never merely because
-    /// [`CellRenderer::draw_document`] returned. Keys the host handled on
-    /// its own controller meanwhile acted on the frame then on screen;
-    /// their focus moves are not carried over, so redraw afterwards.
-    pub fn presented(self) -> DocumentController {
-        self.controller
-    }
-}
-
 /// Lays documents out in cells and draws them on a target of fixed size.
 pub struct CellRenderer {
     font: CellFont,
@@ -328,28 +306,29 @@ impl CellRenderer {
         (area.width, area.height)
     }
 
-    /// Lay `document` out with a copy of `controller` and `presentation`,
-    /// as the text console would, then draw every cell on `target`.
+    /// Lay the gate's document out with a copy of its controller and
+    /// `presentation`, as the text console would, then draw every cell on
+    /// `target`. Returns the token to acknowledge once this frame is
+    /// actually presented; the gate's controller is unchanged until then.
     ///
-    /// `controller` is not changed: see [`PendingFrame::presented`]. The
-    /// whole grid is checked before drawing: on any error but
+    /// The whole grid is checked before drawing: on any error but
     /// [`DrawError::Target`], `target` is left unchanged. On
     /// [`DrawError::Target`] it may hold a partial frame that must not be
-    /// presented.
-    pub fn draw_document(
+    /// presented. A failed draw leaves the gate as it was.
+    pub fn draw(
         &mut self,
-        controller: &DocumentController,
-        document: &Document,
+        gate: &mut ControllerGate,
         presentation: &Presentation<'_>,
         target: &mut impl PublicPixels,
-    ) -> Result<PendingFrame, DrawError> {
+    ) -> Result<FrameToken, DrawError> {
+        let document = gate.document();
         if has_slot(document) {
             return Err(DrawError::OnScreenOnly);
         }
         if target.size() != self.size {
             return Err(DrawError::TargetResized);
         }
-        let mut copy = controller.clone();
+        let mut copy = gate.draft();
         let mut laid_out = Err(RenderError::AreaTooSmall);
         self.terminal
             .draw(|frame| {
@@ -364,10 +343,7 @@ impl CellRenderer {
             self.size,
             target,
         )?;
-        Ok(PendingFrame {
-            controller: copy,
-            page,
-        })
+        Ok(gate.drawn(copy, page))
     }
 }
 

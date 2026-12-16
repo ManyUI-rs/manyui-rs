@@ -2,9 +2,9 @@
 //!
 //! cargo run -p manyui-cells --example snapshot -- out.ppm [width height]
 
-use manyui_cells::{CellFont, CellRenderer, Palette, PublicImage, TerminusSize};
+use manyui_cells::{CellFont, CellRenderer, ControllerGate, Palette, PublicImage, TerminusSize};
 use manyui_core::{Choice, Document, FieldValue, Labels, StatusTone, Widget};
-use manyui_tui::{DocumentController, Presentation, Theme};
+use manyui_tui::{Presentation, Theme};
 use std::io::Write;
 
 fn main() {
@@ -59,7 +59,7 @@ fn main() {
     .expect("document");
     let font = CellFont::terminus(TerminusSize::for_display(width, height));
     let mut renderer = CellRenderer::new(font, Palette::vga(), width, height).expect("renderer");
-    let controller = DocumentController::new(&doc);
+    let mut gate = ControllerGate::new(doc.clone());
     let mut image = PublicImage::new(width, height, 1 << 24).expect("image");
     let presentation =
         Presentation::console(labels, Theme::from_tokens("#0f766e", "#ffffff", "#b45309"));
@@ -71,7 +71,7 @@ fn main() {
     // Written to a file, never presented: the frame is not acknowledged.
     drop(
         renderer
-            .draw_document(&controller, &doc, &presentation, &mut image)
+            .draw(&mut gate, &presentation, &mut image)
             .expect("draw"),
     );
     let mut out = std::fs::File::create(path).expect("create");

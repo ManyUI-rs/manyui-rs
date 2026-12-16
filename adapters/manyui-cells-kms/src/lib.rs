@@ -34,9 +34,11 @@ impl PublicPixels for KmsSurface<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manyui_cells::{CellFont, CellRenderer, Palette, PublicImage, TerminusSize};
+    use manyui_cells::{
+        CellFont, CellRenderer, ControllerGate, Palette, PublicImage, TerminusSize,
+    };
     use manyui_core::{Choice, Document, Labels, Widget};
-    use manyui_tui::{DocumentController, Presentation};
+    use manyui_tui::Presentation;
 
     #[test]
     fn draws_the_same_pixels_as_a_public_image() {
@@ -56,34 +58,25 @@ mod tests {
         )
         .unwrap();
         let presentation = Presentation::new(Labels::english());
-        let draw = |target: &mut dyn FnMut(&mut CellRenderer, &DocumentController)| {
+        let draw = |target: &mut dyn FnMut(&mut CellRenderer, &mut ControllerGate)| {
             let font = CellFont::terminus(TerminusSize::for_display(width, height));
             let mut renderer = CellRenderer::new(font, Palette::vga(), width, height).unwrap();
-            let controller = DocumentController::new(&doc);
-            target(&mut renderer, &controller);
+            let mut gate = ControllerGate::new(doc.clone());
+            target(&mut renderer, &mut gate);
         };
 
         let mut surface = Surface::new(width, height, 1 << 20, Color::rgb(9, 9, 9)).unwrap();
-        draw(&mut |renderer, controller| {
+        draw(&mut |renderer, gate| {
             // Pixels only: this test never presents the frame.
             drop(
                 renderer
-                    .draw_document(
-                        controller,
-                        &doc,
-                        &presentation,
-                        &mut KmsSurface(&mut surface),
-                    )
+                    .draw(gate, &presentation, &mut KmsSurface(&mut surface))
                     .unwrap(),
             );
         });
         let mut image = PublicImage::new(width, height, 1 << 20).unwrap();
-        draw(&mut |renderer, controller| {
-            drop(
-                renderer
-                    .draw_document(controller, &doc, &presentation, &mut image)
-                    .unwrap(),
-            );
+        draw(&mut |renderer, gate| {
+            drop(renderer.draw(gate, &presentation, &mut image).unwrap());
         });
         assert_eq!(surface.pixels(), image.pixels());
     }
