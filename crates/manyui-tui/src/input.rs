@@ -65,7 +65,7 @@ pub enum Outcome {
 ///
 /// Scroll keys are clamped to the bounds reported by the last successful
 /// [`DocumentController::render`]; before that, they are ignored.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DocumentController {
     screen: Screen,
     navigation: Navigation,
@@ -79,7 +79,7 @@ pub struct DocumentController {
 }
 
 /// The focus of one tree, table or tiles.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Zone {
     List(ListFocus),
     Tiles(TileFocus),
