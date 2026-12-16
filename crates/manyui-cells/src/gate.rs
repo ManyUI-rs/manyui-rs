@@ -149,10 +149,16 @@ impl ControllerGate {
         &self.document
     }
 
-    /// The controller keys act on. It matches the last presented frame
-    /// while [`Self::is_on_screen`] and no key moved it since.
-    pub fn controller(&self) -> &DocumentController {
-        &self.controller
+    /// The focused tree or table row, or the selected tile, of the state
+    /// keys act on: its widget and item IDs. The controller itself is
+    /// never lent out, so no copy of it can handle a key outside the gate.
+    pub fn focused_item(&self) -> Option<(&str, &str)> {
+        self.controller.focused_item()
+    }
+
+    /// The focused choice of the state keys act on.
+    pub fn focused_choice(&self) -> Option<&str> {
+        self.controller.focused_choice()
     }
 
     /// Page bounds of the last presented frame.
@@ -211,6 +217,10 @@ impl ControllerGate {
     }
 
     /// The platform acknowledged that the frame of `token` is on screen.
+    ///
+    /// The committed copy replaces the gate's controller in one move and
+    /// the previous controller is dropped; no other copy survives (drafts
+    /// live only inside a draw or a key and are moved or dropped there).
     ///
     /// Commits that frame's controller only if it is this gate's pending
     /// frame and nothing changed since it was drawn. Otherwise the screen
@@ -376,7 +386,7 @@ mod tests {
         gate.epoch = u64::MAX;
         assert_eq!(gate.handle(DocumentKey::Next), Err(GateError::Exhausted));
         // The key was not applied.
-        assert_eq!(gate.controller().focused_choice(), Some("a"));
+        assert_eq!(gate.focused_choice(), Some("a"));
         assert_eq!(
             gate.handle(DocumentKey::Activate),
             Err(GateError::Exhausted)
@@ -434,7 +444,7 @@ mod tests {
         let mut gate = presented();
         // Already on the first choice: Top changes nothing.
         assert_eq!(gate.handle(DocumentKey::Top), Ok(Outcome::Continue));
-        assert_eq!(gate.controller().focused_choice(), Some("a"));
+        assert_eq!(gate.focused_choice(), Some("a"));
         assert_eq!(
             gate.handle(DocumentKey::Activate),
             Err(GateError::UnseenFocus)
