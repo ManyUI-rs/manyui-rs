@@ -59,7 +59,7 @@ fn main() {
     .expect("document");
     let font = CellFont::terminus(TerminusSize::for_display(width, height));
     let mut renderer = CellRenderer::new(font, Palette::vga(), width, height).expect("renderer");
-    let mut gate = ControllerGate::new(doc.clone());
+    let mut gate = ControllerGate::new(doc.clone()).unwrap();
     let mut image = PublicImage::new(width, height, 1 << 24).expect("image");
     let presentation =
         Presentation::console(labels, Theme::from_tokens("#0f766e", "#ffffff", "#b45309"));

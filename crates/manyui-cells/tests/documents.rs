@@ -93,7 +93,7 @@ fn draws_a_french_screen_in_every_presentation() {
         let mut renderer = renderer();
         assert_eq!(renderer.grid(), (85, 32));
         let doc = document(Vec::new());
-        let mut gate = ControllerGate::new(doc.clone());
+        let mut gate = ControllerGate::new(doc.clone()).unwrap();
         let mut target = image();
         drop(
             renderer
@@ -111,7 +111,7 @@ fn draws_at_every_embedded_size() {
         let mut renderer =
             CellRenderer::new(CellFont::terminus(size), Palette::vga(), WIDTH, HEIGHT).unwrap();
         let doc = document(Vec::new());
-        let mut gate = ControllerGate::new(doc.clone());
+        let mut gate = ControllerGate::new(doc.clone()).unwrap();
         let mut target = image();
         let presentation = Presentation::new(FRENCH);
         let result = renderer.draw(&mut gate, &presentation, &mut target);
@@ -130,7 +130,7 @@ fn refuses_on_screen_only_slots_before_layout() {
             id: "recovery".into(),
         }],
     }]);
-    let mut gate = ControllerGate::new(doc.clone());
+    let mut gate = ControllerGate::new(doc.clone()).unwrap();
     let mut target = image();
     let before = target.clone();
     assert_eq!(
@@ -148,7 +148,7 @@ fn refuses_slots_in_the_footer() {
     let doc = document(Vec::new())
         .with_footer(vec![Widget::Slot { id: "pin".into() }])
         .unwrap();
-    let mut gate = ControllerGate::new(doc.clone());
+    let mut gate = ControllerGate::new(doc.clone()).unwrap();
     let mut target = image();
     assert_eq!(
         renderer
@@ -166,7 +166,7 @@ fn refuses_the_whole_screen_for_a_decomposed_accent_without_echoing_it() {
         id: "name".into(),
         text: marker.into(),
     }]);
-    let mut gate = ControllerGate::new(doc.clone());
+    let mut gate = ControllerGate::new(doc.clone()).unwrap();
     let mut target = image();
     let before = target.clone();
     let error = renderer
@@ -192,7 +192,7 @@ fn refuses_characters_without_a_glyph() {
         // One Devanagari letter: one scalar, one cell, no Terminus glyph.
         text: "\u{928}".into(),
     }]);
-    let mut gate = ControllerGate::new(doc.clone());
+    let mut gate = ControllerGate::new(doc.clone()).unwrap();
     let mut target = image();
     let error = renderer
         .draw(&mut gate, &Presentation::new(FRENCH), &mut target)
@@ -213,7 +213,7 @@ fn refuses_characters_without_a_glyph() {
 fn refuses_a_target_of_another_size() {
     let mut renderer = renderer();
     let doc = document(Vec::new());
-    let mut gate = ControllerGate::new(doc.clone());
+    let mut gate = ControllerGate::new(doc.clone()).unwrap();
     let mut target = PublicImage::new(800, 600, 1 << 20).unwrap();
     assert_eq!(
         renderer
@@ -259,7 +259,7 @@ impl PublicPixels for Broken {
 fn reports_a_refusing_target() {
     let mut renderer = renderer();
     let doc = document(Vec::new());
-    let mut gate = ControllerGate::new(doc.clone());
+    let mut gate = ControllerGate::new(doc.clone()).unwrap();
     assert_eq!(
         renderer
             .draw(&mut gate, &Presentation::new(FRENCH), &mut Broken)

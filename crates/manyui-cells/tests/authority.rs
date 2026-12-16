@@ -91,7 +91,7 @@ fn selects_choice(outcome: &Result<Outcome, GateError>, choice: &str) -> bool {
 
 /// Present the first page, then move focus to the last, off-page row.
 fn presented_then_moved(doc: &Document, renderer: &mut CellRenderer) -> ControllerGate {
-    let mut gate = ControllerGate::new(doc.clone());
+    let mut gate = ControllerGate::new(doc.clone()).unwrap();
     assert_eq!(
         gate.handle(DocumentKey::Bottom),
         Err(GateError::NotOnScreen)
@@ -291,7 +291,7 @@ fn a_loss_before_the_acknowledgement_discards_the_frame() {
 #[test]
 fn a_new_document_with_the_same_screen_id_discards_the_frame() {
     let mut renderer = renderer();
-    let mut gate = ControllerGate::new(choices("Avant"));
+    let mut gate = ControllerGate::new(choices("Avant")).unwrap();
     let first = draw(&mut renderer, &mut gate);
     gate.presented(first).unwrap();
     let a = draw(&mut renderer, &mut gate);
@@ -310,8 +310,8 @@ fn a_new_document_with_the_same_screen_id_discards_the_frame() {
 fn a_token_from_another_gate_is_refused() {
     let doc = table("Fichier 59");
     let mut renderer = renderer();
-    let mut one = ControllerGate::new(doc.clone());
-    let mut two = ControllerGate::new(doc);
+    let mut one = ControllerGate::new(doc.clone()).unwrap();
+    let mut two = ControllerGate::new(doc).unwrap();
     let token = draw(&mut renderer, &mut one);
     let _pending = draw(&mut renderer, &mut two);
     assert_eq!(two.presented(token), Err(GateError::StaleFrame));
@@ -321,7 +321,7 @@ fn a_token_from_another_gate_is_refused() {
 #[test]
 fn a_choice_focus_is_not_activated_unseen() {
     let mut renderer = renderer();
-    let mut gate = ControllerGate::new(choices("Disque"));
+    let mut gate = ControllerGate::new(choices("Disque")).unwrap();
     let first = draw(&mut renderer, &mut gate);
     gate.presented(first).unwrap();
     assert_eq!(gate.controller().focused_choice(), Some("keep"));
@@ -342,4 +342,145 @@ fn a_choice_focus_is_not_activated_unseen() {
     // still commits, and then "erase" may be chosen.
     gate.presented(token).unwrap();
     assert!(selects_choice(&gate.handle(DocumentKey::Activate), "erase"));
+}
+
+/// Two short tables, A then B, on one page.
+fn two_tables() -> Document {
+    let table = |id: &str, rows: usize| Widget::Table {
+        id: id.into(),
+        columns: vec![Column {
+            header: "Nom".into(),
+            align: Align::Start,
+        }],
+        sort: None,
+        rows: (0..rows)
+            .map(|index| TableRow {
+                id: format!("{id}-{index}"),
+                cells: vec![format!("{id} {index}")],
+            })
+            .collect(),
+        window: None,
+        focused: None,
+    };
+    Document::new(
+        "zones".into(),
+        "Zones".into(),
+        Widget::Group {
+            id: "root".into(),
+            label: String::new(),
+            children: vec![table("a", 3), table("b", 3)],
+        },
+    )
+    .unwrap()
+}
+
+/// A shown with focus, then B shown with focus: each table's `seen`
+/// holds its own row from its own frame.
+fn a_then_b_presented(renderer: &mut CellRenderer) -> ControllerGate {
+    let mut gate = ControllerGate::new(two_tables()).unwrap();
+    let first = draw(renderer, &mut gate);
+    gate.presented(first).unwrap();
+    assert_eq!(gate.controller().focused_item(), Some(("a", "a-0")));
+    gate.handle(DocumentKey::NextZone).unwrap();
+    assert_eq!(gate.controller().focused_item(), Some(("b", "b-0")));
+    let second = draw(renderer, &mut gate);
+    gate.presented(second).unwrap();
+    gate
+}
+
+#[test]
+fn without_the_gate_an_older_zone_frame_would_authorize() {
+    // The hazard: back in A without a new frame, A's `seen` from the
+    // first frame still lets the bare controller activate a-0.
+    let mut renderer = renderer();
+    let gate = a_then_b_presented(&mut renderer);
+    let mut bare = gate.controller().clone();
+    let doc = two_tables();
+    bare.handle(&doc, DocumentKey::PreviousZone).unwrap();
+    assert_eq!(bare.focused_item(), Some(("a", "a-0")));
+    let outcome = bare
+        .handle(&doc, DocumentKey::Activate)
+        .map_err(|_| GateError::StaleScreen);
+    assert!(activates(&outcome, "a-0"), "{outcome:?}");
+}
+
+#[test]
+fn a_zone_reached_without_a_frame_is_not_activated() {
+    let mut renderer = renderer();
+    let mut gate = a_then_b_presented(&mut renderer);
+    // The screen shows focus in B. Back to A, no frame drawn.
+    gate.handle(DocumentKey::PreviousZone).unwrap();
+    assert_eq!(gate.controller().focused_item(), Some(("a", "a-0")));
+    assert_eq!(
+        gate.handle(DocumentKey::Activate),
+        Err(GateError::UnseenFocus)
+    );
+    // Nothing was applied: still in A, and a frame showing it allows it.
+    assert_eq!(gate.controller().focused_item(), Some(("a", "a-0")));
+    let frame = draw(&mut renderer, &mut gate);
+    gate.presented(frame).unwrap();
+    assert!(activates(&gate.handle(DocumentKey::Activate), "a-0"));
+}
+
+#[test]
+fn a_round_trip_between_zones_without_a_frame_is_not_activated() {
+    let mut renderer = renderer();
+    let mut gate = a_then_b_presented(&mut renderer);
+    // B → A → B: focus is back where the screen shows it, but keys were
+    // accepted since that frame, so the gate does not guess.
+    gate.handle(DocumentKey::PreviousZone).unwrap();
+    gate.handle(DocumentKey::NextZone).unwrap();
+    assert_eq!(gate.controller().focused_item(), Some(("b", "b-0")));
+    assert_eq!(
+        gate.handle(DocumentKey::Activate),
+        Err(GateError::UnseenFocus)
+    );
+    let frame = draw(&mut renderer, &mut gate);
+    gate.presented(frame).unwrap();
+    assert!(activates(&gate.handle(DocumentKey::Activate), "b-0"));
+}
+
+#[test]
+fn a_page_turned_without_a_frame_is_not_activated() {
+    let doc = table("Fichier 59");
+    let mut renderer = renderer();
+    let mut gate = ControllerGate::new(doc).unwrap();
+    let first = draw(&mut renderer, &mut gate);
+    gate.presented(first).unwrap();
+    gate.handle(DocumentKey::PageDown).unwrap();
+    let focused = gate.controller().focused_item().unwrap().1.to_owned();
+    assert_ne!(focused, "row-0");
+    // The row's own `seen` already withholds it (no action, Continue).
+    assert!(!activates(&gate.handle(DocumentKey::Activate), &focused));
+    // Back up to row-0, which the first frame showed and its `seen`
+    // still names: the bare controller would act; the gate refuses.
+    gate.handle(DocumentKey::PageUp).unwrap();
+    assert_eq!(gate.controller().focused_item(), Some(("table", "row-0")));
+    let mut bare = gate.controller().clone();
+    let bare_outcome = bare
+        .handle(&table("Fichier 59"), DocumentKey::Activate)
+        .map_err(|_| GateError::StaleScreen);
+    assert!(activates(&bare_outcome, "row-0"), "{bare_outcome:?}");
+    assert_eq!(
+        gate.handle(DocumentKey::Activate),
+        Err(GateError::UnseenFocus)
+    );
+    let frame = draw(&mut renderer, &mut gate);
+    gate.presented(frame).unwrap();
+    let now = gate.controller().focused_item().unwrap().1.to_owned();
+    assert!(activates(&gate.handle(DocumentKey::Activate), &now));
+}
+
+#[test]
+fn a_second_action_waits_for_the_frame_of_the_first() {
+    let doc = table("Fichier 59");
+    let mut renderer = renderer();
+    let mut gate = ControllerGate::new(doc).unwrap();
+    let first = draw(&mut renderer, &mut gate);
+    gate.presented(first).unwrap();
+    assert!(activates(&gate.handle(DocumentKey::Activate), "row-0"));
+    assert_eq!(
+        gate.handle(DocumentKey::Activate),
+        Err(GateError::UnseenFocus)
+    );
 }

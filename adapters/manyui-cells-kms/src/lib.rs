@@ -61,7 +61,7 @@ mod tests {
         let draw = |target: &mut dyn FnMut(&mut CellRenderer, &mut ControllerGate)| {
             let font = CellFont::terminus(TerminusSize::for_display(width, height));
             let mut renderer = CellRenderer::new(font, Palette::vga(), width, height).unwrap();
-            let mut gate = ControllerGate::new(doc.clone());
+            let mut gate = ControllerGate::new(doc.clone()).unwrap();
             target(&mut renderer, &mut gate);
         };
 

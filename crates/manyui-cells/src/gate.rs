@@ -4,15 +4,55 @@
 //! A frame is drawn from a copy, bound to the gate's epoch, and committed
 //! only when the platform acknowledges exactly that frame while nothing
 //! has changed since. Anything else (a key, a new document, a loss, a
-//! late or foreign acknowledgement) discards the frame and closes input
-//! until a current frame is presented.
+//! late or foreign acknowledgement) discards the frame, and an
+//! acknowledgement that cannot be committed closes keys until a current
+//! frame is presented.
+//!
+//! # Keys
+//!
+//! Each key is first applied to a copy of the controller and classified
+//! by its outcome:
+//!
+//! - **exit** ([`Outcome::Cancel`], [`Outcome::Interrupt`]): returned in
+//!   any state, even closed or exhausted; the copy is discarded, so it
+//!   changes nothing;
+//! - **navigation** ([`Outcome::Continue`], and item intents
+//!   [`ItemAction::Select`] and [`ItemAction::Need`], which are host state
+//!   and data requests): accepted while the current frame is on screen,
+//!   including keys that change nothing;
+//! - **action**: every other outcome, including variants added later.
+//!   Accepted only while the controller is exactly the one of the
+//!   presented frame: no key has been accepted since that frame was
+//!   committed. Otherwise [`GateError::UnseenFocus`], and nothing changes.
+//!
+//! An accepted navigation or action key replaces the controller, advances
+//! the epoch (discarding the pending frame) and marks the state as moved
+//! until the next committed frame. So focus moved by a key, in this zone,
+//! another zone or another page, is never acted on before a frame showing
+//! it is presented, whatever `seen` state a zone kept from an older frame.
+//!
+//! # Identity scope
+//!
+//! Gate IDs come from a process-wide counter and are never reused within
+//! one process; frame numbers and epochs are per gate. They do not survive
+//! a process restart and a forked child shares its parent's counter, so a
+//! token must never cross a process boundary. On exhaustion of any counter
+//! the gate is permanently closed ([`GateError::Exhausted`]) instead of
+//! wrapping.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use manyui_core::Document;
+use manyui_core::{Document, ItemAction};
 use manyui_tui::{DocumentController, DocumentKey, Outcome, PageInfo};
 
 static GATES: AtomicU64 = AtomicU64::new(1);
+
+/// The next value of `counter`, never wrapping: `None` once exhausted.
+fn next_id(counter: &AtomicU64) -> Option<u64> {
+    counter
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .ok()
+}
 
 /// Proof that the renderer drew one frame for one gate. Not `Clone`:
 /// [`ControllerGate::presented`] consumes it.
@@ -23,22 +63,24 @@ pub struct FrameToken {
     frame: u64,
 }
 
-/// Why a key or an acknowledgement was refused.
+/// Why a key, a draw or an acknowledgement was refused.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GateError {
     /// No frame matching the current state is known to be on screen: keys
-    /// stay closed until one is drawn and acknowledged.
+    /// other than exits stay closed until one is drawn and acknowledged.
     NotOnScreen,
     /// The acknowledged frame is not the pending frame of the current
     /// epoch (late, superseded, from before a change or a loss, or from
-    /// another gate). Input is now closed: redraw.
+    /// another gate). Keys are now closed: redraw.
     StaleFrame,
-    /// Activate on a choice whose focus moved since the last presented
-    /// frame (MUI-029 for choices); redraw first.
+    /// An action while the state moved since the presented frame; redraw
+    /// and acknowledge first.
     UnseenFocus,
     /// The controller refused the document.
     StaleScreen,
+    /// A counter would wrap: this gate is closed for good. Make a new one.
+    Exhausted,
 }
 
 struct Pending {
@@ -48,45 +90,67 @@ struct Pending {
     page: PageInfo,
 }
 
+enum Kind {
+    Exit,
+    Navigation,
+    Action,
+}
+
+fn kind(outcome: &Outcome) -> Kind {
+    match outcome {
+        Outcome::Cancel | Outcome::Interrupt => Kind::Exit,
+        Outcome::Continue => Kind::Navigation,
+        Outcome::Intent(intent) => match intent.action {
+            ItemAction::Select(_) | ItemAction::Need { .. } => Kind::Navigation,
+            _ => Kind::Action,
+        },
+        _ => Kind::Action,
+    }
+}
+
 /// The document, its controller and the frame on screen.
 pub struct ControllerGate {
     id: u64,
     document: Document,
     controller: DocumentController,
-    /// Bumped by every key, document change and loss.
+    /// Advanced by every accepted key, document change and loss.
     epoch: u64,
     next_frame: u64,
     pending: Option<Pending>,
-    /// Whether the frame on screen is known to match `controller`.
+    /// Whether the frame on screen is known to be a committed frame.
     on_screen: bool,
-    /// The choice focused in the frame on screen.
-    shown_choice: Option<String>,
+    /// Whether a key was accepted since the last committed frame.
+    moved: bool,
+    exhausted: bool,
     page: Option<PageInfo>,
 }
 
 impl ControllerGate {
-    /// Closed until a first frame is presented.
-    pub fn new(document: Document) -> Self {
+    /// Closed until a first frame is presented. Refused only when gate
+    /// IDs are exhausted in this process.
+    pub fn new(document: Document) -> Result<Self, GateError> {
+        let id = next_id(&GATES).ok_or(GateError::Exhausted)?;
         let controller = DocumentController::new(&document);
-        Self {
-            id: GATES.fetch_add(1, Ordering::Relaxed),
+        Ok(Self {
+            id,
             document,
             controller,
             epoch: 0,
             next_frame: 0,
             pending: None,
             on_screen: false,
-            shown_choice: None,
+            moved: false,
+            exhausted: false,
             page: None,
-        }
+        })
     }
 
     pub fn document(&self) -> &Document {
         &self.document
     }
 
-    /// The committed controller, matching the last presented frame while
-    /// [`Self::is_on_screen`].
+    /// The controller keys act on. It matches the last presented frame
+    /// while [`Self::is_on_screen`] and no key moved it since.
     pub fn controller(&self) -> &DocumentController {
         &self.controller
     }
@@ -108,39 +172,33 @@ impl ControllerGate {
             self.controller = DocumentController::new(&document);
         }
         self.document = document;
-        self.change();
-        self.on_screen = false;
+        self.close();
     }
 
     /// The surface, seat, VT or keyboard focus was lost or changed: what
     /// is on screen is unknown. Discards any pending frame and closes keys
     /// until a new frame is presented.
     pub fn invalidate(&mut self) {
-        self.change();
-        self.on_screen = false;
+        self.close();
     }
 
-    /// Apply one key to the frame on screen.
-    ///
-    /// Refused while no current frame is on screen. Every accepted key
-    /// discards the pending frame, which was drawn from the state before
-    /// it. Activate on a choice is refused unless that choice was focused
-    /// in the frame on screen.
+    /// Apply one key to the frame on screen; see the module documentation
+    /// for which keys are accepted when.
     pub fn handle(&mut self, key: DocumentKey) -> Result<Outcome, GateError> {
-        if !self.on_screen {
-            return Err(GateError::NotOnScreen);
-        }
-        if key == DocumentKey::Activate
-            && self.controller.focused_item().is_none()
-            && self.controller.focused_choice() != self.shown_choice.as_deref()
-        {
-            return Err(GateError::UnseenFocus);
-        }
-        let outcome = self
-            .controller
+        let mut next = self.controller.clone();
+        let outcome = next
             .handle(&self.document, key)
             .map_err(|_| GateError::StaleScreen)?;
-        self.change();
+        match kind(&outcome) {
+            Kind::Exit => return Ok(outcome),
+            _ if self.exhausted => return Err(GateError::Exhausted),
+            _ if !self.on_screen => return Err(GateError::NotOnScreen),
+            Kind::Action if self.moved => return Err(GateError::UnseenFocus),
+            Kind::Navigation | Kind::Action => {}
+        }
+        self.advance()?;
+        self.controller = next;
+        self.moved = true;
         Ok(outcome)
     }
 
@@ -151,48 +209,236 @@ impl ControllerGate {
     /// shows a frame that does not match the state: keys close until a
     /// current frame is acknowledged (a newer pending one, or a redraw).
     pub fn presented(&mut self, token: FrameToken) -> Result<(), GateError> {
+        if self.exhausted {
+            return Err(GateError::Exhausted);
+        }
         let current = token.gate == self.id
             && self
                 .pending
                 .as_ref()
                 .is_some_and(|p| p.frame == token.frame && p.epoch == self.epoch);
-        if !current {
-            // The screen shows a frame that matches nothing committed. A
-            // newer pending frame, drawn from the current state, may still
-            // be acknowledged and reopen keys.
-            self.on_screen = false;
-            return Err(GateError::StaleFrame);
-        }
-        let pending = self.pending.take().expect("checked above");
+        let pending = match self.pending.take() {
+            Some(pending) if current => pending,
+            other => {
+                // A newer pending frame, drawn from the current state, may
+                // still be acknowledged and reopen keys.
+                self.pending = other;
+                self.on_screen = false;
+                return Err(GateError::StaleFrame);
+            }
+        };
         self.controller = pending.controller;
         self.page = Some(pending.page);
-        self.shown_choice = self.controller.focused_choice().map(str::to_owned);
         self.on_screen = true;
+        self.moved = false;
         Ok(())
     }
 
-    fn change(&mut self) {
-        self.epoch += 1;
+    /// Discard the pending frame and close keys, advancing the epoch; on
+    /// exhaustion, close for good.
+    fn close(&mut self) {
+        self.on_screen = false;
+        let _ = self.advance();
+    }
+
+    /// Discard the pending frame and advance the epoch. Discarding alone
+    /// already makes its token stale; the epoch check in `presented` is a
+    /// second, independent binding.
+    fn advance(&mut self) -> Result<(), GateError> {
         self.pending = None;
+        match self.epoch.checked_add(1) {
+            Some(epoch) => {
+                self.epoch = epoch;
+                Ok(())
+            }
+            None => Err(self.exhaust()),
+        }
+    }
+
+    fn exhaust(&mut self) -> GateError {
+        self.exhausted = true;
+        self.on_screen = false;
+        self.pending = None;
+        GateError::Exhausted
     }
 
     /// A copy of the controller to lay out from.
-    pub(crate) fn draft(&self) -> DocumentController {
-        self.controller.clone()
+    pub(crate) fn draft(&self) -> Result<DocumentController, GateError> {
+        if self.exhausted {
+            return Err(GateError::Exhausted);
+        }
+        Ok(self.controller.clone())
     }
 
     /// Record a drawn frame; it supersedes any earlier pending frame.
-    pub(crate) fn drawn(&mut self, controller: DocumentController, page: PageInfo) -> FrameToken {
-        self.next_frame += 1;
+    pub(crate) fn drawn(
+        &mut self,
+        controller: DocumentController,
+        page: PageInfo,
+    ) -> Result<FrameToken, GateError> {
+        let Some(frame) = self.next_frame.checked_add(1) else {
+            return Err(self.exhaust());
+        };
+        self.next_frame = frame;
         self.pending = Some(Pending {
-            frame: self.next_frame,
+            frame,
             epoch: self.epoch,
             controller,
             page,
         });
-        FrameToken {
+        Ok(FrameToken {
             gate: self.id,
-            frame: self.next_frame,
-        }
+            frame,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use manyui_core::{Choice, Widget};
+
+    fn document() -> Document {
+        let choice = |id: &str| {
+            Widget::Choice(Choice {
+                id: id.into(),
+                label: id.into(),
+                enabled: true,
+            })
+        };
+        Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: String::new(),
+                children: vec![choice("a"), choice("b")],
+            },
+        )
+        .unwrap()
+    }
+
+    fn page() -> PageInfo {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 6)).unwrap();
+        let mut controller = DocumentController::new(&document());
+        let mut page = None;
+        terminal
+            .draw(|frame| {
+                page = Some(
+                    controller
+                        .render_with(
+                            frame,
+                            frame.area(),
+                            &document(),
+                            &manyui_tui::Presentation::new(manyui_core::Labels::english()),
+                        )
+                        .unwrap(),
+                )
+            })
+            .unwrap();
+        page.unwrap()
+    }
+
+    fn presented() -> ControllerGate {
+        let mut gate = ControllerGate::new(document()).unwrap();
+        let token = gate.drawn(gate.draft().unwrap(), page()).unwrap();
+        gate.presented(token).unwrap();
+        gate
+    }
+
+    #[test]
+    fn ids_never_wrap() {
+        let counter = AtomicU64::new(u64::MAX - 1);
+        assert_eq!(next_id(&counter), Some(u64::MAX - 1));
+        assert_eq!(next_id(&counter), None);
+        assert_eq!(next_id(&counter), None);
+        assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
+    }
+
+    #[test]
+    fn an_exhausted_epoch_closes_the_gate_for_good() {
+        let mut gate = presented();
+        gate.epoch = u64::MAX;
+        assert_eq!(gate.handle(DocumentKey::Next), Err(GateError::Exhausted));
+        // The key was not applied.
+        assert_eq!(gate.controller().focused_choice(), Some("a"));
+        assert_eq!(
+            gate.handle(DocumentKey::Activate),
+            Err(GateError::Exhausted)
+        );
+        assert_eq!(gate.draft().err(), Some(GateError::Exhausted));
+        // Exits still pass, changing nothing.
+        assert_eq!(gate.handle(DocumentKey::Cancel), Ok(Outcome::Cancel));
+        assert!(!gate.is_on_screen());
+    }
+
+    #[test]
+    fn an_exhausted_epoch_on_loss_closes_the_gate() {
+        let mut gate = presented();
+        gate.epoch = u64::MAX;
+        gate.invalidate();
+        assert_eq!(gate.handle(DocumentKey::Next), Err(GateError::Exhausted));
+        let mut gate = presented();
+        gate.epoch = u64::MAX;
+        gate.replace_document(document());
+        assert_eq!(gate.handle(DocumentKey::Next), Err(GateError::Exhausted));
+    }
+
+    #[test]
+    fn an_exhausted_frame_counter_closes_the_gate() {
+        let mut gate = presented();
+        gate.next_frame = u64::MAX - 1;
+        let last = gate.drawn(gate.draft().unwrap(), page()).unwrap();
+        assert_eq!(
+            gate.drawn(gate.draft().unwrap(), page()).err(),
+            Some(GateError::Exhausted)
+        );
+        // The frame drawn before exhaustion can no longer commit either.
+        assert_eq!(gate.presented(last), Err(GateError::Exhausted));
+        assert_eq!(
+            gate.handle(DocumentKey::Activate),
+            Err(GateError::Exhausted)
+        );
+    }
+
+    #[test]
+    fn exits_pass_while_closed_and_change_nothing() {
+        let mut gate = ControllerGate::new(document()).unwrap();
+        assert_eq!(gate.handle(DocumentKey::Next), Err(GateError::NotOnScreen));
+        assert_eq!(gate.handle(DocumentKey::Cancel), Ok(Outcome::Cancel));
+        assert_eq!(gate.handle(DocumentKey::Interrupt), Ok(Outcome::Interrupt));
+        let mut gate = presented();
+        let epoch = gate.epoch;
+        assert_eq!(gate.handle(DocumentKey::Cancel), Ok(Outcome::Cancel));
+        assert_eq!(gate.epoch, epoch);
+        assert!(!gate.moved);
+    }
+
+    #[test]
+    fn a_key_that_changes_nothing_still_counts_as_moved() {
+        let mut gate = presented();
+        // Already on the first choice: Top changes nothing.
+        assert_eq!(gate.handle(DocumentKey::Top), Ok(Outcome::Continue));
+        assert_eq!(gate.controller().focused_choice(), Some("a"));
+        assert_eq!(
+            gate.handle(DocumentKey::Activate),
+            Err(GateError::UnseenFocus)
+        );
+    }
+
+    #[test]
+    fn every_accepted_key_and_change_advances_the_epoch() {
+        let mut gate = presented();
+        let start = gate.epoch;
+        gate.handle(DocumentKey::Next).unwrap();
+        assert_eq!(gate.epoch, start + 1);
+        gate.invalidate();
+        assert_eq!(gate.epoch, start + 2);
+        gate.replace_document(document());
+        assert_eq!(gate.epoch, start + 3);
+        // Refused keys change nothing.
+        assert_eq!(gate.handle(DocumentKey::Next), Err(GateError::NotOnScreen));
+        assert_eq!(gate.epoch, start + 3);
     }
 }

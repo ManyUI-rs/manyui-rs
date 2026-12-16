@@ -18,14 +18,19 @@ nothing is normalized or substituted. Errors carry positions, never text.
 Drawn is not presented: a `ControllerGate` owns the document and its
 `DocumentController`. `CellRenderer::draw` lays out a copy and returns a
 `FrameToken`; `ControllerGate::presented(token)` commits that copy only when
-it is the pending frame of the current epoch, which every key, document
-change and loss (`invalidate`) advances. A late, superseded or foreign
-acknowledgement is refused and closes keys until a current frame is
-presented; keys are also closed before the first frame and after a document
-change, and Activate on a choice whose focus moved since the presented frame
-is refused (MUI-029 for choices). Host duties: acknowledge only the frame
-the platform actually scanned out, and call `invalidate` on any surface,
-seat, VT or focus change.
+it is the pending frame of the current epoch, which every accepted key,
+document change and loss (`invalidate`) advances. A late, superseded or
+foreign acknowledgement is refused and closes keys until a current frame is
+presented. Each key is classified by its outcome on a copy: navigation
+(`Continue`, item `Select`, `Need`) is accepted while a committed frame is on
+screen; any action (Activate, Toggle, a choice, and outcomes added later)
+only while no key has been accepted since that frame, so focus moved to
+another row, zone or page is never acted on unseen; Cancel and Interrupt
+pass in any state and change nothing. Counters never wrap: on exhaustion the
+gate closes for good. Tokens are valid within one process only (not across
+restart or fork). Host duties: acknowledge only the frame the platform
+actually scanned out, and call `invalidate` on any surface, seat, VT or
+focus change.
 
 A frame proves its cells, not that the document is entirely visible: the
 layout is paged (`PageInfo::max_offset`), a title may be cut in the border,

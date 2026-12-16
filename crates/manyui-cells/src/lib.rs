@@ -27,9 +27,15 @@
 //! still the pending frame and no key, document change or loss
 //! ([`ControllerGate::invalidate`]) happened since; a late, superseded or
 //! foreign acknowledgement is refused and closes keys until a current
-//! frame is presented. Keys are also closed before the first frame and
-//! after any document change, and Activate on a choice whose focus moved
-//! since the presented frame is refused.
+//! frame is presented. Navigation keys are accepted while a committed
+//! frame is on screen; an action (Activate, Toggle, a choice...) only
+//! while no key has moved the state since that frame. Cancel and
+//! Interrupt pass in any state. See the `gate` module for the exact rules
+//! and for identity scope (one process, no fork).
+//!
+//! These are host obligations this crate cannot check: acknowledge only
+//! a frame the platform actually scanned out, and call `invalidate` on
+//! any surface, seat, VT or keyboard focus change.
 //!
 //! # Supported cells
 //!
@@ -254,6 +260,8 @@ pub enum DrawError {
     /// The target refused a rectangle; it may hold a partial frame and
     /// must not be presented.
     Target,
+    /// The gate is closed for good ([`GateError::Exhausted`]).
+    Exhausted,
 }
 
 /// Largest accepted target width or height, in pixels.
@@ -328,7 +336,7 @@ impl CellRenderer {
         if target.size() != self.size {
             return Err(DrawError::TargetResized);
         }
-        let mut copy = gate.draft();
+        let mut copy = gate.draft().map_err(|_| DrawError::Exhausted)?;
         let mut laid_out = Err(RenderError::AreaTooSmall);
         self.terminal
             .draw(|frame| {
@@ -343,7 +351,7 @@ impl CellRenderer {
             self.size,
             target,
         )?;
-        Ok(gate.drawn(copy, page))
+        gate.drawn(copy, page).map_err(|_| DrawError::Exhausted)
     }
 }
 
