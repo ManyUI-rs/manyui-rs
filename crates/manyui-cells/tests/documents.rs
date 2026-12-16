@@ -93,11 +93,13 @@ fn draws_a_french_screen_in_every_presentation() {
         let mut renderer = renderer();
         assert_eq!(renderer.grid(), (85, 32));
         let doc = document(Vec::new());
-        let mut controller = DocumentController::new(&doc);
+        let controller = DocumentController::new(&doc);
         let mut target = image();
-        renderer
-            .draw_document(&mut controller, &doc, &presentation, &mut target)
-            .unwrap();
+        drop(
+            renderer
+                .draw_document(&controller, &doc, &presentation, &mut target)
+                .unwrap(),
+        );
         let ink = target.pixels().iter().filter(|p| **p != 0).count();
         assert!(ink > 1000, "only {ink} lit pixels");
     }
@@ -109,10 +111,10 @@ fn draws_at_every_embedded_size() {
         let mut renderer =
             CellRenderer::new(CellFont::terminus(size), Palette::vga(), WIDTH, HEIGHT).unwrap();
         let doc = document(Vec::new());
-        let mut controller = DocumentController::new(&doc);
+        let controller = DocumentController::new(&doc);
         let mut target = image();
         let presentation = Presentation::new(FRENCH);
-        let result = renderer.draw_document(&mut controller, &doc, &presentation, &mut target);
+        let result = renderer.draw_document(&controller, &doc, &presentation, &mut target);
         // 16 × 32 gives 64 × 24 cells here: this document still fits.
         assert!(result.is_ok(), "{size:?}: {result:?}");
     }
@@ -128,17 +130,14 @@ fn refuses_on_screen_only_slots_before_layout() {
             id: "recovery".into(),
         }],
     }]);
-    let mut controller = DocumentController::new(&doc);
+    let controller = DocumentController::new(&doc);
     let mut target = image();
     let before = target.clone();
     assert_eq!(
-        renderer.draw_document(
-            &mut controller,
-            &doc,
-            &Presentation::new(FRENCH),
-            &mut target
-        ),
-        Err(DrawError::OnScreenOnly)
+        renderer
+            .draw_document(&controller, &doc, &Presentation::new(FRENCH), &mut target)
+            .err(),
+        Some(DrawError::OnScreenOnly)
     );
     assert_eq!(target, before);
 }
@@ -149,16 +148,13 @@ fn refuses_slots_in_the_footer() {
     let doc = document(Vec::new())
         .with_footer(vec![Widget::Slot { id: "pin".into() }])
         .unwrap();
-    let mut controller = DocumentController::new(&doc);
+    let controller = DocumentController::new(&doc);
     let mut target = image();
     assert_eq!(
-        renderer.draw_document(
-            &mut controller,
-            &doc,
-            &Presentation::new(FRENCH),
-            &mut target
-        ),
-        Err(DrawError::OnScreenOnly)
+        renderer
+            .draw_document(&controller, &doc, &Presentation::new(FRENCH), &mut target)
+            .err(),
+        Some(DrawError::OnScreenOnly)
     );
 }
 
@@ -170,16 +166,11 @@ fn refuses_the_whole_screen_for_a_decomposed_accent_without_echoing_it() {
         id: "name".into(),
         text: marker.into(),
     }]);
-    let mut controller = DocumentController::new(&doc);
+    let controller = DocumentController::new(&doc);
     let mut target = image();
     let before = target.clone();
     let error = renderer
-        .draw_document(
-            &mut controller,
-            &doc,
-            &Presentation::new(FRENCH),
-            &mut target,
-        )
+        .draw_document(&controller, &doc, &Presentation::new(FRENCH), &mut target)
         .unwrap_err();
     assert!(matches!(
         error,
@@ -201,15 +192,10 @@ fn refuses_characters_without_a_glyph() {
         // One Devanagari letter: one scalar, one cell, no Terminus glyph.
         text: "\u{928}".into(),
     }]);
-    let mut controller = DocumentController::new(&doc);
+    let controller = DocumentController::new(&doc);
     let mut target = image();
     let error = renderer
-        .draw_document(
-            &mut controller,
-            &doc,
-            &Presentation::new(FRENCH),
-            &mut target,
-        )
+        .draw_document(&controller, &doc, &Presentation::new(FRENCH), &mut target)
         .unwrap_err();
     assert!(
         matches!(
@@ -227,16 +213,13 @@ fn refuses_characters_without_a_glyph() {
 fn refuses_a_target_of_another_size() {
     let mut renderer = renderer();
     let doc = document(Vec::new());
-    let mut controller = DocumentController::new(&doc);
+    let controller = DocumentController::new(&doc);
     let mut target = PublicImage::new(800, 600, 1 << 20).unwrap();
     assert_eq!(
-        renderer.draw_document(
-            &mut controller,
-            &doc,
-            &Presentation::new(FRENCH),
-            &mut target
-        ),
-        Err(DrawError::TargetResized)
+        renderer
+            .draw_document(&controller, &doc, &Presentation::new(FRENCH), &mut target)
+            .err(),
+        Some(DrawError::TargetResized)
     );
 }
 
@@ -276,14 +259,27 @@ impl PublicPixels for Broken {
 fn reports_a_refusing_target() {
     let mut renderer = renderer();
     let doc = document(Vec::new());
-    let mut controller = DocumentController::new(&doc);
+    let controller = DocumentController::new(&doc);
     assert_eq!(
-        renderer.draw_document(
-            &mut controller,
-            &doc,
-            &Presentation::new(FRENCH),
-            &mut Broken
-        ),
-        Err(DrawError::Target)
+        renderer
+            .draw_document(&controller, &doc, &Presentation::new(FRENCH), &mut Broken)
+            .err(),
+        Some(DrawError::Target)
     );
+}
+
+#[test]
+fn bounds_the_target_before_allocating() {
+    let font = || CellFont::terminus(TerminusSize::Cell8x16);
+    let refused = |w, h| {
+        matches!(
+            CellRenderer::new(font(), Palette::vga(), w, h),
+            Err(DrawError::GridSize)
+        )
+    };
+    assert!(refused(manyui_cells::MAX_TARGET_SIDE + 1, 64));
+    assert!(refused(64, manyui_cells::MAX_TARGET_SIDE + 1));
+    assert!(refused(7_681, 4_320));
+    assert!(refused(u32::MAX, u32::MAX));
+    assert!(CellRenderer::new(font(), Palette::vga(), 7_680, 4_320).is_ok());
 }

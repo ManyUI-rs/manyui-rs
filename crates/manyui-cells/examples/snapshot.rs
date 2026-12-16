@@ -59,7 +59,7 @@ fn main() {
     .expect("document");
     let font = CellFont::terminus(TerminusSize::for_display(width, height));
     let mut renderer = CellRenderer::new(font, Palette::vga(), width, height).expect("renderer");
-    let mut controller = DocumentController::new(&doc);
+    let controller = DocumentController::new(&doc);
     let mut image = PublicImage::new(width, height, 1 << 24).expect("image");
     let presentation =
         Presentation::console(labels, Theme::from_tokens("#0f766e", "#ffffff", "#b45309"));
@@ -68,9 +68,12 @@ fn main() {
     } else {
         presentation
     };
-    renderer
-        .draw_document(&mut controller, &doc, &presentation, &mut image)
-        .expect("draw");
+    // Written to a file, never presented: the frame is not acknowledged.
+    drop(
+        renderer
+            .draw_document(&controller, &doc, &presentation, &mut image)
+            .expect("draw"),
+    );
     let mut out = std::fs::File::create(path).expect("create");
     write!(out, "P6\n{width} {height}\n255\n").expect("header");
     let bytes: Vec<u8> = image

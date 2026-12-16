@@ -56,29 +56,34 @@ mod tests {
         )
         .unwrap();
         let presentation = Presentation::new(Labels::english());
-        let draw = |target: &mut dyn FnMut(&mut CellRenderer, &mut DocumentController)| {
+        let draw = |target: &mut dyn FnMut(&mut CellRenderer, &DocumentController)| {
             let font = CellFont::terminus(TerminusSize::for_display(width, height));
             let mut renderer = CellRenderer::new(font, Palette::vga(), width, height).unwrap();
-            let mut controller = DocumentController::new(&doc);
-            target(&mut renderer, &mut controller);
+            let controller = DocumentController::new(&doc);
+            target(&mut renderer, &controller);
         };
 
         let mut surface = Surface::new(width, height, 1 << 20, Color::rgb(9, 9, 9)).unwrap();
         draw(&mut |renderer, controller| {
-            renderer
-                .draw_document(
-                    controller,
-                    &doc,
-                    &presentation,
-                    &mut KmsSurface(&mut surface),
-                )
-                .unwrap();
+            // Pixels only: this test never presents the frame.
+            drop(
+                renderer
+                    .draw_document(
+                        controller,
+                        &doc,
+                        &presentation,
+                        &mut KmsSurface(&mut surface),
+                    )
+                    .unwrap(),
+            );
         });
         let mut image = PublicImage::new(width, height, 1 << 20).unwrap();
         draw(&mut |renderer, controller| {
-            renderer
-                .draw_document(controller, &doc, &presentation, &mut image)
-                .unwrap();
+            drop(
+                renderer
+                    .draw_document(controller, &doc, &presentation, &mut image)
+                    .unwrap(),
+            );
         });
         assert_eq!(surface.pixels(), image.pixels());
     }

@@ -10,12 +10,27 @@
 //! Nothing here is suitable for secrets: cells, glyph runs and the target
 //! may be copied and are never zeroized. A document with a slot for
 //! on-screen-only content is refused before anything is laid out, and no
-//! API takes a `PrivateView`. A private path needs its own end-to-end
-//! memory, scanout and clearing contract.
+//! API takes a `PrivateView`. That refusal does not prove that other text
+//! holds no secret: keeping secrets out of public documents stays the
+//! host's responsibility. A private path needs its own end-to-end memory,
+//! scanout and clearing contract.
+//!
+//! # Drawn is not presented
+//!
+//! [`CellRenderer::draw_document`] never changes the host's
+//! [`DocumentController`]. It lays out a copy, which marks the focused
+//! row as shown (and so activatable, MUI-029), and returns it inside a
+//! [`PendingFrame`]. Pixels in a CPU buffer are not an acknowledgement:
+//! the host swaps the copy in ([`PendingFrame::presented`]) only once its
+//! platform reports that this very frame was scanned out, for example
+//! through manyui-kms's presentation gate. Until then, and whenever a
+//! draw fails, the host's controller still describes the frame actually
+//! on screen, so a row that moved into focus cannot be activated unseen.
+//! On surface, seat or focus loss the host resets its controller.
 //!
 //! # Supported cells
 //!
-//! A cell is drawn only when all of these hold, else the **whole screen**
+//! A cell is drawn only when all of these hold, else the **whole frame**
 //! is refused before a single pixel is written ([`DrawError::Cell`]):
 //!
 //! - its symbol is exactly one Unicode scalar value. Grapheme clusters of
@@ -32,6 +47,16 @@
 //!   to background) and reversed (colours swapped).
 //!
 //! Errors carry positions and reasons only, never screen text.
+//!
+//! # What a frame does not prove
+//!
+//! Checking cells proves that the laid-out grid is drawn exactly, not
+//! that the document is entirely visible. The layout is manyui-tui's paged
+//! mode: a [`PageInfo`] with `max_offset > 0` shows one page. A title is
+//! drawn in the frame's border and may be cut by ratatui before any cell
+//! is checked. `Presentation::console` replaces characters outside Latin-1
+//! by `?`. Where a screen must be seen whole (a confirmation, a long
+//! title), the host checks the source text and the page bounds itself.
 
 #![forbid(unsafe_code)]
 
@@ -214,13 +239,48 @@ pub enum DrawError {
         row: u16,
         issue: CellIssue,
     },
-    /// The target is smaller than one cell, or than u16 cells allow.
+    /// The target is smaller than one cell, or larger than
+    /// [`MAX_TARGET_SIDE`] or [`MAX_TARGET_PIXELS`].
     GridSize,
     /// The target's size changed since the renderer was made.
     TargetResized,
     /// The target refused a rectangle; it may hold a partial frame and
     /// must not be presented.
     Target,
+}
+
+/// Largest accepted target width or height, in pixels.
+pub const MAX_TARGET_SIDE: u32 = 16_384;
+/// Largest accepted target area, in pixels: 8K UHD (7680 × 4320).
+pub const MAX_TARGET_PIXELS: u64 = 7_680 * 4_320;
+
+/// A frame drawn on the target but not yet known to be on screen.
+///
+/// Holds the laid-out copy of the controller. Drop it if the frame is
+/// never presented: the host's controller is then unchanged.
+#[must_use = "swap the controller in only after actual presentation"]
+#[derive(Debug)]
+pub struct PendingFrame {
+    controller: DocumentController,
+    page: PageInfo,
+}
+
+impl PendingFrame {
+    /// The page bounds of this frame.
+    pub fn page(&self) -> PageInfo {
+        self.page
+    }
+
+    /// The controller that matches this frame, to replace the host's.
+    ///
+    /// Call only once the platform has reported that this frame was
+    /// actually presented (scanned out), never merely because
+    /// [`CellRenderer::draw_document`] returned. Keys the host handled on
+    /// its own controller meanwhile acted on the frame then on screen;
+    /// their focus moves are not carried over, so redraw afterwards.
+    pub fn presented(self) -> DocumentController {
+        self.controller
+    }
 }
 
 /// Lays documents out in cells and draws them on a target of fixed size.
@@ -240,6 +300,12 @@ impl CellRenderer {
         width: u32,
         height: u32,
     ) -> Result<Self, DrawError> {
+        if width > MAX_TARGET_SIDE
+            || height > MAX_TARGET_SIDE
+            || u64::from(width) * u64::from(height) > MAX_TARGET_PIXELS
+        {
+            return Err(DrawError::GridSize);
+        }
         let (cell_width, cell_height) = font.cell();
         let columns = u16::try_from(width / cell_width).map_err(|_| DrawError::GridSize)?;
         let rows = u16::try_from(height / cell_height).map_err(|_| DrawError::GridSize)?;
@@ -262,28 +328,32 @@ impl CellRenderer {
         (area.width, area.height)
     }
 
-    /// Lay `document` out with `controller` and `presentation`, as the
-    /// text console would, then draw every cell on `target`.
+    /// Lay `document` out with a copy of `controller` and `presentation`,
+    /// as the text console would, then draw every cell on `target`.
     ///
-    /// The whole grid is checked before drawing: on any error but
-    /// [`DrawError::Target`], `target` is left unchanged.
+    /// `controller` is not changed: see [`PendingFrame::presented`]. The
+    /// whole grid is checked before drawing: on any error but
+    /// [`DrawError::Target`], `target` is left unchanged. On
+    /// [`DrawError::Target`] it may hold a partial frame that must not be
+    /// presented.
     pub fn draw_document(
         &mut self,
-        controller: &mut DocumentController,
+        controller: &DocumentController,
         document: &Document,
         presentation: &Presentation<'_>,
         target: &mut impl PublicPixels,
-    ) -> Result<PageInfo, DrawError> {
+    ) -> Result<PendingFrame, DrawError> {
         if has_slot(document) {
             return Err(DrawError::OnScreenOnly);
         }
         if target.size() != self.size {
             return Err(DrawError::TargetResized);
         }
+        let mut copy = controller.clone();
         let mut laid_out = Err(RenderError::AreaTooSmall);
         self.terminal
             .draw(|frame| {
-                laid_out = controller.render_with(frame, frame.area(), document, presentation);
+                laid_out = copy.render_with(frame, frame.area(), document, presentation);
             })
             .map_err(|_| DrawError::GridSize)?;
         let page = laid_out.map_err(DrawError::Render)?;
@@ -294,7 +364,10 @@ impl CellRenderer {
             self.size,
             target,
         )?;
-        Ok(page)
+        Ok(PendingFrame {
+            controller: copy,
+            page,
+        })
     }
 }
 
