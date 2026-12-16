@@ -467,6 +467,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "manyui-cells"
+version = "0.1.0"
+dependencies = [
+ "manyui-core",
+ "manyui-tui",
+ "ratatui",
+ "unicode-width 0.2.0",
+]
+
+[[package]]
 name = "manyui-cli"
 version = "0.1.0"
 dependencies = [
