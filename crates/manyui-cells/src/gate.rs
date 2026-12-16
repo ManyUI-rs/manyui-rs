@@ -160,8 +160,16 @@ impl ControllerGate {
         self.page
     }
 
+    /// Whether a committed frame is known to be on screen. It does not
+    /// mean an action is allowed: see [`Self::can_act`].
     pub fn is_on_screen(&self) -> bool {
         self.on_screen
+    }
+
+    /// Whether an action key would be accepted now: a committed frame is
+    /// on screen, no key moved the state since, and the gate is open.
+    pub fn can_act(&self) -> bool {
+        self.on_screen && !self.moved && !self.exhausted
     }
 
     /// A new document or revision. The frame on screen no longer matches:
@@ -260,6 +268,12 @@ impl ControllerGate {
         self.on_screen = false;
         self.pending = None;
         GateError::Exhausted
+    }
+
+    /// The target is about to be written: the pending frame's pixels may
+    /// no longer be intact, so it can never be committed.
+    pub(crate) fn discard_pending(&mut self) {
+        self.pending = None;
     }
 
     /// A copy of the controller to lay out from.

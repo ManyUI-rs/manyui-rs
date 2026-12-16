@@ -28,9 +28,18 @@ only while no key has been accepted since that frame, so focus moved to
 another row, zone or page is never acted on unseen; Cancel and Interrupt
 pass in any state and change nothing. Counters never wrap: on exhaustion the
 gate closes for good. Tokens are valid within one process only (not across
-restart or fork). Host duties: acknowledge only the frame the platform
-actually scanned out, and call `invalidate` on any surface, seat, VT or
-focus change.
+restart or fork). A draw that starts writing discards the pending frame,
+even if it then fails. `is_on_screen` means a committed frame is on screen,
+not that an action is allowed (`can_act`).
+
+Host duties, which the token cannot prove: own the framebuffers, and never
+draw into or reuse a buffer still in flight for scanout; bind each
+`FrameToken` to the platform's own submission (flip cookie, CRTC,
+generation) and acknowledge only an authenticated event for that very
+submission; when content or context is uncertain, call `invalidate` rather
+than acknowledge; call `invalidate` on any surface, seat, VT, resize or
+focus change; keep documents public. The token proves a logical draw, not
+that pixels stayed intact until scanout.
 
 A frame proves its cells, not that the document is entirely visible: the
 layout is paged (`PageInfo::max_offset`), a title may be cut in the border,

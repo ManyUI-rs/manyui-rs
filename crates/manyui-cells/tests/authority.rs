@@ -484,3 +484,60 @@ fn a_second_action_waits_for_the_frame_of_the_first() {
         Err(GateError::UnseenFocus)
     );
 }
+
+#[test]
+fn a_draw_that_fails_while_writing_discards_the_pending_frame() {
+    let doc = table("Fichier 59");
+    let mut renderer = renderer();
+    let mut gate = ControllerGate::new(doc).unwrap();
+    let first = draw(&mut renderer, &mut gate);
+    gate.presented(first).unwrap();
+    assert!(gate.can_act());
+    let a = draw(&mut renderer, &mut gate);
+    // A second draw fails after some writes: the target's pixels are no
+    // longer A's, so A can never be committed.
+    let mut target = Failing {
+        image: image(),
+        budget: 10,
+    };
+    assert_eq!(
+        renderer.draw(&mut gate, &english(), &mut target).err(),
+        Some(DrawError::Target)
+    );
+    assert_eq!(gate.presented(a), Err(GateError::StaleFrame));
+    assert!(!gate.can_act());
+    assert_eq!(
+        gate.handle(DocumentKey::Activate),
+        Err(GateError::NotOnScreen)
+    );
+}
+
+#[test]
+fn a_draw_refused_before_writing_keeps_the_pending_frame() {
+    let mut renderer = renderer();
+    let mut gate = ControllerGate::new(table("Fichier 59")).unwrap();
+    let first = draw(&mut renderer, &mut gate);
+    gate.presented(first).unwrap();
+    let a = draw(&mut renderer, &mut gate);
+    // Same state, smaller target: refused before any write.
+    let mut small = PublicImage::new(800, 600, 1 << 20).unwrap();
+    assert_eq!(
+        renderer.draw(&mut gate, &english(), &mut small).err(),
+        Some(DrawError::TargetResized)
+    );
+    gate.presented(a).unwrap();
+    assert!(gate.can_act());
+}
+
+#[test]
+fn on_screen_is_not_permission_to_act() {
+    let mut renderer = renderer();
+    let mut gate = ControllerGate::new(table("Fichier 59")).unwrap();
+    assert!(!gate.can_act());
+    let first = draw(&mut renderer, &mut gate);
+    gate.presented(first).unwrap();
+    assert!(gate.is_on_screen() && gate.can_act());
+    gate.handle(DocumentKey::LineDown).unwrap();
+    assert!(gate.is_on_screen());
+    assert!(!gate.can_act());
+}

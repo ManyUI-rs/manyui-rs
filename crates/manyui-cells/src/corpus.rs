@@ -130,7 +130,7 @@ fn draws_glyph_pixels_exactly_with_reverse_and_dim() {
     // 2 × 1 cells in a 20 × 18 target: margins of 2 and 1 pixels.
     let mut image = PublicImage::new(20, 18, 1000).unwrap();
     image.fill_rect(0, 0, 20, 18, Rgb(1, 2, 3)).unwrap();
-    draw_buffer(&buffer, &font, &palette, (20, 18), &mut image).unwrap();
+    draw_buffer(&buffer, &font, &palette, (20, 18), &mut image, || {}).unwrap();
 
     let white = Rgb(0xff, 0xff, 0xff).value();
     let blue = Rgb(0, 0, 0xaa).value();
@@ -183,7 +183,7 @@ fn a_refused_cell_leaves_the_target_untouched() {
     let mut image = PublicImage::new(24, 32, 1000).unwrap();
     let before = image.clone();
     assert_eq!(
-        draw_buffer(&buffer, &font, &Palette::vga(), (24, 32), &mut image),
+        draw_buffer(&buffer, &font, &Palette::vga(), (24, 32), &mut image, || {}),
         Err(DrawError::Cell {
             column: 1,
             row: 1,

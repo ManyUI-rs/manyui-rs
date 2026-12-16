@@ -322,7 +322,13 @@ impl CellRenderer {
     /// The whole grid is checked before drawing: on any error but
     /// [`DrawError::Target`], `target` is left unchanged. On
     /// [`DrawError::Target`] it may hold a partial frame that must not be
-    /// presented. A failed draw leaves the gate as it was.
+    /// presented. A draw that fails before writing leaves the gate as it
+    /// was; once it starts writing, the pending frame is discarded, so its
+    /// late acknowledgement is refused and closes keys.
+    ///
+    /// The target must not be a buffer still in flight for scanout: draw
+    /// into a buffer the platform no longer reads, and bind the token to
+    /// the platform's own submission (flip cookie, CRTC, generation).
     pub fn draw(
         &mut self,
         gate: &mut ControllerGate,
@@ -350,6 +356,9 @@ impl CellRenderer {
             &self.palette,
             self.size,
             target,
+            // From the first write on, the target no longer holds the
+            // pending frame's pixels, even if this draw then fails.
+            || gate.discard_pending(),
         )?;
         gate.drawn(copy, page).map_err(|_| DrawError::Exhausted)
     }
@@ -427,6 +436,7 @@ fn draw_buffer(
     palette: &Palette,
     (width, height): (u32, u32),
     target: &mut impl PublicPixels,
+    before_writing: impl FnOnce(),
 ) -> Result<(), DrawError> {
     let area = buffer.area;
     let mut plans = Vec::with_capacity(buffer.content.len());
@@ -442,6 +452,7 @@ fn draw_buffer(
         }
     }
 
+    before_writing();
     let (cell_width, cell_height) = font.cell();
     let grid_width = u32::from(area.width) * cell_width;
     let grid_height = u32::from(area.height) * cell_height;
