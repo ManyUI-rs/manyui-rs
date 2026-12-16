@@ -8,7 +8,7 @@ rust-version.workspace = true
 # The embedded Terminus Font files are under the SIL Open Font License 1.1;
 # see fonts/terminus-font-4.49.1/PROVENANCE.md. Packages that ship this
 # crate must also ship that licence (TERMINUS_NOTICE holds its text).
-include = ["src/**", "tests/**", "examples/**", "fonts/**", "Cargo.toml", "README.md"]
+include = ["src/**", "tests/**", "examples/**", "fonts/**", "Cargo.toml", "README.md", "LICENSE"]
 
 # Public screens only: never a dependency of manyui-core, manyui-cli or
 # manyui-tui, and never given a PrivateView or a secret.
