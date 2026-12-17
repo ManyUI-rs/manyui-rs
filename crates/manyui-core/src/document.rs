@@ -299,8 +299,12 @@ pub const SECRET_MASK_DRAWN: u32 = 65_536;
 /// What a speaking adapter says when a [`Widget::SecretEntry`] is
 /// presented, or on request (MUI-047): its label, its place, its role and
 /// its state, such as "Passphrase, 1 of 2, masked field, empty". Never
-/// the mask, a character or the input mark; never to be spoken while
-/// typing, where a neutral cue replaces it.
+/// the mask, a character or the input mark.
+///
+/// Call it only when the field is first presented or focused, and when
+/// the person asks (a "where am I" key). A document redrawn after a key
+/// is not a presentation: while typing, a neutral cue or silence replaces
+/// it, because a running count tells anyone near the secret's length.
 pub fn secret_entry_spoken(
     label: &str,
     repeat: Option<SecretRepeat>,
