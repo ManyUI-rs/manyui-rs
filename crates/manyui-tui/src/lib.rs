@@ -38,7 +38,7 @@ pub enum Key {
 pub struct StaleScreen;
 
 /// Focus for one screen. Terminal acquisition and key decoding stay outside it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Navigation {
     screen_id: String,
     focused: Option<usize>,

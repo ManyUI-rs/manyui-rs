@@ -8,6 +8,9 @@ members = [
     # Product consoles (MUI-038): never a dependency of manyui-core,
     # manyui-cli or manyui-tui.
     "crates/manyui-app",
+    # Public screens drawn as a bitmap cell grid; never a dependency of
+    # manyui-core, manyui-cli or manyui-tui.
+    "crates/manyui-cells",
 ]
 
 [workspace.package]

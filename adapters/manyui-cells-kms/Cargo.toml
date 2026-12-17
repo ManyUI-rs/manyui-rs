@@ -1,0 +1,21 @@
+[package]
+name = "manyui-cells-kms"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Draws manyui-cells screens on a manyui-kms public surface"
+
+# Standalone: ManyUI-rs's own workspace never depends on manyui-kms.
+[workspace]
+
+[dependencies]
+manyui-cells = { path = "../../crates/manyui-cells" }
+# manyui-kms main a8094e3: Surface::{size, fill_rect} and Color::rgb. The
+# experimental branch ai/public-kms-first-frame has the same signatures:
+# these tests also pass with rev = "9936d051" (checked 2026-12-16).
+manyui-kms-core = { git = "https://github.com/ManyUI-rs/manyui-kms.git", rev = "a8094e3" }
+
+[dev-dependencies]
+manyui-core = { path = "../../crates/manyui-core" }
+manyui-tui = { path = "../../crates/manyui-tui" }
