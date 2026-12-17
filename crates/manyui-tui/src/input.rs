@@ -61,6 +61,16 @@ pub enum Outcome {
     Interrupt,
 }
 
+/// Why [`DocumentController::set_focused_choice`] refused a focus.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusError {
+    /// The document is not this controller's screen.
+    StaleScreen,
+    /// The ID is not an enabled choice of the screen.
+    UnknownChoice,
+}
+
 /// Focus and scroll state for one document instance.
 ///
 /// Scroll keys are clamped to the bounds reported by the last successful
@@ -174,6 +184,47 @@ impl DocumentController {
             .focused()
             .and_then(|index| self.screen.choices.get(index))
             .map(|choice| choice.id.as_str())
+    }
+
+    /// Set the focused choice from the host's own selection, as the paged
+    /// renderers' `focused_choice` argument does: `Some(id)` focuses that
+    /// enabled choice and moves focus to the choices; `None` leaves no
+    /// choice focused, so `Activate` on the choices selects nothing.
+    ///
+    /// An ID that is not an enabled choice of the screen is refused and
+    /// nothing changes: focus is never moved to another choice instead.
+    /// The next render keeps the focused choice in view.
+    pub fn set_focused_choice(
+        &mut self,
+        document: &Document,
+        id: Option<&str>,
+    ) -> Result<(), FocusError> {
+        if document.screen_id() != self.screen.id {
+            return Err(FocusError::StaleScreen);
+        }
+        // The choices of this document, not of the one the controller was
+        // made for: a new revision may add, remove or disable choices.
+        let screen = document.choice_screen();
+        let focused = match id {
+            None => None,
+            Some(id) => Some(
+                screen
+                    .choices
+                    .iter()
+                    .position(|choice| choice.id == id && choice.enabled)
+                    .ok_or(FocusError::UnknownChoice)?,
+            ),
+        };
+        self.follow(document);
+        self.navigation = Navigation {
+            screen_id: screen.id.clone(),
+            focused,
+        };
+        self.screen = screen;
+        if focused.is_some() {
+            self.zone = None;
+        }
+        Ok(())
     }
 
     /// Requested scroll offset in wrapped display rows.
@@ -490,6 +541,114 @@ mod tests {
             })
             .unwrap();
         page.unwrap()
+    }
+
+    fn buffer_of(draw_with: impl FnOnce(&mut Frame<'_>)) -> ratatui::buffer::Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
+        terminal.draw(draw_with).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    #[test]
+    fn host_focus_draws_like_the_paged_renderer() {
+        let doc = document(
+            "list",
+            40,
+            vec![
+                choice("item-0", true),
+                choice("item-1", true),
+                choice("item-2", true),
+            ],
+        );
+        for id in [Some("item-0"), Some("item-2"), None] {
+            let mut c = DocumentController::new(&doc);
+            c.set_focused_choice(&doc, id).unwrap();
+            assert_eq!(c.focused_choice(), id);
+            let ours = buffer_of(|frame| {
+                c.render(frame, frame.area(), &doc, &Labels::english())
+                    .unwrap();
+            });
+            let paged = buffer_of(|frame| {
+                crate::render_document_paged(frame, frame.area(), &doc, id, 0, &Labels::english())
+                    .unwrap();
+            });
+            assert_eq!(ours, paged, "focus {id:?}");
+        }
+    }
+
+    #[test]
+    fn host_focus_is_refused_never_moved() {
+        let doc = document(
+            "s",
+            2,
+            vec![
+                choice("back", true),
+                choice("off", false),
+                choice("go", true),
+            ],
+        );
+        let mut c = DocumentController::new(&doc);
+        c.set_focused_choice(&doc, Some("go")).unwrap();
+        for bad in ["off", "missing", "line-0", "root"] {
+            assert_eq!(
+                c.set_focused_choice(&doc, Some(bad)),
+                Err(FocusError::UnknownChoice),
+                "{bad}"
+            );
+            assert_eq!(c.focused_choice(), Some("go"), "unchanged after {bad}");
+        }
+        let other = document("t", 2, vec![choice("go", true)]);
+        assert_eq!(
+            c.set_focused_choice(&other, Some("go")),
+            Err(FocusError::StaleScreen)
+        );
+        assert_eq!(c.focused_choice(), Some("go"));
+    }
+
+    #[test]
+    fn host_focus_then_keys_and_activate() {
+        let doc = document(
+            "s",
+            2,
+            vec![choice("a", true), choice("b", true), choice("c", true)],
+        );
+        let mut c = DocumentController::new(&doc);
+        c.set_focused_choice(&doc, Some("b")).unwrap();
+        assert_eq!(c.handle(&doc, DocumentKey::Next), Ok(Outcome::Continue));
+        assert_eq!(c.focused_choice(), Some("c"));
+        c.set_focused_choice(&doc, Some("b")).unwrap();
+        match c.handle(&doc, DocumentKey::Activate) {
+            Ok(Outcome::Select(event)) => assert_eq!(event.choice_id, "b"),
+            other => panic!("{other:?}"),
+        }
+        c.set_focused_choice(&doc, None).unwrap();
+        assert_eq!(c.focused_choice(), None);
+        assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
+    }
+
+    #[test]
+    fn host_focus_follows_a_new_revision_of_the_screen() {
+        let first = document("s", 2, vec![choice("a", true), choice("b", true)]).with_revision(1);
+        let second = document(
+            "s",
+            2,
+            vec![choice("a", false), choice("b", true), choice("new", true)],
+        )
+        .with_revision(2);
+        let mut c = DocumentController::new(&first);
+        c.set_focused_choice(&first, Some("a")).unwrap();
+        assert_eq!(
+            c.set_focused_choice(&second, Some("a")),
+            Err(FocusError::UnknownChoice),
+            "disabled in the new revision"
+        );
+        c.set_focused_choice(&second, Some("new")).unwrap();
+        assert_eq!(c.focused_choice(), Some("new"));
+        assert_eq!(
+            c.handle(&second, DocumentKey::Previous),
+            Ok(Outcome::Continue)
+        );
+        assert_eq!(c.focused_choice(), Some("b"));
     }
 
     #[test]
