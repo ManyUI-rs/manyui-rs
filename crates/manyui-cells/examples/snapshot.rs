@@ -24,6 +24,13 @@ fn main() {
         caution: "à surveiller",
         critical: "critique",
         untrusted: "non vérifié",
+        masked_field: "champ masqué",
+        first_of_two: "1 sur 2",
+        confirmation: "confirmation",
+        empty: "vide",
+        character: "caractère",
+        characters: "caractères",
+        cleared: "tout effacé",
     };
     let doc = Document::new(
         "disk".into(),

@@ -482,6 +482,85 @@ fn console_widgets_round_trip_and_match_the_schema() {
     assert!(errors.is_empty(), "{errors:#?}");
 }
 
+fn secret_screen() -> Document {
+    Document::new(
+        "secret".into(),
+        "Disk encryption".into(),
+        Widget::Text {
+            id: "intro".into(),
+            text: "Choose a passphrase.".into(),
+        },
+    )
+    .unwrap()
+    .with_footer(vec![
+        Widget::SecretEntry {
+            id: "field".into(),
+            label: "Passphrase".into(),
+            repeat: Some(SecretRepeat::First),
+            length: 4,
+            cursor: true,
+        },
+        Widget::SecretEntry {
+            id: "other".into(),
+            label: String::new(),
+            repeat: None,
+            length: u32::MAX,
+            cursor: false,
+        },
+    ])
+    .unwrap()
+}
+
+#[test]
+fn a_secret_entry_round_trips_as_a_count_and_matches_the_schema() {
+    let document = secret_screen();
+    let json = encode(&document).unwrap();
+    assert_eq!(decode(&json).unwrap(), document);
+    let value: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(
+        value["footer"][0],
+        json!({"type": "secret_entry", "id": "field", "label": "Passphrase",
+               "repeat": "first", "length": 4, "cursor": true})
+    );
+    assert_eq!(
+        value["footer"][1],
+        json!({"type": "secret_entry", "id": "other", "label": "",
+               "length": 4_294_967_295_u64, "cursor": false}),
+        "no repeat member without a repeat"
+    );
+    let errors: Vec<String> = validator()
+        .iter_errors(&value)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
+#[test]
+fn a_secret_entry_never_takes_characters() {
+    for extra in [
+        json!({"text": "hunter2"}),
+        json!({"value": "hunter2"}),
+        json!({"shown": "*******"}),
+    ] {
+        let mut widget = json!({"type": "secret_entry", "id": "field", "label": "Passphrase",
+                                "length": 7, "cursor": false});
+        widget
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let value = document_with(widget);
+        assert!(!validator().is_valid(&value));
+        let error = refused(&value);
+        assert!(!format!("{error:?}").contains("hunter2"));
+    }
+    for bad in [json!(-1), json!(4_294_967_296_u64), json!(1.5), json!("4")] {
+        let value = document_with(json!({"type": "secret_entry", "id": "field",
+                                         "label": "", "length": bad, "cursor": false}));
+        assert!(!validator().is_valid(&value), "{bad}");
+        let _ = refused(&value);
+    }
+}
+
 #[test]
 fn a_document_without_console_widgets_has_no_new_member() {
     let json = encode(&everything()).unwrap();

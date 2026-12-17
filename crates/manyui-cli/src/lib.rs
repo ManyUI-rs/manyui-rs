@@ -288,6 +288,17 @@ fn lay_out<'v>(
             Widget::Text { text, .. } | Widget::Muted { text, .. } => {
                 paragraph(&indent, "", text, footer, &mut lines)?
             }
+            // Exactly as a text holding the same characters (MUI-047).
+            Widget::SecretEntry {
+                label,
+                repeat,
+                length,
+                cursor,
+                ..
+            } => {
+                let text = manyui_core::secret_entry_text(label, *repeat, *length, *cursor);
+                paragraph(&indent, "", &text, footer, &mut lines)?
+            }
             Widget::Warning { text, .. } => {
                 let prefix = if labels.warning.is_empty() {
                     String::new()
@@ -1338,6 +1349,69 @@ mod tests {
         );
     }
 
+    /// MUI-047: a secret entry prints exactly as the text field Installer
+    /// builds today, in the body and the footer, wrapped like it.
+    #[test]
+    fn a_secret_entry_prints_exactly_as_its_text() {
+        use manyui_core::{secret_entry_text, SecretRepeat};
+        let cases = [
+            ("Passphrase", Some(SecretRepeat::First), 4, true),
+            ("Passphrase", Some(SecretRepeat::Second), 0, false),
+            ("PIN", None, 6, false),
+            ("", Some(SecretRepeat::First), 3, true),
+            ("Passphrase", None, 300, true),
+        ];
+        for (label, repeat, length, cursor) in cases {
+            let screen = |field: Widget, in_footer: bool| {
+                let intro = Widget::Text {
+                    id: "intro".into(),
+                    text: "Choose a passphrase.".into(),
+                };
+                if in_footer {
+                    Document::new("s".into(), "Encryption".into(), intro)
+                        .unwrap()
+                        .with_footer(vec![field])
+                        .unwrap()
+                } else {
+                    Document::new(
+                        "s".into(),
+                        "Encryption".into(),
+                        Widget::Group {
+                            id: "root".into(),
+                            label: String::new(),
+                            children: vec![intro, field],
+                        },
+                    )
+                    .unwrap()
+                }
+            };
+            for in_footer in [false, true] {
+                let as_text = screen(
+                    Widget::Text {
+                        id: "field".into(),
+                        text: secret_entry_text(label, repeat, length, cursor),
+                    },
+                    in_footer,
+                );
+                let as_entry = screen(
+                    Widget::SecretEntry {
+                        id: "field".into(),
+                        label: label.into(),
+                        repeat,
+                        length,
+                        cursor,
+                    },
+                    in_footer,
+                );
+                assert_eq!(
+                    render_document_with_labels(&as_entry, &Labels::english()).unwrap(),
+                    render_document_with_labels(&as_text, &Labels::english()).unwrap(),
+                    "{label:?} {repeat:?} {length} {cursor} footer={in_footer}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn information_states_are_distinct_and_localizable() {
         let labels = Labels {
@@ -1352,6 +1426,13 @@ mod tests {
             caution: "à surveiller",
             critical: "critique",
             untrusted: "non vérifié",
+            masked_field: "champ masqué",
+            first_of_two: "1 sur 2",
+            confirmation: "confirmation",
+            empty: "vide",
+            character: "caractère",
+            characters: "caractères",
+            cleared: "tout effacé",
         };
         let doc = Document::new(
             "s".into(),

@@ -640,6 +640,21 @@ pub(crate) fn rows<'a>(
                 ),
                 Widget::Group { label, .. } => (format!("{indent}{label}"), None, RowKind::Normal),
                 Widget::Text { text, .. } => (format!("{indent}{text}"), None, RowKind::Normal),
+                // Exactly as a text holding the same characters (MUI-047).
+                Widget::SecretEntry {
+                    label,
+                    repeat,
+                    length,
+                    cursor,
+                    ..
+                } => (
+                    format!(
+                        "{indent}{}",
+                        manyui_core::secret_entry_text(label, *repeat, *length, *cursor)
+                    ),
+                    None,
+                    RowKind::Normal,
+                ),
                 Widget::Muted { text, .. } => (format!("{indent}{text}"), None, RowKind::Muted),
                 Widget::Warning { text, .. } => {
                     let text = if labels.warning.is_empty() {

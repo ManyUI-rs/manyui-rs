@@ -866,6 +866,43 @@
           ],
           "additionalProperties": false,
           "description": "Text from outside the product's record (MUI-043, MUI-046): shown apart, labelled, each line escaped. Never in the footer."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "secret_entry"
+            },
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "label": {
+              "type": "string"
+            },
+            "repeat": {
+              "enum": [
+                "first",
+                "second"
+              ]
+            },
+            "length": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "cursor": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "label",
+            "length",
+            "cursor"
+          ],
+          "additionalProperties": false,
+          "description": "A masked field (MUI-047): how many characters were typed, counted as Unicode scalar values, never a character. Public; takes no input and gives no intent."
         }
       ]
     }
