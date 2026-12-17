@@ -31,6 +31,15 @@
 //! another zone or another page, is never acted on before a frame showing
 //! it is presented, whatever `seen` state a zone kept from an older frame.
 //!
+//! # Host focus
+//!
+//! A host that keeps the selection itself, as the TUI does with its
+//! `focused_choice`, makes the gate with [`ControllerGate::new_focused`]
+//! and replaces documents with [`ControllerGate::replace_document_focused`],
+//! so the frame drawn and the choice an action selects are the host's. A
+//! choice that is not an enabled choice of the document is refused, never
+//! moved: the gate then draws nothing until a document is accepted.
+//!
 //! # Identity scope
 //!
 //! Gate IDs come from a process-wide counter and are never reused within
@@ -81,6 +90,9 @@ pub enum GateError {
     StaleScreen,
     /// A counter would wrap: this gate is closed for good. Make a new one.
     Exhausted,
+    /// The host's focused choice is not an enabled choice of the document.
+    /// Nothing is drawn until a document is accepted.
+    UnknownChoice,
 }
 
 struct Pending {
@@ -122,6 +134,9 @@ pub struct ControllerGate {
     /// Whether a key was accepted since the last committed frame.
     moved: bool,
     exhausted: bool,
+    /// The host's focus was refused: draw nothing until a document is
+    /// accepted.
+    refused: bool,
     page: Option<PageInfo>,
 }
 
@@ -141,8 +156,21 @@ impl ControllerGate {
             on_screen: false,
             moved: false,
             exhausted: false,
+            refused: false,
             page: None,
         })
+    }
+
+    /// [`Self::new`] with the host's focused choice: `Some(id)` focuses
+    /// that enabled choice, `None` focuses no choice. Refused with
+    /// [`GateError::UnknownChoice`] when `id` is not an enabled choice of
+    /// the document.
+    pub fn new_focused(document: Document, focus: Option<&str>) -> Result<Self, GateError> {
+        let mut gate = Self::new(document)?;
+        gate.controller
+            .set_focused_choice(&gate.document, focus)
+            .map_err(|_| GateError::UnknownChoice)?;
+        Ok(gate)
     }
 
     pub fn document(&self) -> &Document {
@@ -186,7 +214,39 @@ impl ControllerGate {
             self.controller = DocumentController::new(&document);
         }
         self.document = document;
+        self.refused = false;
         self.close();
+    }
+
+    /// [`Self::replace_document`] with the host's focused choice, which
+    /// replaces the gate's own: `Some(id)` focuses that enabled choice,
+    /// `None` focuses no choice. Keys close until a frame of the new
+    /// document is presented, as with `replace_document`.
+    ///
+    /// When `id` is not an enabled choice of the new document, nothing is
+    /// replaced, keys close, and draws are refused
+    /// ([`crate::DrawError::FocusRefused`]) until a document is accepted:
+    /// no frame with another focus can be drawn instead.
+    pub fn replace_document_focused(
+        &mut self,
+        document: Document,
+        focus: Option<&str>,
+    ) -> Result<(), GateError> {
+        let mut controller = if document.screen_id() == self.document.screen_id() {
+            self.controller.clone()
+        } else {
+            DocumentController::new(&document)
+        };
+        let focused = controller.set_focused_choice(&document, focus);
+        self.close();
+        if focused.is_err() {
+            self.refused = true;
+            return Err(GateError::UnknownChoice);
+        }
+        self.controller = controller;
+        self.document = document;
+        self.refused = false;
+        Ok(())
     }
 
     /// The surface, seat, VT or keyboard focus was lost or changed: what
@@ -290,6 +350,9 @@ impl ControllerGate {
     pub(crate) fn draft(&self) -> Result<DocumentController, GateError> {
         if self.exhausted {
             return Err(GateError::Exhausted);
+        }
+        if self.refused {
+            return Err(GateError::UnknownChoice);
         }
         Ok(self.controller.clone())
     }

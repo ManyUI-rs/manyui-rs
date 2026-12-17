@@ -549,3 +549,135 @@ fn on_screen_is_not_permission_to_act() {
     assert!(gate.is_on_screen());
     assert!(!gate.can_act());
 }
+
+fn pixels_of(renderer: &mut CellRenderer, gate: &mut ControllerGate) -> Vec<u32> {
+    let mut target = image();
+    drop(renderer.draw(gate, &english(), &mut target).unwrap());
+    target.pixels().to_vec()
+}
+
+/// Installer keeps the list selection in its Session (KmsConsole, 2026-12-17):
+/// the frame must show the host's choice, not the controller's first one.
+#[test]
+fn host_focus_is_the_drawn_and_selected_choice() {
+    let doc = choices("Disque");
+    let mut renderer = renderer();
+
+    let mut by_key = ControllerGate::new(doc.clone()).unwrap();
+    let token = draw(&mut renderer, &mut by_key);
+    by_key.presented(token).unwrap();
+    by_key.handle(DocumentKey::Next).unwrap();
+    assert_eq!(by_key.focused_choice(), Some("erase"));
+    let expected = pixels_of(&mut renderer, &mut by_key);
+
+    let mut default = ControllerGate::new(doc.clone()).unwrap();
+    assert_ne!(pixels_of(&mut renderer, &mut default), expected);
+
+    let mut gate = ControllerGate::new_focused(doc.clone(), Some("erase")).unwrap();
+    assert_eq!(gate.focused_choice(), Some("erase"));
+    let mut target = image();
+    let token = renderer.draw(&mut gate, &english(), &mut target).unwrap();
+    assert_eq!(target.pixels(), &expected[..]);
+    assert_eq!(
+        gate.handle(DocumentKey::Activate),
+        Err(GateError::NotOnScreen)
+    );
+    gate.presented(token).unwrap();
+    assert!(gate.can_act());
+    assert!(selects_choice(&gate.handle(DocumentKey::Activate), "erase"));
+}
+
+#[test]
+fn host_focus_on_replace_keeps_keys_closed_until_presented() {
+    let doc = choices("Disque");
+    let mut renderer = renderer();
+    let mut gate = ControllerGate::new_focused(doc.clone(), Some("keep")).unwrap();
+    let token = draw(&mut renderer, &mut gate);
+    gate.presented(token).unwrap();
+
+    let pending = draw(&mut renderer, &mut gate);
+    gate.replace_document_focused(doc.clone(), Some("erase"))
+        .unwrap();
+    assert_eq!(gate.presented(pending), Err(GateError::StaleFrame));
+    assert_eq!(gate.focused_choice(), Some("erase"));
+    assert_eq!(
+        gate.handle(DocumentKey::Activate),
+        Err(GateError::NotOnScreen)
+    );
+    let token = draw(&mut renderer, &mut gate);
+    gate.presented(token).unwrap();
+    assert!(selects_choice(&gate.handle(DocumentKey::Activate), "erase"));
+}
+
+#[test]
+fn host_focus_on_an_unknown_or_disabled_choice_draws_nothing() {
+    let doc = choices("Disque");
+    let disabled = Document::new(
+        "pick".into(),
+        "Disque".into(),
+        Widget::Group {
+            id: "root".into(),
+            label: String::new(),
+            children: vec![
+                Widget::Choice(Choice {
+                    id: "keep".into(),
+                    label: "KEEP".into(),
+                    enabled: true,
+                }),
+                Widget::Choice(Choice {
+                    id: "erase".into(),
+                    label: "ERASE".into(),
+                    enabled: false,
+                }),
+            ],
+        },
+    )
+    .unwrap()
+    .with_revision(2);
+    assert_eq!(
+        ControllerGate::new_focused(doc.clone(), Some("missing")).err(),
+        Some(GateError::UnknownChoice)
+    );
+    assert_eq!(
+        ControllerGate::new_focused(disabled.clone(), Some("erase")).err(),
+        Some(GateError::UnknownChoice)
+    );
+
+    let mut renderer = renderer();
+    let mut gate = ControllerGate::new_focused(doc.clone(), Some("keep")).unwrap();
+    let token = draw(&mut renderer, &mut gate);
+    gate.presented(token).unwrap();
+    assert_eq!(
+        gate.replace_document_focused(disabled.clone(), Some("erase")),
+        Err(GateError::UnknownChoice)
+    );
+    assert!(!gate.is_on_screen());
+    let mut target = image();
+    let before = target.pixels().to_vec();
+    assert_eq!(
+        renderer.draw(&mut gate, &english(), &mut target).err(),
+        Some(DrawError::FocusRefused)
+    );
+    assert_eq!(target.pixels(), &before[..], "nothing written");
+    assert_eq!(
+        gate.handle(DocumentKey::Activate),
+        Err(GateError::NotOnScreen)
+    );
+    assert_eq!(gate.handle(DocumentKey::Cancel), Ok(Outcome::Cancel));
+
+    gate.replace_document_focused(disabled, Some("keep"))
+        .unwrap();
+    let token = draw(&mut renderer, &mut gate);
+    gate.presented(token).unwrap();
+    assert!(selects_choice(&gate.handle(DocumentKey::Activate), "keep"));
+}
+
+#[test]
+fn host_without_a_focused_choice_selects_nothing() {
+    let mut renderer = renderer();
+    let mut gate = ControllerGate::new_focused(choices("Disque"), None).unwrap();
+    assert_eq!(gate.focused_choice(), None);
+    let token = draw(&mut renderer, &mut gate);
+    gate.presented(token).unwrap();
+    assert_eq!(gate.handle(DocumentKey::Activate), Ok(Outcome::Continue));
+}

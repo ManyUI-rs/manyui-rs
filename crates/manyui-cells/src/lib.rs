@@ -293,6 +293,9 @@ pub enum DrawError {
     Target,
     /// The gate is closed for good ([`GateError::Exhausted`]).
     Exhausted,
+    /// The gate refused the host's focused choice
+    /// ([`GateError::UnknownChoice`]); nothing was drawn.
+    FocusRefused,
 }
 
 /// Largest accepted target width or height, in pixels.
@@ -375,7 +378,10 @@ impl CellRenderer {
         if target.size() != self.size {
             return Err(DrawError::TargetResized);
         }
-        let mut copy = gate.draft().map_err(|_| DrawError::Exhausted)?;
+        let mut copy = gate.draft().map_err(|error| match error {
+            GateError::UnknownChoice => DrawError::FocusRefused,
+            _ => DrawError::Exhausted,
+        })?;
         let mut laid_out = Err(RenderError::AreaTooSmall);
         self.terminal
             .draw(|frame| {

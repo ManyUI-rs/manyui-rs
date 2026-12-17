@@ -32,6 +32,16 @@ restart or fork). A draw that starts writing discards the pending frame,
 even if it then fails. `is_on_screen` means a committed frame is on screen,
 not that an action is allowed (`can_act`).
 
+A host that keeps the selection itself, as Installer's Session does, gives
+it to the gate with `ControllerGate::new_focused(document, focus)` and
+`replace_document_focused(document, focus)`: the frame drawn and the choice
+`Activate` selects are then the host's, as with the TUI's `focused_choice`.
+An ID that is not an enabled choice of the document is refused
+(`GateError::UnknownChoice`), never moved to another choice, and draws are
+refused (`DrawError::FocusRefused`) until a document is accepted. A host
+that forwards keys to its own state must still drop any key the gate
+refuses, and admit Enter only while `can_act()`.
+
 Host duties, which the token cannot prove: own the framebuffers; draw only
 into a buffer distinct from those displayed or in flight for scanout, and
 keep it unchanged from the draw until its acknowledgement (discarding a
