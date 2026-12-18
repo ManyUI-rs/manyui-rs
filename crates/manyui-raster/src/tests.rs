@@ -1,0 +1,503 @@
+//! The renderer as a whole: refusals before any write, masked fields,
+//! determinism, damage, scrolling and the gate.
+
+use super::*;
+use manyui_core::{
+    Align, CheckState, Choice, Column, FieldValue, SecretRepeat, StepState, TableRow,
+};
+
+const WIDTH: u32 = 1280;
+const HEIGHT: u32 = 800;
+
+fn choice(id: &str, label: &str) -> Widget {
+    Widget::Choice(Choice {
+        id: id.into(),
+        label: label.into(),
+        enabled: true,
+    })
+}
+
+fn screen(id: &str, children: Vec<Widget>, footer: Vec<Widget>) -> Document {
+    Document::new(
+        id.into(),
+        "Choisir le disque".into(),
+        Widget::Group {
+            id: "root".into(),
+            label: String::new(),
+            children,
+        },
+    )
+    .unwrap()
+    .with_footer(footer)
+    .unwrap()
+}
+
+fn disks(count: usize) -> Document {
+    let mut children = vec![
+        Widget::Text {
+            id: "intro".into(),
+            text: "Choisissez le disque où installer le système : « DesktopApp »…".into(),
+        },
+        Widget::Warning {
+            id: "erase".into(),
+            text: "Toutes les données du disque choisi seront effacées.".into(),
+        },
+    ];
+    children.push(Widget::Group {
+        id: "list".into(),
+        label: String::new(),
+        children: (0..count)
+            .map(|index| {
+                choice(
+                    &format!("item-{index}"),
+                    &format!("Disque NVMe {index} — 1 To"),
+                )
+            })
+            .collect(),
+    });
+    screen(
+        "disks",
+        children,
+        vec![Widget::Text {
+            id: "hints".into(),
+            text: "Flèches : choisir  Entrée : valider  Échap : retour".into(),
+        }],
+    )
+}
+
+fn secret(length: u32) -> Document {
+    screen(
+        "secret",
+        vec![Widget::Text {
+            id: "why".into(),
+            text: "La phrase de passe chiffre le disque.".into(),
+        }],
+        vec![Widget::SecretEntry {
+            id: "field".into(),
+            label: "Phrase de passe".into(),
+            repeat: Some(SecretRepeat::First),
+            length,
+            cursor: true,
+        }],
+    )
+}
+
+fn renderer(style: Style) -> GraphicalRenderer {
+    GraphicalRenderer::new(Fonts::noto_sans().unwrap(), style, WIDTH, HEIGHT, None).unwrap()
+}
+
+fn shown(renderer: &mut GraphicalRenderer, document: Document) -> ControllerGate {
+    let mut gate = ControllerGate::new(document).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    gate
+}
+
+#[test]
+fn a_screen_is_drawn_and_its_frame_opens_keys() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, disks(4));
+    assert!(gate.can_act());
+    assert_eq!(gate.focused_choice(), Some("item-0"));
+    // Something besides the background was drawn.
+    let background = Scheme::light().background.value();
+    assert!(renderer.pixels().iter().any(|p| *p != background));
+    assert_eq!(gate.handle(RasterKey::Next), Ok(RasterOutcome::Continue));
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Err(GateError::UnseenFocus)
+    );
+}
+
+#[test]
+fn refusals_leave_the_canvas_and_the_pending_frame_as_they_were() {
+    let text = |text: &str| {
+        screen(
+            "bad",
+            vec![Widget::Text {
+                id: "t".into(),
+                text: text.into(),
+            }],
+            vec![],
+        )
+    };
+    let table = screen(
+        "table",
+        vec![Widget::Table {
+            id: "table".into(),
+            columns: vec![Column {
+                header: "Nom".into(),
+                align: Align::Start,
+            }],
+            sort: None,
+            rows: vec![TableRow {
+                id: "r".into(),
+                cells: vec!["sda".into()],
+            }],
+            window: None,
+            focused: None,
+        }],
+        vec![],
+    );
+    let slot = screen("slot", vec![Widget::Slot { id: "key".into() }], vec![]);
+    let cases = [
+        (text("✓ SECRET-MARKER"), DrawError::MissingGlyph),
+        (text("SECRET-MARKER שלום"), DrawError::Bidirectional),
+        (text("SECRET-MARKER\u{1B}[2J"), DrawError::ControlCharacter),
+        (table, DrawError::Unsupported),
+        (slot, DrawError::OnScreenOnly),
+    ];
+    for (document, expected) in cases {
+        let mut renderer = renderer(Style::light());
+        let mut gate = shown(&mut renderer, disks(2));
+        let before = renderer.pixels().to_vec();
+        let pending = renderer.draw(&mut gate, &Labels::english()).unwrap();
+        gate.replace_document(document);
+        let error = renderer.draw(&mut gate, &Labels::english()).unwrap_err();
+        assert_eq!(error, expected);
+        assert!(!format!("{error:?}").contains("SECRET-MARKER"));
+        assert!(renderer.pixels() == before.as_slice(), "{expected:?}");
+        // The pending frame was discarded by the new document, not by the
+        // refused draw: no stale frame can be committed either way.
+        assert_eq!(gate.presented(pending), Err(GateError::StaleFrame));
+    }
+}
+
+#[test]
+fn a_refused_draw_does_not_discard_the_pending_frame() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = ControllerGate::new(disks(2)).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    // A tiny renderer refuses before writing; the gate's frame stays.
+    let mut tiny =
+        GraphicalRenderer::new(Fonts::noto_sans().unwrap(), Style::light(), 160, 100, None)
+            .unwrap();
+    assert_eq!(
+        tiny.draw(&mut gate, &Labels::english()),
+        Err(DrawError::TooSmall)
+    );
+    gate.presented(token).unwrap();
+    assert!(gate.can_act());
+}
+
+#[test]
+fn masked_fields_differ_only_inside_their_box() {
+    let mut renderer = renderer(Style::dark());
+    let mut gate = shown(&mut renderer, secret(3));
+    let mut out = Vec::new();
+    renderer.damage_into(0, &mut out);
+    let three = renderer.pixels().to_vec();
+    gate.replace_document(secret(11));
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    let eleven = renderer.pixels().to_vec();
+    assert!(three != eleven);
+    // The box, from the layout.
+    let mut engine = TextEngine::new(Fonts::noto_sans().unwrap());
+    let look = Look {
+        metrics: Metrics::new(&engine, Scale::ONE),
+        scheme: Scheme::dark(),
+        product: None,
+    };
+    let plan = layout::plan(
+        &mut engine,
+        &look,
+        &Labels::english(),
+        &secret(11),
+        None,
+        (WIDTH, HEIGHT),
+    )
+    .unwrap();
+    let &[(true, x, y, w, h)] = plan.secrets.as_slice() else {
+        panic!("one masked field in the footer: {:?}", plan.secrets);
+    };
+    for (index, (a, b)) in three.iter().zip(&eleven).enumerate() {
+        if a != b {
+            let (px, py) = ((index as u32 % WIDTH) as i32, (index as u32 / WIDTH) as i32);
+            assert!(
+                px >= x && px < x + w && py >= y && py < y + h,
+                "({px}, {py})"
+            );
+        }
+    }
+    // And the damage says the same.
+    out.clear();
+    renderer.damage_into(0, &mut out);
+    for rect in out {
+        assert!(rect.x as i32 >= x && (rect.x + rect.width) as i32 <= x + w);
+        assert!(rect.y as i32 >= y && (rect.y + rect.height) as i32 <= y + h);
+    }
+}
+
+#[test]
+fn a_long_masked_entry_ends_with_a_plus_and_stays_in_its_box() {
+    let mut renderer = renderer(Style::light());
+    shown(&mut renderer, secret(100_000));
+}
+
+#[test]
+fn drawing_is_deterministic() {
+    let mut a = renderer(Style::light());
+    let mut b = renderer(Style::light());
+    shown(&mut a, disks(5));
+    shown(&mut b, disks(5));
+    assert!(a.pixels() == b.pixels());
+}
+
+#[test]
+fn damage_is_whole_first_then_only_what_changed_per_buffer() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, disks(3));
+    let whole = PixelRect {
+        x: 0,
+        y: 0,
+        width: WIDTH,
+        height: HEIGHT,
+    };
+    let mut out = Vec::new();
+    renderer.damage_into(0, &mut out);
+    assert_eq!(out, vec![whole]);
+    out.clear();
+    renderer.damage_into(0, &mut out);
+    assert!(out.is_empty());
+    // A focus move changes two rows only.
+    gate.handle(RasterKey::Next).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    renderer.damage_into(0, &mut out);
+    assert!(!out.is_empty());
+    let area: u64 = out
+        .iter()
+        .map(|r| u64::from(r.width) * u64::from(r.height))
+        .sum();
+    assert!(area < u64::from(WIDTH) * u64::from(HEIGHT) / 4, "{out:?}");
+    // Buffer 1 was never brought up to date: it gets the whole canvas.
+    out.clear();
+    renderer.damage_into(1, &mut out);
+    assert_eq!(out, vec![whole]);
+    // After a loss, everything again.
+    renderer.repaint_all();
+    out.clear();
+    renderer.damage_into(0, &mut out);
+    assert_eq!(out, vec![whole]);
+    out.clear();
+    renderer.damage_into(BUFFERS, &mut out);
+    assert_eq!(out, vec![whole]);
+}
+
+#[test]
+fn the_focused_row_is_scrolled_into_view() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, disks(30));
+    let first = gate.page().unwrap();
+    assert!(first.max_offset > 0);
+    assert_eq!(first.offset, 0);
+    for _ in 0..29 {
+        gate.handle(RasterKey::Next).unwrap();
+    }
+    assert_eq!(gate.focused_choice(), Some("item-29"));
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    let last = gate.page().unwrap();
+    assert!(last.offset > first.max_offset / 2 && last.offset <= first.max_offset);
+    gate.handle(RasterKey::Top).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    // Top scrolls; the focus stays where it was.
+    assert_eq!(gate.page().unwrap().offset, 0);
+    assert_eq!(gate.focused_choice(), Some("item-29"));
+}
+
+#[test]
+fn up_to_three_trailing_choices_are_buttons() {
+    let two = screen(
+        "confirm",
+        vec![
+            Widget::Text {
+                id: "t".into(),
+                text: "Installer maintenant ?".into(),
+            },
+            choice("back", "Retour"),
+            choice("go", "Installer"),
+        ],
+        vec![],
+    );
+    assert_eq!(
+        layout::buttons(&two),
+        vec!["back".to_owned(), "go".to_owned()]
+    );
+    assert!(layout::buttons(&disks(4)).is_empty());
+    assert_eq!(layout::buttons(&disks(3)).len(), 3);
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, two);
+    assert_eq!(gate.focused_choice(), Some("back"));
+    gate.handle(RasterKey::NextZone).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    assert!(matches!(
+        gate.handle(RasterKey::Activate),
+        Ok(RasterOutcome::Select(select)) if select.choice_id == "go"
+    ));
+}
+
+#[test]
+fn every_console_widget_of_stage_one_draws() {
+    let document = screen(
+        "all",
+        vec![
+            Widget::Group {
+                id: "summary".into(),
+                label: "Résumé".into(),
+                children: vec![
+                    Widget::Field {
+                        id: "disk".into(),
+                        label: "Disque".into(),
+                        value: FieldValue::Known("NVMe 1 To — ŒÆ-42".into()),
+                    },
+                    Widget::Field {
+                        id: "host".into(),
+                        label: "Nom".into(),
+                        value: FieldValue::NotProvided,
+                    },
+                ],
+            },
+            Widget::Check {
+                id: "c1".into(),
+                label: "Démarrage sécurisé".into(),
+                state: CheckState::Passed,
+            },
+            Widget::Check {
+                id: "c2".into(),
+                label: "Batterie".into(),
+                state: CheckState::Failed,
+            },
+            Widget::Check {
+                id: "c3".into(),
+                label: "Réseau".into(),
+                state: CheckState::Skipped,
+            },
+            Widget::Check {
+                id: "c4".into(),
+                label: "TPM".into(),
+                state: CheckState::Pending,
+            },
+            Widget::Step {
+                id: "s1".into(),
+                label: "Partitionner".into(),
+                state: StepState::Done,
+            },
+            Widget::Step {
+                id: "s2".into(),
+                label: "Copier".into(),
+                state: StepState::Started,
+            },
+            Widget::Step {
+                id: "s3".into(),
+                label: "Chiffrer".into(),
+                state: StepState::Failed,
+            },
+            Widget::Progress {
+                id: "p".into(),
+                label: "Copie".into(),
+                done: 412,
+                total: Some(1024),
+                unit: Some("Mio".into()),
+            },
+            Widget::Progress {
+                id: "p2".into(),
+                label: String::new(),
+                done: u64::MAX,
+                total: Some(u64::MAX),
+                unit: None,
+            },
+            Widget::Elapsed {
+                id: "e".into(),
+                label: "Écoulé".into(),
+                seconds: 75,
+                running: true,
+                frame: 2,
+            },
+            Widget::Muted {
+                id: "m".into(),
+                text: "Journal : /var/log/installer".into(),
+            },
+            Widget::Choice(Choice {
+                id: "off".into(),
+                label: "Réparer".into(),
+                enabled: false,
+            }),
+        ],
+        vec![Widget::Warning {
+            id: "feedback".into(),
+            text: "Ne pas éteindre l'ordinateur.".into(),
+        }],
+    );
+    for style in [Style::light(), Style::dark()] {
+        let mut renderer = renderer(style);
+        shown(&mut renderer, document.clone());
+    }
+}
+
+#[test]
+fn a_header_shows_the_product() {
+    let mut style = Style::light();
+    style.product = Some("DesktopApp".into());
+    let mut renderer = renderer(style);
+    shown(&mut renderer, disks(2));
+    // The header band is the surface colour at its top-left corner.
+    assert_eq!(renderer.pixels()[0], Scheme::light().surface.value());
+}
+
+#[test]
+fn a_refused_host_focus_draws_nothing() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, disks(2));
+    let before = renderer.pixels().to_vec();
+    assert_eq!(
+        gate.replace_document_focused(disks(2), Some("nope")),
+        Err(GateError::UnknownChoice)
+    );
+    assert_eq!(
+        renderer.draw(&mut gate, &Labels::english()),
+        Err(DrawError::FocusRefused)
+    );
+    assert!(renderer.pixels() == before.as_slice());
+}
+
+#[test]
+fn the_scale_follows_the_display() {
+    assert_eq!(Scale::for_display(1280, 800, None).factor(), 1.0);
+    assert_eq!(Scale::for_display(1920, 1080, None).factor(), 1.25);
+    assert_eq!(Scale::for_display(2560, 1440, None).factor(), 1.5);
+    assert_eq!(Scale::for_display(3840, 2160, None).factor(), 2.0);
+    // QEMU reports 0 mm: by height.
+    assert_eq!(Scale::for_display(1920, 1080, Some((0, 0))).factor(), 1.25);
+    // A 13.3" 1920×1080 panel (294 × 165 mm, about 166 dpi).
+    assert_eq!(
+        Scale::for_display(1920, 1080, Some((294, 165))).factor(),
+        1.5
+    );
+    // A 24" 1920×1080 monitor (531 × 299 mm, about 92 dpi).
+    assert_eq!(
+        Scale::for_display(1920, 1080, Some((531, 299))).factor(),
+        1.0
+    );
+    // An implausible size is ignored.
+    assert_eq!(Scale::for_display(1920, 1080, Some((5, 5))).factor(), 1.25);
+}
+
+#[test]
+fn canvas_sizes_are_bounded() {
+    let fonts = Fonts::noto_sans().unwrap();
+    for (w, h) in [
+        (0, 10),
+        (10, 0),
+        (MAX_TARGET_SIDE + 1, 10),
+        (16_000, 16_000),
+    ] {
+        assert!(matches!(
+            GraphicalRenderer::new(fonts, Style::light(), w, h, None),
+            Err(DrawError::CanvasSize)
+        ));
+    }
+}

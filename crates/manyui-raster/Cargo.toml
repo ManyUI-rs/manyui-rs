@@ -1,0 +1,30 @@
+[package]
+name = "manyui-raster"
+description = "Draws public ManyUI documents as antialiased graphics on a pixel target, for Linux KMS"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+# The embedded Noto Sans files are under the SIL Open Font License 1.1;
+# see fonts/noto-sans-2.015/PROVENANCE.md. Packages that ship this crate
+# must also ship that licence (NOTO_SANS_NOTICE holds its text).
+include = ["src/**", "tests/**", "fonts/**", "Cargo.toml", "README.md", "LICENSE"]
+
+# Public screens only: never a dependency of manyui-core, manyui-cli or
+# manyui-tui, never given a PrivateView or a secret, and no terminal crate.
+
+[dependencies]
+manyui-core.workspace = true
+manyui-gate = { path = "../manyui-gate" }
+# Apache-2.0 OR MIT: shaping (GPOS kerning, marks), hinting through
+# skrifa, and glyph rasterisation.
+swash = "=0.2.10"
+# Apache-2.0 OR MIT: antialiased shapes (marks, dots, rounded boxes);
+# already used by swash.
+zeno = "0.3.3"
+# MIT OR Apache-2.0: UAX #14 line break opportunities.
+unicode-linebreak = "0.1.5"
+
+[dev-dependencies]
+# MIT OR Apache-2.0: golden images.
+png = "0.17"
