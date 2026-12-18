@@ -2,6 +2,9 @@
 //! 800, virtio-gpu's default mode under QEMU) in light and dark, and at
 //! 1024 × 768 and 1920 × 1080 in light. Pixels are compared exactly.
 //!
+//! The schemes are the built-in light and dark ones: they are not any
+//! product's look, which comes from its brand style.
+//!
 //! `MANYUI_RASTER_UPDATE_GOLDENS=1 cargo test -p manyui-raster --test goldens`
 //! rewrites them; a dependency bump that changes them is re-goldened in a
 //! reviewed commit with before and after images.

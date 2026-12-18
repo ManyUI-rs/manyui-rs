@@ -438,6 +438,21 @@ fn paint_mark(
                 canvas.circle(x + s / 2.0, y + s / 2.0, s * 0.22, inner, clip);
             }
         }
+        MarkKind::Activity(frame) => {
+            let r = s / 2.0 - stroke / 2.0;
+            path.add_circle([x + s / 2.0, y + s / 2.0], r);
+            canvas.stroke_path(&path, stroke * 0.6, colour, clip);
+            // A quarter turn per frame, from the top, clockwise.
+            let (dx, dy) =
+                [(0.0, -1.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0)][usize::from(frame % 4)];
+            canvas.circle(
+                x + s / 2.0 + dx * r,
+                y + s / 2.0 + dy * r,
+                stroke * 1.4,
+                inner,
+                clip,
+            );
+        }
         MarkKind::Dot => canvas.circle(x + s / 2.0, y + s / 2.0, s / 2.0, colour, clip),
         MarkKind::Warning => {
             path.move_to([x + s / 2.0, y + 0.05 * s])

@@ -110,6 +110,8 @@ pub(crate) enum MarkKind {
     RingDot,
     Dot,
     Plus,
+    /// Activity: a ring with a dot at a quarter turn per frame.
+    Activity(u8),
     /// A warning triangle with an exclamation mark in `inner`.
     Warning,
 }
@@ -238,6 +240,8 @@ struct Builder<'a, 'l> {
     focused: Option<&'a str>,
     buttons: &'a [String],
     focus: Option<(i32, i32)>,
+    /// Laying out the footer, drawn on the surface colour.
+    in_footer: bool,
     #[cfg(test)]
     secrets: Vec<(bool, i32, i32, i32, i32)>,
 }
@@ -366,12 +370,15 @@ impl Builder<'_, '_> {
                 running,
                 frame,
                 ..
-            } => self.paragraph(
-                &elapsed_text(label, *seconds, *running, *frame),
-                Weight::Regular,
-                body,
-                s.text,
-            )?,
+            } => {
+                // The time as text; the activity mark drawn, from `frame`.
+                let time = elapsed_text(label, *seconds, false, 0);
+                if *running {
+                    self.marked(MarkKind::Activity(*frame % 4), s.accent, &time)?;
+                } else {
+                    self.paragraph(&time, Weight::Regular, body, s.text)?;
+                }
+            }
             Widget::SecretEntry {
                 label,
                 repeat,
@@ -439,7 +446,7 @@ impl Builder<'_, '_> {
             y: self.y + (line - size) / 2,
             size,
             colour,
-            inner: self.s.background,
+            inner: colour,
         });
         let height = self.emit(
             lines,
@@ -462,6 +469,12 @@ impl Builder<'_, '_> {
         };
         let icon = m.body_line.height;
         let stripe = m.ring * 2;
+        // A box that stands out from the band it is in.
+        let box_colour = if self.in_footer {
+            s.background
+        } else {
+            s.surface
+        };
         let text_x = self.x + stripe + m.unit + icon + m.unit;
         let lines = self.lines(
             Weight::Regular,
@@ -476,7 +489,7 @@ impl Builder<'_, '_> {
             w: self.w,
             h: height,
             radius: m.radius,
-            colour: s.surface,
+            colour: box_colour,
         });
         self.ops.push(Op::Rect {
             x: self.x,
@@ -491,7 +504,7 @@ impl Builder<'_, '_> {
             y: self.y + m.unit,
             size: icon,
             colour: s.warning,
-            inner: s.surface,
+            inner: box_colour,
         });
         let y = self.y + m.unit;
         self.emit(lines, text_x, y, Weight::Regular, m.body, s.text);
@@ -763,6 +776,7 @@ pub(crate) fn plan(
         focused,
         buttons: &buttons,
         focus: None,
+        in_footer: false,
         #[cfg(test)]
         secrets: Vec::new(),
     };
@@ -802,9 +816,11 @@ pub(crate) fn plan(
     let mut footer_h = 0;
     if !document.footer().is_empty() {
         builder.y = m.unit;
+        builder.in_footer = true;
         for widget in document.footer() {
             builder.widget(widget)?;
         }
+        builder.in_footer = false;
         footer_h = builder.y;
         let top = height - footer_h;
         let mut ops = std::mem::take(&mut builder.ops);
