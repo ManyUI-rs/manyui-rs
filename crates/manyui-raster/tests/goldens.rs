@@ -242,6 +242,11 @@ fn screens() -> Vec<(&'static str, Document)> {
     ]
 }
 
+const LOGO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+<rect x="2" y="2" width="44" height="44" rx="10" fill="#2f5d62"/>
+<circle cx="24" cy="24" r="11" fill="none" stroke="#e8f1f0" stroke-width="5"/>
+</svg>"##;
+
 fn png_bytes(renderer: &GraphicalRenderer) -> (u32, u32, Vec<u8>) {
     let (width, height) = renderer.size();
     let rgb = renderer
@@ -266,7 +271,7 @@ fn read_png(path: &PathBuf) -> Option<(u32, u32, Vec<u8>)> {
     let mut reader = png::Decoder::new(std::io::BufReader::new(file))
         .read_info()
         .ok()?;
-    let mut buffer = vec![0; reader.output_buffer_size()];
+    let mut buffer = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buffer).ok()?;
     if info.color_type != png::ColorType::Rgb || info.bit_depth != png::BitDepth::Eight {
         return None;
@@ -286,15 +291,22 @@ fn screens_match_their_golden_images() {
     product.product = Some("DesktopApp".into());
     let mut dark = Style::dark();
     dark.product = Some("DesktopApp".into());
+    // A neutral test logo, not any product's.
+    let mut logo = product.clone();
+    logo.logo_svg = Some(LOGO.as_bytes().to_vec());
     let cases = [
-        ("light", product.clone(), 1280, 800),
-        ("dark", dark, 1280, 800),
-        ("light", product.clone(), 1024, 768),
-        ("light", product, 1920, 1080),
+        ("light", product.clone(), 1280, 800, None),
+        ("dark", dark, 1280, 800, None),
+        ("light", product.clone(), 1024, 768, None),
+        ("light", product, 1920, 1080, None),
+        ("logo-light", logo, 1280, 800, Some("plan")),
     ];
     let mut failures = Vec::new();
-    for (scheme, style, width, height) in cases {
+    for (scheme, style, width, height, only) in cases {
         for (name, screen) in screens() {
+            if only.is_some_and(|only| only != name) {
+                continue;
+            }
             let mut renderer = GraphicalRenderer::new(
                 Fonts::noto_sans().unwrap(),
                 style.clone(),

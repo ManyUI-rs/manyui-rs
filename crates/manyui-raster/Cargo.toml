@@ -30,5 +30,6 @@ unicode-linebreak = "0.1.5"
 resvg = { version = "=0.49.0", default-features = false }
 
 [dev-dependencies]
-# MIT OR Apache-2.0: golden images.
-png = "0.17"
+# MIT OR Apache-2.0: golden images. 0.18, the version tiny-skia (under
+# resvg) already brings, so the graph holds one png.
+png = "0.18"

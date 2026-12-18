@@ -198,6 +198,7 @@ fn masked_fields_differ_only_inside_their_box() {
         metrics: Metrics::new(&engine, Scale::ONE),
         scheme: Scheme::dark(),
         product: None,
+        logo: None,
     };
     let plan = layout::plan(
         &mut engine,
