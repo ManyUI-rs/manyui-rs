@@ -42,6 +42,21 @@ pub struct Labels<'a> {
     pub critical: &'a str,
     /// The mark of untrusted text and columns (MUI-043).
     pub untrusted: &'a str,
+    /// Speech for a [`Widget::SecretEntry`] (MUI-047): its role, as
+    /// screen readers say "password edit".
+    pub masked_field: &'a str,
+    /// Speech: the first entry of a secret typed twice.
+    pub first_of_two: &'a str,
+    /// Speech: the second entry of a secret typed twice.
+    pub confirmation: &'a str,
+    /// Speech: a masked field with nothing typed.
+    pub empty: &'a str,
+    /// Speech: after a count of one.
+    pub character: &'a str,
+    /// Speech: after any other count.
+    pub characters: &'a str,
+    /// Speech: a masked field emptied at once.
+    pub cleared: &'a str,
 }
 
 impl Labels<'static> {
@@ -58,6 +73,13 @@ impl Labels<'static> {
             caution: "caution",
             critical: "critical",
             untrusted: "unverified",
+            masked_field: "masked field",
+            first_of_two: "1 of 2",
+            confirmation: "confirmation",
+            empty: "empty",
+            character: "character",
+            characters: "characters",
+            cleared: "all cleared",
         }
     }
 }
@@ -245,6 +267,96 @@ pub enum Widget {
         label: String,
         lines: Vec<String>,
     },
+    /// A masked field (MUI-047): only how many characters were typed,
+    /// never a character. The product keeps the secret and its input;
+    /// this widget takes no key and gives no intent. Text renderers draw
+    /// [`secret_entry_text`], exactly as a [`Widget::Text`] holding it.
+    SecretEntry {
+        id: String,
+        /// Public text naming the field, or empty.
+        label: String,
+        /// Which entry, when the secret is typed twice.
+        repeat: Option<SecretRepeat>,
+        /// Characters typed, counted as Unicode scalar values.
+        length: u32,
+        /// Whether text renderers end the field with the input mark `_`.
+        cursor: bool,
+    },
+}
+
+/// Which entry of a secret typed twice a [`Widget::SecretEntry`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretRepeat {
+    First,
+    Second,
+}
+
+/// Most mask characters a text renderer draws for a
+/// [`Widget::SecretEntry`]: a longer entry is drawn as this many `*` and
+/// `+`. The count itself stays exact in the document, JSON and speech.
+pub const SECRET_MASK_DRAWN: u32 = 65_536;
+
+/// What a speaking adapter says when a [`Widget::SecretEntry`] is
+/// presented, or on request (MUI-047): its label, its place, its role and
+/// its state, such as "Passphrase, 1 of 2, masked field, empty". Never
+/// the mask, a character or the input mark.
+///
+/// Call it only when the field is first presented or focused, and when
+/// the person asks (a "where am I" key). A document redrawn after a key
+/// is not a presentation: while typing, a neutral cue or silence replaces
+/// it, because a running count tells anyone near the secret's length.
+pub fn secret_entry_spoken(
+    label: &str,
+    repeat: Option<SecretRepeat>,
+    length: u32,
+    labels: &Labels<'_>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !label.is_empty() {
+        parts.push(label.to_owned());
+    }
+    match repeat {
+        None => {}
+        Some(SecretRepeat::First) => parts.push(labels.first_of_two.to_owned()),
+        Some(SecretRepeat::Second) => parts.push(labels.confirmation.to_owned()),
+    }
+    parts.push(labels.masked_field.to_owned());
+    parts.push(match length {
+        0 => labels.empty.to_owned(),
+        1 => format!("1 {}", labels.character),
+        n => format!("{n} {}", labels.characters),
+    });
+    parts.join(", ")
+}
+
+/// The text of a [`Widget::SecretEntry`] (MUI-047):
+/// `{label}{ (1/2)| (2/2)}: ` then one `*` per character and `_` when
+/// `cursor`; without a label, only the mask and the mark.
+pub fn secret_entry_text(
+    label: &str,
+    repeat: Option<SecretRepeat>,
+    length: u32,
+    cursor: bool,
+) -> String {
+    let mut text = String::new();
+    if !label.is_empty() {
+        text.push_str(label);
+        text.push_str(match repeat {
+            None => "",
+            Some(SecretRepeat::First) => " (1/2)",
+            Some(SecretRepeat::Second) => " (2/2)",
+        });
+        text.push_str(": ");
+    }
+    let drawn = length.min(SECRET_MASK_DRAWN) as usize;
+    text.extend(std::iter::repeat_n('*', drawn));
+    if length > SECRET_MASK_DRAWN {
+        text.push('+');
+    }
+    if cursor {
+        text.push('_');
+    }
+    text
 }
 
 /// Where a [`Widget::Link`] leads.
@@ -402,6 +514,7 @@ impl Widget {
             | Self::Filter { id, .. }
             | Self::Pager { id, .. }
             | Self::Untrusted { id, .. }
+            | Self::SecretEntry { id, .. }
             | Self::Slot { id } => id,
             Self::Choice(choice) => &choice.id,
         }
@@ -707,6 +820,23 @@ impl Document {
         &self.screen_id
     }
 
+    /// Whether the body or the footer holds a [`Widget::SecretEntry`]: a
+    /// speaking adapter keeps key, character and word echo off while such
+    /// a document is on screen (MUI-047, UI-012).
+    pub fn has_secret_entry(&self) -> bool {
+        let mut pending: Vec<&Widget> = std::iter::once(&self.root)
+            .chain(self.footer.iter())
+            .collect();
+        while let Some(widget) = pending.pop() {
+            match widget {
+                Widget::SecretEntry { .. } => return true,
+                Widget::Group { children, .. } => pending.extend(children.iter()),
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Visit every node in document order without depending on a UI toolkit.
     pub fn entries(&self) -> Vec<Entry<'_>> {
         let mut result = Vec::new();
@@ -747,6 +877,7 @@ impl Document {
                     | Widget::Filter { .. }
                     | Widget::Pager { .. }
                     | Widget::Untrusted { .. }
+                    | Widget::SecretEntry { .. }
                     | Widget::Slot { .. } => None,
                 })
                 .collect(),
@@ -1339,6 +1470,147 @@ mod console_widgets {
         assert_eq!(
             status_text("Phase", "Ready", StatusTone::Positive, &labels),
             "Phase: Ready"
+        );
+    }
+}
+
+#[cfg(test)]
+mod secret_entry_tests {
+    use super::*;
+
+    fn entry(id: &str, length: u32) -> Widget {
+        Widget::SecretEntry {
+            id: id.into(),
+            label: "Passphrase".into(),
+            repeat: Some(SecretRepeat::Second),
+            length,
+            cursor: true,
+        }
+    }
+
+    #[test]
+    fn text_is_installer_field_text() {
+        assert_eq!(
+            secret_entry_text("Passphrase", None, 4, false),
+            "Passphrase: ****"
+        );
+        assert_eq!(
+            secret_entry_text("Passphrase", Some(SecretRepeat::First), 3, true),
+            "Passphrase (1/2): ***_"
+        );
+        assert_eq!(
+            secret_entry_text("Passphrase", Some(SecretRepeat::Second), 0, true),
+            "Passphrase (2/2): _"
+        );
+        // Without a label, neither the repeat nor `: `.
+        assert_eq!(
+            secret_entry_text("", Some(SecretRepeat::First), 2, true),
+            "**_"
+        );
+        assert_eq!(secret_entry_text("", None, 0, false), "");
+    }
+
+    #[test]
+    fn a_very_long_entry_is_drawn_bounded_with_a_mark() {
+        let at = secret_entry_text("", None, SECRET_MASK_DRAWN, false);
+        assert_eq!(at.len(), SECRET_MASK_DRAWN as usize);
+        assert!(!at.contains('+'));
+        let over = secret_entry_text("", None, u32::MAX, true);
+        assert_eq!(over.len(), SECRET_MASK_DRAWN as usize + 2);
+        assert!(over.ends_with("*+_"));
+    }
+
+    #[test]
+    fn speech_says_label_place_role_and_state_never_the_mask() {
+        let english = Labels::english();
+        assert_eq!(
+            secret_entry_spoken("Passphrase", Some(SecretRepeat::First), 0, &english),
+            "Passphrase, 1 of 2, masked field, empty"
+        );
+        assert_eq!(
+            secret_entry_spoken("Passphrase", Some(SecretRepeat::Second), 1, &english),
+            "Passphrase, confirmation, masked field, 1 character"
+        );
+        assert_eq!(
+            secret_entry_spoken("", None, 12, &english),
+            "masked field, 12 characters"
+        );
+        let french = Labels {
+            masked_field: "champ masqué",
+            first_of_two: "1 sur 2",
+            empty: "vide",
+            characters: "caractères",
+            ..Labels::english()
+        };
+        let spoken = secret_entry_spoken("Phrase secrète", Some(SecretRepeat::First), 4, &french);
+        assert_eq!(
+            spoken,
+            "Phrase secrète, 1 sur 2, champ masqué, 4 caractères"
+        );
+        assert!(!spoken.contains('*') && !spoken.contains('_'));
+    }
+
+    #[test]
+    fn has_secret_entry_in_body_footer_or_group() {
+        let plain = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Text {
+                id: "t".into(),
+                text: "Passphrase: ****".into(),
+            },
+        )
+        .unwrap();
+        assert!(
+            !plain.has_secret_entry(),
+            "text that looks masked is not one"
+        );
+        let in_footer = plain.clone().with_footer(vec![entry("field", 4)]).unwrap();
+        assert!(in_footer.has_secret_entry());
+        let nested = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: String::new(),
+                children: vec![Widget::Group {
+                    id: "inner".into(),
+                    label: "Disk".into(),
+                    children: vec![entry("field", 0)],
+                }],
+            },
+        )
+        .unwrap();
+        assert!(nested.has_secret_entry());
+        assert!(nested.choice_screen().choices.is_empty(), "never a choice");
+    }
+
+    #[test]
+    fn no_intent_reaches_a_secret_entry() {
+        let doc = Document::new("s".into(), "T".into(), entry("field", 3)).unwrap();
+        for action in [
+            crate::ItemAction::Activate("field".into()),
+            crate::ItemAction::Follow,
+        ] {
+            let intent = crate::ItemIntent {
+                screen_id: "s".into(),
+                revision: None,
+                widget: "field".into(),
+                action,
+            };
+            assert_eq!(
+                doc.check_item_intent(&intent),
+                Err(crate::IntentError::UnknownWidget)
+            );
+        }
+    }
+
+    #[test]
+    fn ids_stay_unique() {
+        let doc = Document::new("s".into(), "T".into(), entry("field", 1)).unwrap();
+        assert_eq!(
+            doc.with_footer(vec![entry("field", 2)]),
+            Err(DocumentError::DuplicateWidgetId)
         );
     }
 }

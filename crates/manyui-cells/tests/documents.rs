@@ -19,6 +19,13 @@ const FRENCH: Labels<'static> = Labels {
     caution: "à surveiller",
     critical: "critique",
     untrusted: "non vérifié",
+    masked_field: "champ masqué",
+    first_of_two: "1 sur 2",
+    confirmation: "confirmation",
+    empty: "vide",
+    character: "caractère",
+    characters: "caractères",
+    cleared: "tout effacé",
 };
 
 /// QEMU's default VGA mode.
@@ -282,4 +289,87 @@ fn bounds_the_target_before_allocating() {
     assert!(refused(7_681, 4_320));
     assert!(refused(u32::MAX, u32::MAX));
     assert!(CellRenderer::new(font(), Palette::vga(), 7_680, 4_320).is_ok());
+}
+
+/// MUI-047: a secret entry draws exactly as the text field Installer builds
+/// today, in the TUI and in cells, wrapping and footer included.
+#[test]
+fn a_secret_entry_draws_exactly_as_its_text() {
+    use manyui_core::{secret_entry_text, SecretRepeat};
+    let cases = [
+        ("Phrase secrète", Some(SecretRepeat::First), 4, true),
+        ("Phrase secrète", Some(SecretRepeat::Second), 0, true),
+        ("Phrase secrète", Some(SecretRepeat::Second), 12, false),
+        ("Code PIN", None, 6, false),
+        ("", Some(SecretRepeat::First), 3, true),
+        // Longer than a row: wrapped like the text.
+        ("Phrase secrète", None, 200, true),
+    ];
+    let screen = |field: Widget| {
+        document(Vec::new())
+            .with_footer(vec![
+                field,
+                Widget::Text {
+                    id: "hints".into(),
+                    text: "Entrée : valider · Échap : retour".into(),
+                },
+            ])
+            .unwrap()
+    };
+    for (label, repeat, length, cursor) in cases {
+        let as_text = screen(Widget::Text {
+            id: "field".into(),
+            text: secret_entry_text(label, repeat, length, cursor),
+        });
+        let as_entry = screen(Widget::SecretEntry {
+            id: "field".into(),
+            label: label.into(),
+            repeat,
+            length,
+            cursor,
+        });
+        assert!(as_entry.has_secret_entry() && !as_text.has_secret_entry());
+        for presentation in presentations() {
+            for (columns, rows) in [(85, 32), (80, 24), (40, 30)] {
+                let buffer = |doc: &Document| {
+                    let mut terminal =
+                        ratatui::Terminal::new(ratatui::backend::TestBackend::new(columns, rows))
+                            .unwrap();
+                    terminal
+                        .draw(|frame| {
+                            manyui_tui::render_document_paged_with(
+                                frame,
+                                frame.area(),
+                                doc,
+                                Some("go"),
+                                0,
+                                &presentation,
+                            )
+                            .unwrap();
+                        })
+                        .unwrap();
+                    terminal.backend().buffer().clone()
+                };
+                assert_eq!(
+                    buffer(&as_entry),
+                    buffer(&as_text),
+                    "{label:?} {repeat:?} {length} {cursor} at {columns}x{rows}"
+                );
+            }
+            let pixels = |doc: Document| {
+                let mut gate = ControllerGate::new(doc).unwrap();
+                let mut target = image();
+                drop(
+                    renderer()
+                        .draw(&mut gate, &presentation, &mut target)
+                        .unwrap(),
+                );
+                target.pixels().to_vec()
+            };
+            assert!(
+                pixels(as_entry.clone()) == pixels(as_text.clone()),
+                "{label:?} {repeat:?} {length} {cursor}: pixels differ"
+            );
+        }
+    }
 }

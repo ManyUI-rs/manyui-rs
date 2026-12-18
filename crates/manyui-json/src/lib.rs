@@ -18,8 +18,8 @@
 //! that every document [`encode`] writes, [`decode`] reads back.
 use manyui_core::{
     Align, CheckState, Choice, Column, ControlProblem, Document, DocumentError, FieldValue,
-    FilterOption, LinkTarget, Shading, Sort, SortDirection, StatusTone, StepState, TableRow, Tile,
-    Tone, TreeRow, Widget, Window,
+    FilterOption, LinkTarget, SecretRepeat, Shading, Sort, SortDirection, StatusTone, StepState,
+    TableRow, Tile, Tone, TreeRow, Widget, Window,
 };
 use serde::{Deserialize, Serialize};
 
@@ -394,6 +394,22 @@ enum WidgetJson {
         label: String,
         lines: Vec<String>,
     },
+    /// A masked field (MUI-047): a count, never a character.
+    SecretEntry {
+        id: String,
+        label: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repeat: Option<SecretRepeatJson>,
+        length: u32,
+        cursor: bool,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SecretRepeatJson {
+    First,
+    Second,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -789,6 +805,22 @@ fn widget_from(json: WidgetJson, depth: usize) -> Result<Widget, JsonError> {
             next,
         },
         WidgetJson::Untrusted { id, label, lines } => Widget::Untrusted { id, label, lines },
+        WidgetJson::SecretEntry {
+            id,
+            label,
+            repeat,
+            length,
+            cursor,
+        } => Widget::SecretEntry {
+            id,
+            label,
+            repeat: repeat.map(|repeat| match repeat {
+                SecretRepeatJson::First => SecretRepeat::First,
+                SecretRepeatJson::Second => SecretRepeat::Second,
+            }),
+            length,
+            cursor,
+        },
     })
 }
 
@@ -1062,6 +1094,22 @@ fn widget_to(widget: &Widget, depth: usize) -> Result<WidgetJson, JsonError> {
             id: id.clone(),
             label: label.clone(),
             lines: lines.clone(),
+        },
+        Widget::SecretEntry {
+            id,
+            label,
+            repeat,
+            length,
+            cursor,
+        } => WidgetJson::SecretEntry {
+            id: id.clone(),
+            label: label.clone(),
+            repeat: repeat.map(|repeat| match repeat {
+                SecretRepeat::First => SecretRepeatJson::First,
+                SecretRepeat::Second => SecretRepeatJson::Second,
+            }),
+            length: *length,
+            cursor: *cursor,
         },
     })
 }
