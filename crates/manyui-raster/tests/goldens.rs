@@ -94,7 +94,7 @@ fn screens() -> Vec<(&'static str, Document)> {
                 "language",
                 "Langue",
                 vec![
-                    text("l0", "Choisissez la langue de l'installation."),
+                    text("l0", "Choisissez la langue de l’installation."),
                     list(&[
                         ("Français", true),
                         ("English", true),
@@ -120,7 +120,7 @@ fn screens() -> Vec<(&'static str, Document)> {
                     },
                     list(&[
                         ("nvme0n1 — Samsung 980, 1 To", true),
-                        ("sda — Clé USB, 32 Go - support d'installation", false),
+                        ("sda — Clé USB, 32 Go - support d’installation", false),
                         ("sdb — WD Blue, 2 To", true),
                         ("sdc — Crucial MX500, 500 Go", true),
                     ]),
@@ -207,7 +207,7 @@ fn screens() -> Vec<(&'static str, Document)> {
                 ],
                 vec![Widget::Warning {
                     id: "pinned".into(),
-                    text: "N'éteignez pas l'ordinateur.".into(),
+                    text: "N’éteignez pas l’ordinateur.".into(),
                 }],
             ),
         ),
