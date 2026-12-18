@@ -516,10 +516,10 @@ fn a_logo_is_drawn_in_the_header_and_a_bad_one_left_out() {
     shown(&mut with_logo, disks(2));
     let green = Rgb(0x00, 0xAA, 0x66).value();
     let header = &with_logo.pixels()[..(WIDTH * 60) as usize];
-    assert!(header.iter().any(|p| *p == green));
+    assert!(header.contains(&green));
     style.logo_svg = Some(b"<svg".to_vec());
     let mut without = renderer(style);
     assert!(!without.has_logo());
     shown(&mut without, disks(2));
-    assert!(!without.pixels().iter().any(|p| *p == green));
+    assert!(!without.pixels().contains(&green));
 }
