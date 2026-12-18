@@ -61,9 +61,16 @@ static GATES: AtomicU64 = AtomicU64::new(1);
 
 /// The next value of `counter`, never wrapping: `None` once exhausted.
 fn next_id(counter: &AtomicU64) -> Option<u64> {
-    counter
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-        .ok()
+    // A compare-exchange loop: `fetch_update` is deprecated in newer
+    // toolchains and its replacement is newer than this crate's MSRV.
+    let mut id = counter.load(Ordering::Relaxed);
+    loop {
+        let next = id.checked_add(1)?;
+        match counter.compare_exchange_weak(id, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return Some(id),
+            Err(current) => id = current,
+        }
+    }
 }
 
 /// How the gate treats a key, from its outcome.
