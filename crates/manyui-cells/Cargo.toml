@@ -15,6 +15,7 @@ include = ["src/**", "tests/**", "examples/**", "fonts/**", "Cargo.toml", "READM
 
 [dependencies]
 manyui-core.workspace = true
+manyui-gate = { path = "../manyui-gate" }
 manyui-tui = { path = "../manyui-tui" }
 ratatui.workspace = true
 # MIT OR Apache-2.0; the same major version ratatui 0.29 measures cells with.

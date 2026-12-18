@@ -11,6 +11,9 @@ members = [
     # Public screens drawn as a bitmap cell grid; never a dependency of
     # manyui-core, manyui-cli or manyui-tui.
     "crates/manyui-cells",
+    # The presentation gate shared by pixel renderers; depends on
+    # manyui-core only.
+    "crates/manyui-gate",
 ]
 
 [workspace.package]

@@ -4,6 +4,7 @@
 
 ### Changed
 
+- The presentation gate moves out of manyui-cells into a new crate, `manyui-gate`, which depends on manyui-core only, for the KMS graphical renderer (design `kms-graphical-renderer.md`, stage 1). `ControllerGate<C>` takes any `Controller` (a renderer's focus and scroll state, which classifies its outcomes as exit, navigation or action); a renderer draws through `ControllerGate::draw`, which lends the document and a controller copy for one draw and records the frame. The rules are unchanged. manyui-cells keeps its API: `ControllerGate` is now `manyui_gate::ControllerGate<TuiController>`, and `FrameToken` and `GateError` are re-exported. Assisted-by: AI.
 - Fitted tree rows: a name keeps `NAME_COLUMNS` (8) columns of its own text, after the deepest indentation and `[+]` marker held, before columns on its right are dropped. Before, the floor counted the indentation, so at depth 2 or more a name was cut to one character while the other columns stayed (DiskMap, 40 columns, 5 columns). Assisted-by: AI.
 - `decode_key` ignores a repeated Enter (`KeyEventKind::Repeat`, reported by terminals with keyboard enhancement), so that a held Enter cannot activate the next screen (MUI-022). Assisted-by: AI.
 - Twelve tone categories instead of nine (`TONE_CATEGORIES` = 12, MUI-030), for the ClusterConsole console's content kinds. The TUI maps the three new ones to light yellow, grey and white, which are VGA colours distinct from the others, from warning red and from neutral dark grey. Assisted-by: AI.

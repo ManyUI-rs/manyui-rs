@@ -30,7 +30,7 @@
 //! frame is presented. Navigation keys are accepted while a committed
 //! frame is on screen; an action (Activate, Toggle, a choice...) only
 //! while no key has moved the state since that frame. Cancel and
-//! Interrupt pass in any state. See the `gate` module for the exact rules
+//! Interrupt pass in any state. See `manyui-gate` for the exact rules
 //! and for identity scope (one process, no fork).
 //!
 //! These are host obligations this crate cannot check: acknowledge only
@@ -75,9 +75,10 @@ mod font;
 mod gate;
 
 pub use font::{CellFont, FontError, TerminusSize, Weight, TERMINUS_NOTICE, TERMINUS_VERSION};
-pub use gate::{ControllerGate, FrameToken, GateError};
+pub use gate::{ControllerGate, FrameToken, GateError, TuiController};
 
 use manyui_core::{Document, Widget};
+use manyui_gate::DrawFailure;
 #[cfg(doc)]
 use manyui_tui::{DocumentController, PageInfo};
 use manyui_tui::{Presentation, RenderError};
@@ -371,35 +372,42 @@ impl CellRenderer {
         presentation: &Presentation<'_>,
         target: &mut impl PublicPixels,
     ) -> Result<FrameToken, DrawError> {
-        let document = gate.document();
-        if has_slot(document) {
+        if has_slot(gate.document()) {
             return Err(DrawError::OnScreenOnly);
         }
         if target.size() != self.size {
             return Err(DrawError::TargetResized);
         }
-        let mut copy = gate.draft().map_err(|error| match error {
-            GateError::UnknownChoice => DrawError::FocusRefused,
-            _ => DrawError::Exhausted,
-        })?;
-        let mut laid_out = Err(RenderError::AreaTooSmall);
-        self.terminal
-            .draw(|frame| {
-                laid_out = copy.render_with(frame, frame.area(), document, presentation);
+        let (token, ()) = gate
+            .draw(|draft| -> Result<(manyui_tui::PageInfo, ()), DrawError> {
+                let document = draft.document();
+                let copy = &mut draft.controller().0;
+                let mut laid_out = Err(RenderError::AreaTooSmall);
+                self.terminal
+                    .draw(|frame| {
+                        laid_out = copy.render_with(frame, frame.area(), document, presentation);
+                    })
+                    .map_err(|_| DrawError::GridSize)?;
+                let page = laid_out.map_err(DrawError::Render)?;
+                draw_buffer(
+                    self.terminal.backend().buffer(),
+                    &self.font,
+                    &self.palette,
+                    self.size,
+                    target,
+                    // From the first write on, the target no longer holds
+                    // the pending frame's pixels, even if this draw then
+                    // fails.
+                    || draft.before_writing(),
+                )?;
+                Ok((page, ()))
             })
-            .map_err(|_| DrawError::GridSize)?;
-        let page = laid_out.map_err(DrawError::Render)?;
-        draw_buffer(
-            self.terminal.backend().buffer(),
-            &self.font,
-            &self.palette,
-            self.size,
-            target,
-            // From the first write on, the target no longer holds the
-            // pending frame's pixels, even if this draw then fails.
-            || gate.discard_pending(),
-        )?;
-        gate.drawn(copy, page).map_err(|_| DrawError::Exhausted)
+            .map_err(|failure| match failure {
+                DrawFailure::Draw(error) => error,
+                DrawFailure::Gate(GateError::UnknownChoice) => DrawError::FocusRefused,
+                DrawFailure::Gate(_) => DrawError::Exhausted,
+            })?;
+        Ok(token)
     }
 }
 

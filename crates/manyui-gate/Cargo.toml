@@ -1,0 +1,14 @@
+[package]
+name = "manyui-gate"
+description = "Keys act only on the frame on screen: the presentation gate shared by ManyUI pixel renderers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# Renderer-neutral: depends on manyui-core only, never on manyui-tui or a
+# renderer, and is never a dependency of manyui-core, manyui-cli or
+# manyui-tui.
+
+[dependencies]
+manyui-core.workspace = true
