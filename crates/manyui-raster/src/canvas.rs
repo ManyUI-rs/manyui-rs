@@ -161,6 +161,48 @@ impl Canvas {
         }
     }
 
+    /// Draw premultiplied RGBA pixels over the canvas, their top-left
+    /// pixel at (`left`, `top`).
+    pub fn composite(
+        &mut self,
+        (left, top): (i32, i32),
+        (width, height): (u32, u32),
+        rgba: &[u8],
+        clip: Clip,
+    ) {
+        let clip = self.bounded(clip);
+        let stride = self.width as usize;
+        for sy in 0..height as i32 {
+            let y = top + sy;
+            if y < clip.y0 || y >= clip.y1 {
+                continue;
+            }
+            for sx in 0..width as i32 {
+                let x = left + sx;
+                if x < clip.x0 || x >= clip.x1 {
+                    continue;
+                }
+                let at = ((sy as usize) * (width as usize) + sx as usize) * 4;
+                let Some(&[r, g, b, a]) = rgba
+                    .get(at..at + 4)
+                    .and_then(|p| <&[u8; 4]>::try_from(p).ok())
+                else {
+                    return;
+                };
+                if a == 0 {
+                    continue;
+                }
+                let index = y as usize * stride + x as usize;
+                let under = self.pixels[index];
+                let keep = 255 - u32::from(a);
+                let over = |source: u8, shift: u32| {
+                    (u32::from(source) + (((under >> shift) & 0xFF) * keep + 127) / 255).min(255)
+                };
+                self.pixels[index] = (over(r, 16) << 16) | (over(g, 8) << 8) | over(b, 0);
+            }
+        }
+    }
+
     /// Fill a path (non-zero), antialiased.
     pub fn fill_path(&mut self, path: &[Command], colour: Rgb, clip: Clip) {
         let (mask, placement) = Mask::new(path).style(Fill::NonZero).render();

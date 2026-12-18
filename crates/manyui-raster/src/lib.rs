@@ -46,6 +46,7 @@ mod canvas;
 mod controller;
 mod font;
 mod layout;
+mod logo;
 mod style;
 mod text;
 
@@ -56,6 +57,7 @@ pub use canvas::{PixelRect, MAX_TARGET_PIXELS, MAX_TARGET_SIDE};
 pub use controller::{RasterController, RasterKey, RasterOutcome, RasterPage};
 pub use font::{FontError, Fonts, Weight, NOTO_SANS_NOTICE, NOTO_SANS_VERSION};
 pub use layout::Scale;
+pub use logo::MAX_LOGO_BYTES;
 pub use manyui_gate::{FrameToken, GateError};
 pub use style::{Rgb, Scheme, Style, MARK_CONTRAST, TEXT_CONTRAST};
 
@@ -144,10 +146,17 @@ impl GraphicalRenderer {
         let engine = TextEngine::new(fonts);
         let scale = Scale::for_display(width, height, physical_mm);
         let scheme = style.scheme.accessible();
+        let metrics = Metrics::new(&engine, scale);
+        let logo_h = (metrics.heading_line.height * 7 / 5).max(1) as u32;
+        let logo = style
+            .logo_svg
+            .as_deref()
+            .and_then(|svg| logo::rasterise(svg, logo_h));
         let look = Look {
-            metrics: Metrics::new(&engine, scale),
+            metrics,
             scheme,
             product: style.product,
+            logo,
         };
         let canvas = Canvas::new(width, height, scheme.background);
         Ok(Self {
@@ -167,6 +176,12 @@ impl GraphicalRenderer {
     /// The text scale chosen for this display.
     pub fn scale(&self) -> Scale {
         self.scale
+    }
+
+    /// Whether the style's logo was accepted and is drawn. A logo that
+    /// is too large, unreadable or too wide is left out.
+    pub fn has_logo(&self) -> bool {
+        self.look.logo.is_some()
     }
 
     /// The scheme drawn with, after the contrast check.
@@ -310,7 +325,14 @@ impl GraphicalRenderer {
         };
         let dy = plan.area.0 - page.offset as i32;
         for op in &plan.content {
-            paint_op(&mut self.scratch, &mut self.engine, op, dy, content);
+            paint_op(
+                &mut self.scratch,
+                &mut self.engine,
+                &self.look,
+                op,
+                dy,
+                content,
+            );
         }
         // A scroll bar when the content does not fit.
         if page.max_offset > 0 {
@@ -335,13 +357,25 @@ impl GraphicalRenderer {
         }
         let full = self.scratch.full();
         for op in &plan.fixed {
-            paint_op(&mut self.scratch, &mut self.engine, op, 0, full);
+            paint_op(&mut self.scratch, &mut self.engine, &self.look, op, 0, full);
         }
     }
 }
 
-fn paint_op(canvas: &mut Canvas, engine: &mut TextEngine, op: &Op, dy: i32, clip: Clip) {
+fn paint_op(
+    canvas: &mut Canvas,
+    engine: &mut TextEngine,
+    look: &Look,
+    op: &Op,
+    dy: i32,
+    clip: Clip,
+) {
     match op {
+        Op::Logo { x, y } => {
+            if let Some(logo) = &look.logo {
+                canvas.composite((*x, y + dy), (logo.width, logo.height), &logo.rgba, clip);
+            }
+        }
         Op::Rect { x, y, w, h, colour } => canvas.fill_rect(*x, y + dy, *w, *h, *colour, clip),
         Op::RoundRect {
             x,

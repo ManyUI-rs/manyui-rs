@@ -501,3 +501,24 @@ fn canvas_sizes_are_bounded() {
         ));
     }
 }
+
+#[test]
+fn a_logo_is_drawn_in_the_header_and_a_bad_one_left_out() {
+    let mut style = Style::light();
+    style.product = Some("DesktopApp".into());
+    style.logo_svg = Some(
+        br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#0a6"/></svg>"##
+            .to_vec(),
+    );
+    let mut with_logo = renderer(style.clone());
+    assert!(with_logo.has_logo());
+    shown(&mut with_logo, disks(2));
+    let green = Rgb(0x00, 0xAA, 0x66).value();
+    let header = &with_logo.pixels()[..(WIDTH * 60) as usize];
+    assert!(header.iter().any(|p| *p == green));
+    style.logo_svg = Some(b"<svg".to_vec());
+    let mut without = renderer(style);
+    assert!(!without.has_logo());
+    shown(&mut without, disks(2));
+    assert!(!without.pixels().iter().any(|p| *p == green));
+}

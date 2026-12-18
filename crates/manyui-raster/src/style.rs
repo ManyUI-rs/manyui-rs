@@ -171,6 +171,9 @@ pub struct Style {
     pub scheme: Scheme,
     /// The product name shown in the header, if any. Public text.
     pub product: Option<String>,
+    /// The product's logo as SVG, shown in the header, if any; at most
+    /// [`crate::MAX_LOGO_BYTES`]. Nothing it refers to is loaded.
+    pub logo_svg: Option<Vec<u8>>,
 }
 
 impl Style {
@@ -178,6 +181,7 @@ impl Style {
         Self {
             scheme: Scheme::light(),
             product: None,
+            logo_svg: None,
         }
     }
 
@@ -185,6 +189,7 @@ impl Style {
         Self {
             scheme: Scheme::dark(),
             product: None,
+            logo_svg: None,
         }
     }
 }

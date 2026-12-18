@@ -12,6 +12,7 @@ use manyui_core::{
 };
 
 use crate::font::Weight;
+use crate::logo::Logo;
 use crate::style::{Rgb, Scheme};
 use crate::text::{Line, LineMetrics, TextEngine, TextIssue};
 use crate::DrawError;
@@ -142,6 +143,8 @@ pub(crate) enum Op {
         colour: Rgb,
         inner: Rgb,
     },
+    /// The look's logo, its top-left corner here.
+    Logo { x: i32, y: i32 },
     Text {
         x: i32,
         baseline: i32,
@@ -157,6 +160,7 @@ impl Op {
         match self {
             Op::Rect { y, .. } | Op::RoundRect { y, .. } | Op::Mark { y, .. } => *y += dy,
             Op::Text { baseline, .. } => *baseline += dy,
+            Op::Logo { y, .. } => *y += dy,
         }
     }
 }
@@ -167,6 +171,8 @@ pub(crate) struct Look {
     pub scheme: Scheme,
     /// Public text for the header.
     pub product: Option<String>,
+    /// The product's logo, rasterised once.
+    pub logo: Option<Logo>,
 }
 
 /// A laid-out document.
@@ -781,12 +787,27 @@ pub(crate) fn plan(
         secrets: Vec::new(),
     };
 
-    // Header: the product's name on the surface colour.
+    // Header: the logo and the product's name on the surface colour.
     let mut fixed = Vec::new();
     let mut header_h = 0;
-    if let Some(product) = product.filter(|p| !p.is_empty()) {
-        let lines = builder.lines(Weight::Bold, m.heading, product, column_w)?;
-        header_h = lines.len() as i32 * m.heading_line.height + 2 * m.unit;
+    let product = product.filter(|p| !p.is_empty());
+    if product.is_some() || look.logo.is_some() {
+        let (logo_w, logo_h) = look.logo.as_ref().map_or((0, 0), |logo| {
+            (logo.width as i32 + m.unit, logo.height as i32)
+        });
+        let lines = match product {
+            Some(product) => builder.lines(Weight::Bold, m.heading, product, column_w - logo_w)?,
+            None => Vec::new(),
+        };
+        let text_h = lines.len() as i32 * m.heading_line.height;
+        let inner = text_h.max(logo_h);
+        header_h = inner + 2 * m.unit;
+        if look.logo.is_some() {
+            builder.ops.push(Op::Logo {
+                x: column_x,
+                y: m.unit + (inner - logo_h) / 2,
+            });
+        }
         fixed.push(Op::Rect {
             x: 0,
             y: 0,
@@ -801,14 +822,16 @@ pub(crate) fn plan(
             h: m.border,
             colour: scheme.muted,
         });
+        let mut header = std::mem::take(&mut builder.ops);
         builder.emit(
             lines,
-            column_x,
-            m.unit,
+            column_x + logo_w,
+            m.unit + (inner - text_h) / 2,
             Weight::Bold,
             m.heading,
             scheme.text,
         );
+        fixed.append(&mut header);
         fixed.append(&mut builder.ops);
     }
 

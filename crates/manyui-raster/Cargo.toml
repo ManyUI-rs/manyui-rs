@@ -24,6 +24,10 @@ swash = "=0.2.10"
 zeno = "0.3.3"
 # MIT OR Apache-2.0: UAX #14 line break opportunities.
 unicode-linebreak = "0.1.5"
+# Apache-2.0 OR MIT: the product's SVG logo. No default features: no
+# text, no system fonts, no raster images, no SVGZ; 0.49 is the newest
+# whose MSRV (1.85) matches the workspace's.
+resvg = { version = "=0.49.0", default-features = false }
 
 [dev-dependencies]
 # MIT OR Apache-2.0: golden images.
