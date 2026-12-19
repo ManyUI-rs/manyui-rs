@@ -128,6 +128,13 @@ impl TextEngine {
         }
     }
 
+    /// The font of `weight`, for laying out private text without the
+    /// shaper.
+    #[cfg(feature = "private")]
+    pub fn font(&self, weight: Weight) -> swash::FontRef<'static> {
+        self.fonts.get(weight)
+    }
+
     pub fn metrics(&self, weight: Weight, size: u16) -> LineMetrics {
         let metrics = self.fonts.get(weight).metrics(&[]).scale(f32::from(size));
         let ascent = metrics.ascent.ceil() as i32;

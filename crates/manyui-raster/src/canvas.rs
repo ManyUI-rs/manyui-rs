@@ -84,6 +84,11 @@ impl Canvas {
         &self.pixels
     }
 
+    #[cfg(feature = "private")]
+    pub fn pixels_mut(&mut self) -> &mut [u32] {
+        &mut self.pixels
+    }
+
     pub fn full(&self) -> Clip {
         Clip {
             x0: 0,

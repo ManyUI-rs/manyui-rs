@@ -4,6 +4,15 @@
 
 ### Changed
 
+- `manyui-raster` gains a `private` feature, off by default (MUI-050, the ManyUI half of Installer UI-013's recovery key on KMS).
+  - `GraphicalRenderer::draw_private(gate, &PrivateView, labels, &mut PrivateFrame)` draws a notice into a `PrivateFrame` of its own. The public canvas, its scratch copy and the damage lists are untouched, and a private frame has no damage.
+  - Slot text is laid out without the shaper, one glyph per character, in `Zeroizing` buffers sized before they are filled. It is limited to ASCII letters, digits, `-` and space, otherwise the frame is refused (`DrawError::PrivateText`); lines break after a space or a `-`.
+  - A QR code is drawn dark on white straight from the view's matrix, at a whole number of pixels per module (at least 4) with a 4-module quiet zone. When it does not fit, its public fallback text is drawn instead.
+  - `PrivateFrame` is not `Clone`, and its `Debug` shows no pixel. It is zeroized by `wipe()` and on drop. Its pixels leave it only through `copy_to(&mut impl PrivatePixels)`, a target the platform implements. `memory()` gives its address and length, so that the platform can lock it in memory and keep it out of forks and core dumps.
+  - New `DrawError` variants: `ViewMismatch` and `PrivateText`. The public `draw` still refuses any slot.
+  - The buffer wipe, the blank flip and no export are `manyui-kms`'s part, still to do.
+
+  Assisted-by: AI.
 - `Labels` gains `separator` (MUI-049), the text that joins a label to its value: `": "` in `Labels::english()`. A French product may set `"\u{202F}: "` for a no-break space before the colon. The TUI, the line output and `manyui-raster` write it wherever they joined a label and its value with a literal `": "`:
   - fields, checks, warnings, progress amounts (line output), statuses, filters, elapsed times and masked fields;
   - the heading of untrusted text, which ends with the separator without its trailing space.

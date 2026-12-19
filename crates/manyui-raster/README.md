@@ -13,6 +13,12 @@ tiles, text without glyphs, right-to-left text, a display too small) is
 refused before any pixel changes, and the host draws that screen with
 `manyui-cells`.
 
+The `private` feature (off by default) draws one kind of private screen, a
+notice with a recovery key and its QR code, into a `PrivateFrame` that is
+never the public canvas and is overwritten when wiped or dropped
+(`architecture/private-notice-kms.md`, MUI-050). It is meant only for a
+platform that wipes and never exports the buffers the frame is copied to.
+
 The embedded font is Noto Sans 2.015 under the SIL Open Font License 1.1;
 see `fonts/noto-sans-2.015/PROVENANCE.md`. Ship `NOTO_SANS_NOTICE` with any
 binary using this crate.

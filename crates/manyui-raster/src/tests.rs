@@ -204,7 +204,7 @@ fn masked_fields_differ_only_inside_their_box() {
         &mut engine,
         &look,
         &Labels::english(),
-        &secret(11),
+        (&secret(11), &[]),
         None,
         (WIDTH, HEIGHT),
     )

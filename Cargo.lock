@@ -636,6 +636,7 @@ dependencies = [
  "swash",
  "unicode-linebreak",
  "zeno",
+ "zeroize",
 ]
 
 [[package]]

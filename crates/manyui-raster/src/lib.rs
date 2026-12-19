@@ -15,6 +15,12 @@
 //! `Widget::SecretEntry`: a count, drawn as dots. Errors carry a category,
 //! never document text, and nothing is logged.
 //!
+//! With the `private` feature (off by default), `draw_private` draws a
+//! `PrivateView`'s notice, such as a recovery key and its QR code, into a
+//! `PrivateFrame` of its own, never into the public canvas (MUI-050). The
+//! platform must then wipe and never export the buffers it copies the
+//! frame to. See the `private` module.
+//!
 //! # Whole frames or nothing
 //!
 //! A frame is laid out and checked completely before any pixel changes:
@@ -47,6 +53,8 @@ mod controller;
 mod font;
 mod layout;
 mod logo;
+#[cfg(feature = "private")]
+mod private;
 mod style;
 mod text;
 
@@ -58,6 +66,8 @@ pub use controller::{RasterController, RasterKey, RasterOutcome, RasterPage};
 pub use font::{FontError, Fonts, Weight, NOTO_SANS_NOTICE, NOTO_SANS_VERSION};
 pub use layout::Scale;
 pub use logo::MAX_LOGO_BYTES;
+#[cfg(feature = "private")]
+pub use private::{PrivateFrame, PrivatePixels};
 pub use manyui_gate::{FrameToken, GateError};
 pub use style::{Rgb, Scheme, Style, MARK_CONTRAST, TEXT_CONTRAST};
 
@@ -98,6 +108,11 @@ pub enum DrawError {
     /// The gate refused the host's focused choice
     /// ([`GateError::UnknownChoice`]); nothing was drawn.
     FocusRefused,
+    /// A private draw's view is not of the gate's document.
+    ViewMismatch,
+    /// A slot's private text holds a character outside the private set:
+    /// ASCII letters, digits, `-` and space (MUI-050).
+    PrivateText,
 }
 
 /// How many back buffers damage is tracked for.
@@ -246,38 +261,8 @@ impl GraphicalRenderer {
         let (token, ()) = gate
             .draw(|draft| -> Result<(RasterPage, ()), DrawError> {
                 let document = draft.document();
-                let controller = draft.controller();
-                controller.follow(document);
-                let size = (self.canvas.width(), self.canvas.height());
-                let plan = layout::plan(
-                    &mut self.engine,
-                    &self.look,
-                    labels,
-                    document,
-                    manyui_gate::Controller::focused_choice(controller),
-                    size,
-                )?;
-                let visible = (plan.area.1 - plan.area.0).max(0) as u32;
-                let max_offset = (plan.content_height - (plan.area.1 - plan.area.0)).max(0) as u32;
-                let mut offset = controller.offset().min(max_offset);
-                if controller.reveal() {
-                    if let Some((top, bottom)) = plan.focus {
-                        let (top, bottom) = (top.max(0) as u32, bottom.max(0) as u32);
-                        if top < offset {
-                            offset = top;
-                        } else if bottom > offset + visible {
-                            offset = (bottom - visible).min(max_offset);
-                        }
-                    }
-                }
-                let page = RasterPage {
-                    offset,
-                    max_offset,
-                    visible,
-                    line: self.look.metrics.body_line.height as u32,
-                };
-                controller.laid_out(page);
-                self.paint(&plan, page);
+                let (plan, page) = self.lay_out(draft.controller(), labels, document, &[])?;
+                paint_plan(&mut self.scratch, &mut self.engine, &self.look, &plan, page);
                 // From here on the canvas no longer holds the pending frame.
                 draft.before_writing();
                 self.changed.clear();
@@ -305,61 +290,117 @@ impl GraphicalRenderer {
                 }
                 Ok((page, ()))
             })
-            .map_err(|failure| match failure {
-                DrawFailure::Draw(error) => error,
-                DrawFailure::Gate(GateError::UnknownChoice) => DrawError::FocusRefused,
-                DrawFailure::Gate(_) => DrawError::Exhausted,
-            })?;
+            .map_err(from_gate)?;
         Ok(token)
     }
 
-    /// Paint `plan` on the scratch canvas.
-    fn paint(&mut self, plan: &layout::Plan, page: RasterPage) {
-        let scheme = self.look.scheme;
-        self.scratch.clear(scheme.background);
-        let content = Clip {
-            x0: 0,
-            y0: plan.area.0,
-            x1: self.scratch.width() as i32,
-            y1: plan.area.1,
+    /// Lay `document` out with `controller`, a copy the gate lent, and
+    /// choose the scroll offset; the copy records the page.
+    fn lay_out(
+        &mut self,
+        controller: &mut RasterController,
+        labels: &Labels<'_>,
+        document: &Document,
+        slots: &[layout::SlotSize],
+    ) -> Result<(layout::Plan, RasterPage), DrawError> {
+        controller.follow(document);
+        let size = (self.canvas.width(), self.canvas.height());
+        let plan = layout::plan(
+            &mut self.engine,
+            &self.look,
+            labels,
+            (document, slots),
+            manyui_gate::Controller::focused_choice(controller),
+            size,
+        )?;
+        let visible = (plan.area.1 - plan.area.0).max(0) as u32;
+        let max_offset = (plan.content_height - (plan.area.1 - plan.area.0)).max(0) as u32;
+        let mut offset = controller.offset().min(max_offset);
+        if controller.reveal() {
+            if let Some((top, bottom)) = plan.focus {
+                let (top, bottom) = (top.max(0) as u32, bottom.max(0) as u32);
+                if top < offset {
+                    offset = top;
+                } else if bottom > offset + visible {
+                    offset = (bottom - visible).min(max_offset);
+                }
+            }
+        }
+        let page = RasterPage {
+            offset,
+            max_offset,
+            visible,
+            line: self.look.metrics.body_line.height as u32,
         };
-        let dy = plan.area.0 - page.offset as i32;
-        for op in &plan.content {
-            paint_op(
-                &mut self.scratch,
-                &mut self.engine,
-                &self.look,
-                op,
-                dy,
-                content,
-            );
-        }
-        // A scroll bar when the content does not fit.
-        if page.max_offset > 0 {
-            let m = self.look.metrics;
-            let track_h = plan.area.1 - plan.area.0 - 2 * m.unit;
-            let total = page.max_offset + page.visible;
-            let thumb_h = ((i64::from(track_h) * i64::from(page.visible)) / i64::from(total.max(1)))
-                .max(i64::from(m.unit)) as i32;
-            let thumb_y = plan.area.0
-                + m.unit
-                + ((i64::from(track_h - thumb_h) * i64::from(page.offset))
-                    / i64::from(page.max_offset)) as i32;
-            let x =
-                (plan.column.0 + plan.column.1 + m.unit).min(self.scratch.width() as i32 - m.unit);
-            let full = self.scratch.full();
-            self.scratch.round_rect(
-                (x, thumb_y, m.unit / 2, thumb_h),
-                m.unit as f32 / 4.0,
-                scheme.muted,
-                full,
-            );
-        }
-        let full = self.scratch.full();
-        for op in &plan.fixed {
-            paint_op(&mut self.scratch, &mut self.engine, &self.look, op, 0, full);
-        }
+        controller.laid_out(page);
+        Ok((plan, page))
     }
+}
+
+/// A gate's refusal as a draw error.
+fn from_gate(failure: DrawFailure<DrawError>) -> DrawError {
+    match failure {
+        DrawFailure::Draw(error) => error,
+        DrawFailure::Gate(GateError::UnknownChoice) => DrawError::FocusRefused,
+        DrawFailure::Gate(_) => DrawError::Exhausted,
+    }
+}
+
+/// Paint `plan` on `canvas`, whole: the background, the scrolling
+/// content, its scroll bar, then the fixed parts. Slots are left empty.
+fn paint_plan(
+    canvas: &mut Canvas,
+    engine: &mut TextEngine,
+    look: &Look,
+    plan: &layout::Plan,
+    page: RasterPage,
+) {
+    let scheme = look.scheme;
+    canvas.clear(scheme.background);
+    let content = content_clip(canvas, plan);
+    let dy = content_dy(plan, page);
+    for op in &plan.content {
+        paint_op(canvas, engine, look, op, dy, content);
+    }
+    // A scroll bar when the content does not fit.
+    if page.max_offset > 0 {
+        let m = look.metrics;
+        let track_h = plan.area.1 - plan.area.0 - 2 * m.unit;
+        let total = page.max_offset + page.visible;
+        let thumb_h = ((i64::from(track_h) * i64::from(page.visible)) / i64::from(total.max(1)))
+            .max(i64::from(m.unit)) as i32;
+        let thumb_y = plan.area.0
+            + m.unit
+            + ((i64::from(track_h - thumb_h) * i64::from(page.offset))
+                / i64::from(page.max_offset)) as i32;
+        let x = (plan.column.0 + plan.column.1 + m.unit).min(canvas.width() as i32 - m.unit);
+        let full = canvas.full();
+        canvas.round_rect(
+            (x, thumb_y, m.unit / 2, thumb_h),
+            m.unit as f32 / 4.0,
+            scheme.muted,
+            full,
+        );
+    }
+    let full = canvas.full();
+    for op in &plan.fixed {
+        paint_op(canvas, engine, look, op, 0, full);
+    }
+}
+
+/// Where the scrolling content may be painted.
+fn content_clip(canvas: &Canvas, plan: &layout::Plan) -> Clip {
+    Clip {
+        x0: 0,
+        y0: plan.area.0,
+        x1: canvas.width() as i32,
+        y1: plan.area.1,
+    }
+}
+
+/// How far content coordinates move down on the canvas.
+fn content_dy(plan: &layout::Plan, page: RasterPage) -> i32 {
+    plan.area.0 - page.offset as i32
 }
 
 fn paint_op(
@@ -371,6 +412,8 @@ fn paint_op(
     clip: Clip,
 ) {
     match op {
+        // Painted by the private draw only, from the slot's content.
+        Op::Slot { .. } => {}
         Op::Logo { x, y } => {
             if let Some(logo) = &look.logo {
                 canvas.composite((*x, y + dy), (logo.width, logo.height), &logo.rgba, clip);

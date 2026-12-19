@@ -145,6 +145,15 @@ pub(crate) enum Op {
     },
     /// The look's logo, its top-left corner here.
     Logo { x: i32, y: i32 },
+    /// Room for the content of slot `index` of the private draw (MUI-050):
+    /// geometry only, never the content. A public draw paints nothing here.
+    Slot {
+        index: usize,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    },
     Text {
         x: i32,
         baseline: i32,
@@ -160,7 +169,7 @@ impl Op {
         match self {
             Op::Rect { y, .. } | Op::RoundRect { y, .. } | Op::Mark { y, .. } => *y += dy,
             Op::Text { baseline, .. } => *baseline += dy,
-            Op::Logo { y, .. } => *y += dy,
+            Op::Logo { y, .. } | Op::Slot { y, .. } => *y += dy,
         }
     }
 }
@@ -173,6 +182,18 @@ pub(crate) struct Look {
     pub product: Option<String>,
     /// The product's logo, rasterised once.
     pub logo: Option<Logo>,
+}
+
+/// The room a slot's private content takes (MUI-050). A public draw has
+/// none, so a slot refuses it.
+#[derive(Clone, Debug)]
+pub(crate) struct SlotSize {
+    /// The slot's widget ID: public.
+    pub id: String,
+    pub w: i32,
+    pub h: i32,
+    /// Centred in the column (a QR code), else at its left edge.
+    pub centred: bool,
 }
 
 /// A laid-out document.
@@ -194,7 +215,7 @@ pub(crate) struct Plan {
     pub secrets: Vec<(bool, i32, i32, i32, i32)>,
 }
 
-fn text_error(issue: TextIssue) -> DrawError {
+pub(crate) fn text_error(issue: TextIssue) -> DrawError {
     match issue {
         TextIssue::Glyph => DrawError::MissingGlyph,
         TextIssue::Bidi => DrawError::Bidirectional,
@@ -245,6 +266,7 @@ struct Builder<'a, 'l> {
     ops: Vec<Op>,
     focused: Option<&'a str>,
     buttons: &'a [String],
+    slots: &'a [SlotSize],
     focus: Option<(i32, i32)>,
     /// Laying out the footer, drawn on the surface colour.
     in_footer: bool,
@@ -437,7 +459,26 @@ impl Builder<'_, '_> {
                     self.paragraph(&escape_untrusted(line), Weight::Regular, body, s.muted)?;
                 }
             }
-            Widget::Slot { .. } => return Err(DrawError::OnScreenOnly),
+            Widget::Slot { id } => {
+                let slots = self.slots;
+                let Some(index) = slots.iter().position(|slot| slot.id == *id) else {
+                    return Err(DrawError::OnScreenOnly);
+                };
+                let slot = &slots[index];
+                let x = if slot.centred {
+                    self.x + (self.w - slot.w).max(0) / 2
+                } else {
+                    self.x
+                };
+                self.ops.push(Op::Slot {
+                    index,
+                    x,
+                    y: self.y,
+                    w: slot.w,
+                    h: slot.h,
+                });
+                self.y += slot.h + self.m.unit;
+            }
             Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. } => {
                 return Err(DrawError::Unsupported)
             }
@@ -757,23 +798,31 @@ impl Builder<'_, '_> {
     }
 }
 
-/// Lay `document` out for a `width` × `height` canvas.
-pub(crate) fn plan(
-    engine: &mut TextEngine,
-    look: &Look,
-    labels: &Labels<'_>,
-    document: &Document,
-    focused: Option<&str>,
-    (width, height): (u32, u32),
-) -> Result<Plan, DrawError> {
-    let (width, height) = (width as i32, height as i32);
-    let (m, scheme, product) = (look.metrics, look.scheme, look.product.as_deref());
+/// The content column for a canvas `width` pixels wide: left edge and
+/// width.
+pub(crate) fn column(m: &Metrics, width: u32) -> Result<(i32, i32), DrawError> {
+    let width = width as i32;
     let margin = (m.unit * 3).min(width / 16).max(m.unit);
     let column_w = (i32::from(m.body) * 46).min(width - 2 * margin);
     if column_w < i32::from(m.body) * 12 {
         return Err(DrawError::TooSmall);
     }
-    let column_x = (width - column_w) / 2;
+    Ok(((width - column_w) / 2, column_w))
+}
+
+/// Lay `document` out for a `width` × `height` canvas. `slots` gives the
+/// room of each slot's private content; without it, a slot is refused.
+pub(crate) fn plan(
+    engine: &mut TextEngine,
+    look: &Look,
+    labels: &Labels<'_>,
+    (document, slots): (&Document, &[SlotSize]),
+    focused: Option<&str>,
+    (width, height): (u32, u32),
+) -> Result<Plan, DrawError> {
+    let (m, scheme, product) = (look.metrics, look.scheme, look.product.as_deref());
+    let (column_x, column_w) = column(&m, width)?;
+    let (width, height) = (width as i32, height as i32);
     let buttons = buttons(document);
     let mut builder = Builder {
         engine,
@@ -786,6 +835,7 @@ pub(crate) fn plan(
         ops: Vec::new(),
         focused,
         buttons: &buttons,
+        slots,
         focus: None,
         in_footer: false,
         #[cfg(test)]
