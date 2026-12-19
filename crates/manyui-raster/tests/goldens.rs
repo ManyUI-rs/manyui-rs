@@ -312,7 +312,14 @@ fn screens_match_their_golden_images() {
         ("logo-light", logo, 1280, 800, &["plan"], FRENCH),
         // The screens with a check and an elapsed time, whose labels meet
         // their values.
-        ("nnbsp-light", product, 1280, 800, &["plan", "running"], FRENCH_NNBSP),
+        (
+            "nnbsp-light",
+            product,
+            1280,
+            800,
+            &["plan", "running"],
+            FRENCH_NNBSP,
+        ),
     ];
     let mut failures = Vec::new();
     for (scheme, style, width, height, only, labels) in cases {
