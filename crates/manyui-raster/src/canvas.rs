@@ -82,22 +82,26 @@ impl Canvas {
     /// A canvas whose pixels start on a 4 KiB page boundary and that owns
     /// every page it covers ([`Self::pages`]), so that the platform can
     /// lock them and keep them out of forks and core dumps without
-    /// touching another allocation. The store is allocated once.
+    /// touching another allocation. The store is allocated once. `None`
+    /// if no page boundary can be found in it.
     #[cfg(feature = "private")]
-    pub fn new_paged(width: u32, height: u32, fill: Rgb) -> Self {
+    pub fn new_paged(width: u32, height: u32, fill: Rgb) -> Option<Self> {
         let length = (width as usize) * (height as usize);
         let pages = length.div_ceil(PAGE_PIXELS) * PAGE_PIXELS;
         // One page more than needed, so that an aligned window fits.
         let mut store = vec![0; pages + PAGE_PIXELS];
+        // `align_offset` may give up (`usize::MAX`): refuse, never panic.
         let origin = store.as_ptr().align_offset(PAGE_PIXELS * 4);
-        assert!(origin < PAGE_PIXELS, "a page boundary within one page");
+        if origin >= PAGE_PIXELS {
+            return None;
+        }
         store[origin..origin + length].fill(fill.value());
-        Self {
+        Some(Self {
             width,
             height,
             store,
             origin,
-        }
+        })
     }
 
     /// The whole pages under the pixels: from `origin`, a multiple of 4 KiB

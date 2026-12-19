@@ -76,9 +76,9 @@ impl PrivateFrame {
         {
             return Err(DrawError::CanvasSize);
         }
-        Ok(Self {
-            canvas: Canvas::new_paged(width, height, Rgb(0, 0, 0)),
-        })
+        let canvas =
+            Canvas::new_paged(width, height, Rgb(0, 0, 0)).ok_or(DrawError::CanvasSize)?;
+        Ok(Self { canvas })
     }
 
     /// Width, height.
@@ -106,7 +106,10 @@ impl PrivateFrame {
     /// in bytes, both multiples of 4096. They belong to this frame alone,
     /// so the platform SHALL lock them (`mlock`) and keep them out of forks
     /// and core dumps (`MADV_DONTFORK`, `MADV_DONTDUMP`) without touching
-    /// another allocation (MUI-050). They never move.
+    /// another allocation (MUI-050). They never move. After the last
+    /// [`Self::wipe`], before dropping the frame, the platform SHALL undo
+    /// them (`munlock`, `MADV_DOFORK`, `MADV_DODUMP`), so that the pages go
+    /// back to the allocator as ordinary memory.
     pub fn memory(&self) -> (*const u8, usize) {
         let pages = self.canvas.pages();
         (pages.as_ptr().cast(), std::mem::size_of_val(pages))
