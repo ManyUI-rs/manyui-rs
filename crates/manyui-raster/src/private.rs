@@ -728,7 +728,10 @@ mod tests {
         assert!(frame.canvas.pixels().iter().any(|pixel| *pixel != 0));
         let (address, length) = frame.memory();
         assert!(!address.is_null());
-        assert_eq!(length, (WIDTH as usize * HEIGHT as usize * 4).div_ceil(4096) * 4096);
+        assert_eq!(
+            length,
+            (WIDTH as usize * HEIGHT as usize * 4).div_ceil(4096) * 4096
+        );
         frame.wipe();
         assert!(frame.canvas.pixels().iter().all(|pixel| *pixel == 0));
         assert_eq!(
