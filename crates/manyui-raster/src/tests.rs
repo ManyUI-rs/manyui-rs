@@ -342,6 +342,76 @@ fn up_to_three_trailing_choices_are_buttons() {
 }
 
 #[test]
+fn long_trailing_choices_are_list_rows_not_a_refusal() {
+    // A question whose options are its trailing choices: three disks with
+    // long labels, at 1024 × 768 (KmsConsole, 2026-12-19).
+    let disks = screen(
+        "disk",
+        vec![
+            Widget::Text {
+                id: "t".into(),
+                text: "Choisissez le disque.".into(),
+            },
+            choice("sd0", "/dev/sd0 — EXAMPLE SSD — 256 GB — SATA"),
+            choice("sd1", "/dev/sd1 — EXAMPLE HDD — 2 TB — SATA"),
+            choice("nvme0", "/dev/nvme0n1 — EXAMPLE NVMe — 1 TB — PCIe"),
+        ],
+        vec![],
+    );
+    assert_eq!(layout::buttons(&disks).len(), 3);
+    let mut engine = TextEngine::new(Fonts::noto_sans().unwrap());
+    let look = Look {
+        metrics: Metrics::new(&engine, Scale::ONE),
+        scheme: Scheme::light(),
+        product: None,
+        logo: None,
+    };
+    for size in [(1024, 768), (WIDTH, HEIGHT)] {
+        let plan = layout::plan(
+            &mut engine,
+            &look,
+            &Labels::english(),
+            &disks,
+            Some("sd0"),
+            size,
+        )
+        .unwrap();
+        // Drawn as rows: the focused row is in the scrolling content.
+        assert!(plan.focus.is_some(), "{size:?}");
+    }
+    let mut renderer =
+        GraphicalRenderer::new(Fonts::noto_sans().unwrap(), Style::light(), 1024, 768, None)
+            .unwrap();
+    let mut gate = ControllerGate::new(disks).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    assert_eq!(gate.focused_choice(), Some("sd0"));
+    // Short actions stay buttons: no focused row.
+    let confirm = screen(
+        "confirm",
+        vec![
+            Widget::Text {
+                id: "t".into(),
+                text: "Installer maintenant ?".into(),
+            },
+            choice("back", "Retour"),
+            choice("go", "Installer"),
+        ],
+        vec![],
+    );
+    let plan = layout::plan(
+        &mut engine,
+        &look,
+        &Labels::english(),
+        &confirm,
+        Some("back"),
+        (1024, 768),
+    )
+    .unwrap();
+    assert_eq!(plan.focus, None);
+}
+
+#[test]
 fn every_console_widget_of_stage_one_draws() {
     let document = screen(
         "all",
