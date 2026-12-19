@@ -13,7 +13,7 @@ pub const NAV_ENTRIES: usize = 64;
 /// Why a route was refused. Names no content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RouteError {
-    /// Empty or longer than [`ROUTE_BYTES`].
+    /// Empty or longer than 2048 bytes (`ROUTE_BYTES`).
     Length,
     /// A control or bidirectional formatting character, a space, a
     /// backslash or `#`.
@@ -106,7 +106,7 @@ pub enum ViewError {
     /// A navigation label is empty or holds a control or bidirectional
     /// formatting character.
     Label,
-    /// More than [`NAV_ENTRIES`] entries, or more than one current.
+    /// More than 64 entries (`NAV_ENTRIES`), or more than one current.
     Navigation,
 }
 
