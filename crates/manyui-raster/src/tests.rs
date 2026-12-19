@@ -204,7 +204,7 @@ fn masked_fields_differ_only_inside_their_box() {
         &mut engine,
         &look,
         &Labels::english(),
-        &secret(11),
+        (&secret(11), &[]),
         None,
         (WIDTH, HEIGHT),
     )
@@ -371,7 +371,7 @@ fn long_trailing_choices_are_list_rows_not_a_refusal() {
             &mut engine,
             &look,
             &Labels::english(),
-            &disks,
+            (&disks, &[]),
             Some("sd0"),
             size,
         )
@@ -403,7 +403,7 @@ fn long_trailing_choices_are_list_rows_not_a_refusal() {
         &mut engine,
         &look,
         &Labels::english(),
-        &confirm,
+        (&confirm, &[]),
         Some("back"),
         (1024, 768),
     )

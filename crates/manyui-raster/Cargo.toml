@@ -10,8 +10,9 @@ rust-version.workspace = true
 # must also ship that licence (NOTO_SANS_NOTICE holds its text).
 include = ["src/**", "tests/**", "fonts/**", "Cargo.toml", "README.md", "LICENSE"]
 
-# Public screens only: never a dependency of manyui-core, manyui-cli or
-# manyui-tui, never given a PrivateView or a secret, and no terminal crate.
+# Never a dependency of manyui-core, manyui-cli or manyui-tui, and no
+# terminal crate. Public screens only, unless the `private` feature is on:
+# then a PrivateView's notice can be drawn into a PrivateFrame (MUI-050).
 
 [dependencies]
 manyui-core.workspace = true
@@ -28,6 +29,15 @@ unicode-linebreak = "0.1.5"
 # text, no system fonts, no raster images, no SVGZ; 0.49 is the newest
 # whose MSRV (1.85) matches the workspace's.
 resvg = { version = "=0.49.0", default-features = false }
+# Apache-2.0 OR MIT: overwriting private frames and layouts (MUI-050);
+# already used by manyui-core.
+zeroize = { version = "1.8", optional = true }
+
+[features]
+# Off by default: draw a private notice (the recovery key and its QR
+# code) into a PrivateFrame, for a platform that wipes and never exports
+# its buffers (MUI-050). Installer's KMS interface enables it.
+private = ["dep:zeroize"]
 
 [dev-dependencies]
 # MIT OR Apache-2.0: golden images. 0.18, the version tiny-skia (under
