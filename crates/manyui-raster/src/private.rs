@@ -76,8 +76,7 @@ impl PrivateFrame {
         {
             return Err(DrawError::CanvasSize);
         }
-        let canvas =
-            Canvas::new_paged(width, height, Rgb(0, 0, 0)).ok_or(DrawError::CanvasSize)?;
+        let canvas = Canvas::new_paged(width, height, Rgb(0, 0, 0)).ok_or(DrawError::CanvasSize)?;
         Ok(Self { canvas })
     }
 
