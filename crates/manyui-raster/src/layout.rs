@@ -4,7 +4,11 @@
 //! The content column is centred and at most 46 body ems wide (about 85
 //! characters of body text). Trailing choices, at most three after the
 //! last other widget, are buttons at the bottom right of the column, above
-//! the footer; other choices are list rows (design, section 6.3).
+//! the footer, when they are short actions: each label on one line and at
+//! most a quarter of the column wide, and the row fits. Otherwise, as for
+//! every other choice, they are list rows (design, section 6.3): a
+//! question whose options are the trailing choices, such as two disks with
+//! long labels, is drawn as a list, never refused.
 
 use manyui_core::{
     elapsed_text_with, escape_untrusted, filter_text_with, link_text, pager_text, progress_amount,
@@ -202,7 +206,8 @@ fn text_error(issue: TextIssue) -> DrawError {
     }
 }
 
-/// The IDs of the choices drawn as buttons.
+/// The IDs of the choices that may be drawn as buttons: one to three
+/// trailing choices. `fitting_buttons` then checks that they are short.
 pub(crate) fn buttons(document: &Document) -> Vec<String> {
     fn walk<'a>(widget: &'a Widget, out: &mut Vec<Option<&'a Choice>>) {
         match widget {
@@ -232,6 +237,54 @@ pub(crate) fn buttons(document: &Document) -> Vec<String> {
     } else {
         Vec::new()
     }
+}
+
+/// The text of a choice drawn as a button or a row.
+fn choice_text(choice: &Choice, labels: &Labels<'_>) -> String {
+    if choice.enabled {
+        choice.label.clone()
+    } else {
+        format!("{} [{}]", choice.label, labels.unavailable)
+    }
+}
+
+/// The candidate buttons, if they are short actions that fit one row of
+/// the column; none otherwise, so that they are drawn as list rows.
+fn fitting_buttons(
+    engine: &mut TextEngine,
+    m: &Metrics,
+    labels: &Labels<'_>,
+    document: &Document,
+    column_w: i32,
+) -> Result<Vec<String>, DrawError> {
+    let candidates = buttons(document);
+    if candidates.is_empty() {
+        return Ok(candidates);
+    }
+    let choices = document.choice_screen().choices;
+    let mut total = 0;
+    for id in &candidates {
+        let Some(choice) = choices.iter().find(|choice| &choice.id == id) else {
+            return Ok(Vec::new());
+        };
+        let text = choice_text(choice, labels);
+        if text.contains('\n') {
+            return Ok(Vec::new());
+        }
+        let text_w = engine
+            .width(Weight::Bold, m.body, &text)
+            .map_err(text_error)?
+            .ceil() as i32;
+        if text_w > column_w / 4 {
+            return Ok(Vec::new());
+        }
+        total += text_w + 4 * m.unit + m.unit + 4 * m.ring;
+    }
+    Ok(if total > column_w {
+        Vec::new()
+    } else {
+        candidates
+    })
 }
 
 struct Builder<'a, 'l> {
@@ -527,11 +580,7 @@ impl Builder<'_, '_> {
     fn row(&mut self, choice: &Choice) -> Result<(), DrawError> {
         let (m, s) = (self.m, self.s);
         let focused = choice.enabled && self.focused == Some(choice.id.as_str());
-        let text = if choice.enabled {
-            choice.label.clone()
-        } else {
-            format!("{} [{}]", choice.label, self.labels.unavailable)
-        };
+        let text = choice_text(choice, self.labels);
         let dot = m.body_line.height * 3 / 4;
         let text_x = self.x + m.unit + dot + m.unit;
         let lines = self.lines(
@@ -774,7 +823,7 @@ pub(crate) fn plan(
         return Err(DrawError::TooSmall);
     }
     let column_x = (width - column_w) / 2;
-    let buttons = buttons(document);
+    let buttons = fitting_buttons(engine, &m, labels, document, column_w)?;
     let mut builder = Builder {
         engine,
         m,
@@ -885,11 +934,7 @@ pub(crate) fn plan(
             let Some(choice) = choices.iter().find(|choice| &choice.id == id) else {
                 continue;
             };
-            let text = if choice.enabled {
-                choice.label.clone()
-            } else {
-                format!("{} [{}]", choice.label, labels.unavailable)
-            };
+            let text = choice_text(choice, labels);
             let lines = builder.lines(Weight::Bold, m.body, &text, column_w)?;
             if lines.len() != 1 {
                 return Err(DrawError::TooSmall);
