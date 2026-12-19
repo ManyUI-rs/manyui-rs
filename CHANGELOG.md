@@ -13,6 +13,7 @@
   - The buffer wipe, the blank flip and no export are `manyui-kms`'s part, still to do.
 
   Assisted-by: AI.
+- `manyui-raster`: one to three trailing choices are drawn as buttons only when they are short actions: each label on one line, at most a quarter of the column wide, and the whole row fits. Otherwise they are list rows, like every other choice, instead of refusing the frame with `TooSmall`. A question whose options are its trailing choices, such as Installer's disk question with one to three disks, is now drawn as a list at 1024 × 768 instead of falling back to the cells (KmsConsole, 2026-12-19). The goldens do not change. Assisted-by: AI.
 - `Labels` gains `separator` (MUI-049), the text that joins a label to its value: `": "` in `Labels::english()`. A French product may set `"\u{202F}: "` for a no-break space before the colon. The TUI, the line output and `manyui-raster` write it wherever they joined a label and its value with a literal `": "`:
   - fields, checks, warnings, progress amounts (line output), statuses, filters, elapsed times and masked fields;
   - the heading of untrusted text, which ends with the separator without its trailing space.
