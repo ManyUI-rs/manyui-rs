@@ -654,7 +654,9 @@ pub(crate) fn rows<'a>(
                 } => (
                     format!(
                         "{indent}{}",
-                        manyui_core::secret_entry_text_with(labels, label, *repeat, *length, *cursor)
+                        manyui_core::secret_entry_text_with(
+                            labels, label, *repeat, *length, *cursor
+                        )
                     ),
                     None,
                     RowKind::Normal,
@@ -669,12 +671,20 @@ pub(crate) fn rows<'a>(
                     (text, None, RowKind::Warning)
                 }
                 Widget::Field { label, value, .. } => (
-                    format!("{indent}{label}{}{}", labels.separator, value.display(labels)),
+                    format!(
+                        "{indent}{label}{}{}",
+                        labels.separator,
+                        value.display(labels)
+                    ),
                     None,
                     RowKind::Normal,
                 ),
                 Widget::Check { label, state, .. } => (
-                    format!("{indent}{label}{}{}", labels.separator, state.display(labels)),
+                    format!(
+                        "{indent}{label}{}{}",
+                        labels.separator,
+                        state.display(labels)
+                    ),
                     None,
                     RowKind::Normal,
                 ),
