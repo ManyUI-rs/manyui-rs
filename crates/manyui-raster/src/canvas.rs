@@ -46,13 +46,19 @@ pub(crate) struct Clip {
     pub y1: i32,
 }
 
-/// XRGB8888 pixels, row-major, no padding.
+/// XRGB8888 pixels, row-major, no padding: `width × height` pixels at
+/// `origin` in `store`.
 #[derive(Clone)]
 pub(crate) struct Canvas {
     width: u32,
     height: u32,
-    pixels: Vec<u32>,
+    store: Vec<u32>,
+    origin: usize,
 }
+
+/// Pixels per 4 KiB page.
+#[cfg(feature = "private")]
+const PAGE_PIXELS: usize = 1024;
 
 fn blend(background: u32, colour: Rgb, alpha: u8) -> u32 {
     let a = u32::from(alpha);
@@ -68,8 +74,49 @@ impl Canvas {
         Self {
             width,
             height,
-            pixels: vec![fill.value(); (width as usize) * (height as usize)],
+            store: vec![fill.value(); (width as usize) * (height as usize)],
+            origin: 0,
         }
+    }
+
+    /// A canvas whose pixels start on a 4 KiB page boundary and that owns
+    /// every page it covers ([`Self::pages`]), so that the platform can
+    /// lock them and keep them out of forks and core dumps without
+    /// touching another allocation. The store is allocated once.
+    #[cfg(feature = "private")]
+    pub fn new_paged(width: u32, height: u32, fill: Rgb) -> Self {
+        let length = (width as usize) * (height as usize);
+        let pages = length.div_ceil(PAGE_PIXELS) * PAGE_PIXELS;
+        // One page more than needed, so that an aligned window fits.
+        let mut store = vec![0; pages + PAGE_PIXELS];
+        let origin = store.as_ptr().align_offset(PAGE_PIXELS * 4);
+        assert!(origin < PAGE_PIXELS, "a page boundary within one page");
+        store[origin..origin + length].fill(fill.value());
+        Self {
+            width,
+            height,
+            store,
+            origin,
+        }
+    }
+
+    /// The whole pages under the pixels: from `origin`, a multiple of 4 KiB
+    /// long, within the store.
+    #[cfg(feature = "private")]
+    pub fn pages(&self) -> &[u32] {
+        let length = self.len().div_ceil(PAGE_PIXELS) * PAGE_PIXELS;
+        &self.store[self.origin..(self.origin + length).min(self.store.len())]
+    }
+
+    /// Overwrite the whole store, pixels and padding, with zero.
+    #[cfg(feature = "private")]
+    pub fn zeroize_store(&mut self) {
+        use zeroize::Zeroize;
+        self.store.as_mut_slice().zeroize();
+    }
+
+    fn len(&self) -> usize {
+        (self.width as usize) * (self.height as usize)
     }
 
     pub fn width(&self) -> u32 {
@@ -81,12 +128,12 @@ impl Canvas {
     }
 
     pub fn pixels(&self) -> &[u32] {
-        &self.pixels
+        &self.store[self.origin..self.origin + self.len()]
     }
 
-    #[cfg(feature = "private")]
-    pub fn pixels_mut(&mut self) -> &mut [u32] {
-        &mut self.pixels
+    fn pixels_mut(&mut self) -> &mut [u32] {
+        let (origin, length) = (self.origin, self.len());
+        &mut self.store[origin..origin + length]
     }
 
     pub fn full(&self) -> Clip {
@@ -108,7 +155,7 @@ impl Canvas {
     }
 
     pub fn clear(&mut self, colour: Rgb) {
-        self.pixels.fill(colour.value());
+        self.pixels_mut().fill(colour.value());
     }
 
     /// An opaque rectangle.
@@ -124,9 +171,10 @@ impl Canvas {
         }
         let value = colour.value();
         let stride = self.width as usize;
+        let pixels = self.pixels_mut();
         for row in y0..y1 {
             let start = row as usize * stride;
-            self.pixels[start + x0 as usize..start + x1 as usize].fill(value);
+            pixels[start + x0 as usize..start + x1 as usize].fill(value);
         }
     }
 
@@ -142,6 +190,7 @@ impl Canvas {
     ) {
         let clip = self.bounded(clip);
         let stride = self.width as usize;
+        let pixels = self.pixels_mut();
         for my in 0..height as i32 {
             let y = top + my;
             if y < clip.y0 || y >= clip.y1 {
@@ -157,10 +206,10 @@ impl Canvas {
                     continue;
                 }
                 let index = y as usize * stride + x as usize;
-                self.pixels[index] = if alpha == 255 {
+                pixels[index] = if alpha == 255 {
                     colour.value()
                 } else {
-                    blend(self.pixels[index], colour, alpha)
+                    blend(pixels[index], colour, alpha)
                 };
             }
         }
@@ -177,6 +226,7 @@ impl Canvas {
     ) {
         let clip = self.bounded(clip);
         let stride = self.width as usize;
+        let pixels = self.pixels_mut();
         for sy in 0..height as i32 {
             let y = top + sy;
             if y < clip.y0 || y >= clip.y1 {
@@ -198,12 +248,12 @@ impl Canvas {
                     continue;
                 }
                 let index = y as usize * stride + x as usize;
-                let under = self.pixels[index];
+                let under = pixels[index];
                 let keep = 255 - u32::from(a);
                 let over = |source: u8, shift: u32| {
                     (u32::from(source) + (((under >> shift) & 0xFF) * keep + 127) / 255).min(255)
                 };
-                self.pixels[index] = (over(r, 16) << 16) | (over(g, 8) << 8) | over(b, 0);
+                pixels[index] = (over(r, 16) << 16) | (over(g, 8) << 8) | over(b, 0);
             }
         }
     }
@@ -267,8 +317,8 @@ impl Canvas {
         let mut open: Option<PixelRect> = None;
         for row in 0..self.height as usize {
             let range = row * stride..(row + 1) * stride;
-            let old = &self.pixels[range.clone()];
-            let new = &source.pixels[range.clone()];
+            let old = &self.pixels()[range.clone()];
+            let new = &source.pixels()[range.clone()];
             let first = old.iter().zip(new).position(|(a, b)| a != b);
             match first {
                 Some(first) => {
@@ -287,7 +337,7 @@ impl Canvas {
                         Some(previous) => previous.union(rect),
                         None => rect,
                     });
-                    self.pixels[range].copy_from_slice(new);
+                    self.pixels_mut()[range].copy_from_slice(new);
                 }
                 None => {
                     if let Some(rect) = open.take() {

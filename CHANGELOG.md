@@ -8,7 +8,9 @@
   - `GraphicalRenderer::draw_private(gate, &PrivateView, labels, &mut PrivateFrame)` draws a notice into a `PrivateFrame` of its own. The public canvas, its scratch copy and the damage lists are untouched, and a private frame has no damage.
   - Slot text is laid out without the shaper, one glyph per character, in `Zeroizing` buffers sized before they are filled. It is limited to ASCII letters, digits, `-` and space, otherwise the frame is refused (`DrawError::PrivateText`); lines break after a space or a `-`.
   - A QR code is drawn dark on white straight from the view's matrix, at a whole number of pixels per module (at least 4) with a 4-module quiet zone. When it does not fit, its public fallback text is drawn instead.
-  - `PrivateFrame` is not `Clone`, and its `Debug` shows no pixel. It is zeroized by `wipe()` and on drop. Its pixels leave it only through `copy_to(&mut impl PrivatePixels)`, a target the platform implements. `memory()` gives its address and length, so that the platform can lock it in memory and keep it out of forks and core dumps.
+  - A notice is drawn whole or not at all: a page that would scroll is refused (`TooSmall`). The whole private alphabet is rendered into the glyph cache before the first slot, so what the cache holds does not depend on the key.
+  - `PrivateFrame` is not `Clone`, and its `Debug` shows no pixel. It is zeroized by `wipe()` and on drop, padding included. Its pixels leave it only through `copy_to(&mut impl PrivatePixels)`, a target the platform implements.
+  - Its pixels start on a 4 KiB page boundary, in pages that belong to the frame alone. `memory()` gives those whole pages, so the platform can `mlock` them and apply `MADV_DONTFORK`/`MADV_DONTDUMP` without touching another allocation; the platform SHALL do so (MUI-050). `manyui-raster` stays free of `unsafe`.
   - New `DrawError` variants: `ViewMismatch` and `PrivateText`. The public `draw` still refuses any slot.
   - The buffer wipe, the blank flip and no export are `manyui-kms`'s part, still to do.
 

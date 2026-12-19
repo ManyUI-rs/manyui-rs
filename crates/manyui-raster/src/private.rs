@@ -14,7 +14,10 @@
 //! - the QR code is painted straight from the view's module matrix, with
 //!   no other copy;
 //! - the glyph cache holds renderings of the font keyed by glyph ID, never
-//!   order or position;
+//!   order or position. The whole private alphabet is rendered before the
+//!   first slot, so that what the cache holds does not depend on the key;
+//! - a notice is drawn whole or not at all: a page that would scroll is
+//!   refused ([`DrawError::TooSmall`]);
 //! - the [`PrivateFrame`] is overwritten by [`PrivateFrame::wipe`] and on
 //!   drop. Locking it in memory and keeping it out of forks and core dumps
 //!   is the platform's ([`PrivateFrame::memory`]), as are the display and
@@ -26,7 +29,7 @@ use std::fmt;
 
 use manyui_core::{Exposed, Labels, PrivateView};
 use swash::FontRef;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::canvas::{Canvas, Clip};
 use crate::font::Weight;
@@ -74,7 +77,7 @@ impl PrivateFrame {
             return Err(DrawError::CanvasSize);
         }
         Ok(Self {
-            canvas: Canvas::new(width, height, Rgb(0, 0, 0)),
+            canvas: Canvas::new_paged(width, height, Rgb(0, 0, 0)),
         })
     }
 
@@ -93,18 +96,20 @@ impl PrivateFrame {
         );
     }
 
-    /// Overwrite every pixel with zero (volatile writes). The frame stays
-    /// allocated and can be drawn again.
+    /// Overwrite every pixel, and the padding around them, with zero
+    /// (volatile writes). The frame stays allocated and can be drawn again.
     pub fn wipe(&mut self) {
-        self.canvas.pixels_mut().zeroize();
+        self.canvas.zeroize_store();
     }
 
-    /// The frame's memory: its address and length in bytes, for the
-    /// platform to lock it (`mlock`) and keep it out of forks and core
-    /// dumps (`MADV_DONTFORK`, `MADV_DONTDUMP`). It never moves.
+    /// The whole 4 KiB pages under the frame's pixels: address and length
+    /// in bytes, both multiples of 4096. They belong to this frame alone,
+    /// so the platform SHALL lock them (`mlock`) and keep them out of forks
+    /// and core dumps (`MADV_DONTFORK`, `MADV_DONTDUMP`) without touching
+    /// another allocation (MUI-050). They never move.
     pub fn memory(&self) -> (*const u8, usize) {
-        let pixels = self.canvas.pixels();
-        (pixels.as_ptr().cast(), std::mem::size_of_val(pixels))
+        let pages = self.canvas.pages();
+        (pages.as_ptr().cast(), std::mem::size_of_val(pages))
     }
 }
 
@@ -171,8 +176,13 @@ impl GraphicalRenderer {
         let (token, ()) = gate
             .draw(|draft| -> Result<(RasterPage, ()), DrawError> {
                 let document = draft.document();
+                warm_alphabet(&mut self.engine, self.look.metrics.heading);
                 let (sizes, blocks) = self.lay_out_slots(view)?;
                 let (plan, page) = self.lay_out(draft.controller(), labels, document, &sizes)?;
+                // The key and its QR code are shown whole, never in part.
+                if page.max_offset > 0 {
+                    return Err(DrawError::TooSmall);
+                }
                 // From here on the frame no longer holds the pending one.
                 draft.before_writing();
                 let canvas = &mut frame.canvas;
@@ -279,6 +289,22 @@ impl GraphicalRenderer {
 /// Whether `c` may be drawn as private text.
 fn private_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '-' || c == ' '
+}
+
+/// Render every character private text may hold, so that the glyph cache
+/// holds the same renderings whatever the key.
+fn warm_alphabet(engine: &mut TextEngine, size: u16) {
+    let charmap = engine.font(Weight::Bold).charmap();
+    let alphabet = ('a'..='z')
+        .chain('A'..='Z')
+        .chain('0'..='9')
+        .chain(['-', ' ']);
+    for c in alphabet {
+        let id = charmap.map(c);
+        if id != 0 {
+            engine.glyph(Weight::Bold, size, id);
+        }
+    }
 }
 
 /// Lay private text out in bold at `size`, without the shaper: one glyph
@@ -601,6 +627,55 @@ mod tests {
     }
 
     #[test]
+    fn a_notice_that_would_scroll_is_refused() {
+        let mut renderer = GraphicalRenderer::new(
+            Fonts::noto_sans().unwrap(),
+            Style::light(),
+            WIDTH,
+            360,
+            None,
+        )
+        .unwrap();
+        let view = notice(Some(matrix()), KEY);
+        let mut gate = ControllerGate::new(view.document().clone()).unwrap();
+        let mut frame = PrivateFrame::new(WIDTH, 360).unwrap();
+        let before = frame.canvas.pixels().to_vec();
+        assert_eq!(
+            renderer.draw_private(&mut gate, &view, &Labels::english(), &mut frame),
+            Err(DrawError::TooSmall)
+        );
+        assert_eq!(frame.canvas.pixels(), before.as_slice());
+    }
+
+    #[test]
+    fn the_glyph_cache_does_not_depend_on_the_key() {
+        let mut cached = Vec::new();
+        for key in ["cccc-cccc", "bdef-ghij-klnr-tuvc"] {
+            let mut renderer = renderer();
+            let view = notice(None, key);
+            let mut gate = ControllerGate::new(view.document().clone()).unwrap();
+            let mut frame = PrivateFrame::new(WIDTH, HEIGHT).unwrap();
+            let _token = renderer
+                .draw_private(&mut gate, &view, &Labels::english(), &mut frame)
+                .unwrap();
+            cached.push(renderer.engine.cached());
+        }
+        assert_eq!(cached[0], cached[1]);
+    }
+
+    #[test]
+    fn the_frame_owns_whole_pages() {
+        for (width, height) in [(WIDTH, HEIGHT), (3, 5), (1024, 1)] {
+            let frame = PrivateFrame::new(width, height).unwrap();
+            let (address, length) = frame.memory();
+            assert_eq!(address as usize % 4096, 0);
+            assert_eq!(length % 4096, 0);
+            assert!(length >= width as usize * height as usize * 4);
+            assert_eq!(frame.canvas.pixels().as_ptr().cast::<u8>(), address);
+        }
+    }
+
+    #[test]
     fn a_long_key_breaks_after_its_groups() {
         let engine = TextEngine::new(Fonts::noto_sans().unwrap());
         let key = "cbdefghi-".repeat(12);
@@ -651,7 +726,7 @@ mod tests {
         assert!(frame.canvas.pixels().iter().any(|pixel| *pixel != 0));
         let (address, length) = frame.memory();
         assert!(!address.is_null());
-        assert_eq!(length, WIDTH as usize * HEIGHT as usize * 4);
+        assert_eq!(length, (WIDTH as usize * HEIGHT as usize * 4).div_ceil(4096) * 4096);
         frame.wipe();
         assert!(frame.canvas.pixels().iter().all(|pixel| *pixel == 0));
         assert_eq!(

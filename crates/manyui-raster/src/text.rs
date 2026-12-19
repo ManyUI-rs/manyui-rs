@@ -135,6 +135,18 @@ impl TextEngine {
         self.fonts.get(weight)
     }
 
+    /// What the glyph cache holds: weight, size and glyph ID, sorted.
+    #[cfg(all(test, feature = "private"))]
+    pub fn cached(&self) -> Vec<(bool, u16, u16)> {
+        let mut keys: Vec<(bool, u16, u16)> = self
+            .cache
+            .keys()
+            .map(|key| (key.weight == Weight::Bold, key.size, key.id))
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
     pub fn metrics(&self, weight: Weight, size: u16) -> LineMetrics {
         let metrics = self.fonts.get(weight).metrics(&[]).scale(f32::from(size));
         let ascent = metrics.ascent.ceil() as i32;
