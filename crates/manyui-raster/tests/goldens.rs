@@ -1,6 +1,7 @@
 //! Golden images: installer-like screens at the reference display (1280 ×
 //! 800, virtio-gpu's default mode under QEMU) in light and dark, and at
-//! 1024 × 768 and 1920 × 1080 in light. Pixels are compared exactly.
+//! 1024 × 768 and 1920 × 1080 in light, and two screens with a narrow
+//! no-break space before the colon (MUI-049). Pixels are compared exactly.
 //!
 //! The schemes are the built-in light and dark ones: they are not any
 //! product's look, which comes from its brand style.
@@ -35,6 +36,14 @@ const FRENCH: Labels<'static> = Labels {
     character: "caractère",
     characters: "caractères",
     cleared: "tout effacé",
+    // A plain colon keeps this output unchanged (MUI-049).
+    separator: ": ",
+};
+
+/// French typography: a narrow no-break space before the colon (MUI-049).
+const FRENCH_NNBSP: Labels<'static> = Labels {
+    separator: "\u{202F}: ",
+    ..FRENCH
 };
 
 fn text(id: &str, text: &str) -> Widget {
@@ -294,17 +303,21 @@ fn screens_match_their_golden_images() {
     // A neutral test logo, not any product's.
     let mut logo = product.clone();
     logo.logo_svg = Some(LOGO.as_bytes().to_vec());
+    let all: &[&str] = &[];
     let cases = [
-        ("light", product.clone(), 1280, 800, None),
-        ("dark", dark, 1280, 800, None),
-        ("light", product.clone(), 1024, 768, None),
-        ("light", product, 1920, 1080, None),
-        ("logo-light", logo, 1280, 800, Some("plan")),
+        ("light", product.clone(), 1280, 800, all, FRENCH),
+        ("dark", dark, 1280, 800, all, FRENCH),
+        ("light", product.clone(), 1024, 768, all, FRENCH),
+        ("light", product.clone(), 1920, 1080, all, FRENCH),
+        ("logo-light", logo, 1280, 800, &["plan"], FRENCH),
+        // The screens with a check and an elapsed time, whose labels meet
+        // their values.
+        ("nnbsp-light", product, 1280, 800, &["plan", "running"], FRENCH_NNBSP),
     ];
     let mut failures = Vec::new();
-    for (scheme, style, width, height, only) in cases {
+    for (scheme, style, width, height, only, labels) in cases {
         for (name, screen) in screens() {
-            if only.is_some_and(|only| only != name) {
+            if !only.is_empty() && !only.contains(&name) {
                 continue;
             }
             let mut renderer = GraphicalRenderer::new(
@@ -317,7 +330,7 @@ fn screens_match_their_golden_images() {
             .unwrap();
             let mut gate = ControllerGate::new(screen).unwrap();
             let token = renderer
-                .draw(&mut gate, &FRENCH)
+                .draw(&mut gate, &labels)
                 .unwrap_or_else(|error| panic!("{name} {width}x{height}: {error:?}"));
             gate.presented(token).unwrap();
             let (w, h, rgb) = png_bytes(&renderer);

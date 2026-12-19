@@ -31,6 +31,8 @@ fn main() {
         character: "caractère",
         characters: "caractères",
         cleared: "tout effacé",
+        // A plain colon keeps this output unchanged (MUI-049).
+        separator: ": ",
     };
     let doc = Document::new(
         "disk".into(),

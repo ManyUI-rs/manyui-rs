@@ -468,7 +468,11 @@ pub(crate) fn rows<'a>(
         // pass for the product's text.
         if let Widget::Untrusted { label, lines, .. } = entry.widget {
             result.push(Row {
-                text: presentation.text(&format!("{indent}{label} ({}):", labels.untrusted)),
+                text: presentation.text(&format!(
+                    "{indent}{label} ({}){}",
+                    labels.untrusted,
+                    labels.separator.trim_end()
+                )),
                 choice: None,
                 item: None,
                 kind: RowKind::Normal,
@@ -620,7 +624,7 @@ pub(crate) fn rows<'a>(
                 } => (
                     format!(
                         "{indent}{}",
-                        manyui_core::filter_text(label, options, selected.as_deref())
+                        manyui_core::filter_text_with(labels, label, options, selected.as_deref())
                     ),
                     None,
                     RowKind::Normal,
@@ -650,7 +654,7 @@ pub(crate) fn rows<'a>(
                 } => (
                     format!(
                         "{indent}{}",
-                        manyui_core::secret_entry_text(label, *repeat, *length, *cursor)
+                        manyui_core::secret_entry_text_with(labels, label, *repeat, *length, *cursor)
                     ),
                     None,
                     RowKind::Normal,
@@ -660,17 +664,17 @@ pub(crate) fn rows<'a>(
                     let text = if labels.warning.is_empty() {
                         format!("{indent}{text}")
                     } else {
-                        format!("{indent}{}: {text}", labels.warning)
+                        format!("{indent}{}{}{text}", labels.warning, labels.separator)
                     };
                     (text, None, RowKind::Warning)
                 }
                 Widget::Field { label, value, .. } => (
-                    format!("{indent}{label}: {}", value.display(labels)),
+                    format!("{indent}{label}{}{}", labels.separator, value.display(labels)),
                     None,
                     RowKind::Normal,
                 ),
                 Widget::Check { label, state, .. } => (
-                    format!("{indent}{label}: {}", state.display(labels)),
+                    format!("{indent}{label}{}{}", labels.separator, state.display(labels)),
                     None,
                     RowKind::Normal,
                 ),
@@ -693,7 +697,7 @@ pub(crate) fn rows<'a>(
                 } => (
                     format!(
                         "{indent}{}",
-                        manyui_core::elapsed_text(label, *seconds, *running, *frame)
+                        manyui_core::elapsed_text_with(labels, label, *seconds, *running, *frame)
                     ),
                     None,
                     RowKind::Normal,

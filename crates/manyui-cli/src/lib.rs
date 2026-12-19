@@ -232,6 +232,9 @@ fn lay_out<'v>(
             Err(DocumentRenderError::UnsupportedControl)
         }
     }
+    // The separator joins every label to its value, through the shared
+    // text functions too (MUI-049).
+    single(labels.separator)?;
     let mut lines = Vec::new();
     let push = |text: String, choice: bool, lines: &mut Vec<Out<'v>>| {
         lines.push(Out::Line { text, choice });
@@ -296,28 +299,35 @@ fn lay_out<'v>(
                 cursor,
                 ..
             } => {
-                let text = manyui_core::secret_entry_text(label, *repeat, *length, *cursor);
+                let text =
+                    manyui_core::secret_entry_text_with(labels, label, *repeat, *length, *cursor);
                 paragraph(&indent, "", &text, footer, &mut lines)?
             }
             Widget::Warning { text, .. } => {
                 let prefix = if labels.warning.is_empty() {
                     String::new()
                 } else {
-                    format!("{}: ", single(labels.warning)?)
+                    format!("{}{}", single(labels.warning)?, single(labels.separator)?)
                 };
                 paragraph(&indent, &prefix, text, footer, &mut lines)?
             }
             Widget::Field { label, value, .. } => push(
                 format!(
-                    "{indent}{}: {}",
+                    "{indent}{}{}{}",
                     single(label)?,
+                    single(labels.separator)?,
                     single(value.display(labels))?
                 ),
                 false,
                 &mut lines,
             ),
             Widget::Check { label, state, .. } => push(
-                format!("{indent}{}: {}", single(label)?, state.display(labels)),
+                format!(
+                    "{indent}{}{}{}",
+                    single(label)?,
+                    single(labels.separator)?,
+                    state.display(labels)
+                ),
                 false,
                 &mut lines,
             ),
@@ -335,7 +345,11 @@ fn lay_out<'v>(
                 let text = if label.is_empty() {
                     format!("{indent}{amount}")
                 } else {
-                    format!("{indent}{}: {amount}", single(label)?)
+                    format!(
+                        "{indent}{}{}{amount}",
+                        single(label)?,
+                        single(labels.separator)?
+                    )
                 };
                 push(text, false, &mut lines)
             }
@@ -353,7 +367,13 @@ fn lay_out<'v>(
             } => push(
                 format!(
                     "{indent}{}",
-                    manyui_core::elapsed_text(single(label)?, *seconds, *running, *frame)
+                    manyui_core::elapsed_text_with(
+                        labels,
+                        single(label)?,
+                        *seconds,
+                        *running,
+                        *frame,
+                    )
                 ),
                 false,
                 &mut lines,
@@ -428,7 +448,7 @@ fn lay_out<'v>(
                 push(
                     format!(
                         "{indent}{}",
-                        manyui_core::filter_text(label, options, selected.as_deref())
+                        manyui_core::filter_text_with(labels, label, options, selected.as_deref())
                     ),
                     false,
                     &mut lines,
@@ -455,9 +475,10 @@ fn lay_out<'v>(
             } => {
                 push(
                     format!(
-                        "{indent}{} ({}):",
+                        "{indent}{} ({}){}",
                         single(label)?,
-                        single(labels.untrusted)?
+                        single(labels.untrusted)?,
+                        single(labels.separator)?.trim_end()
                     ),
                     false,
                     &mut lines,
@@ -1413,6 +1434,96 @@ mod tests {
     }
 
     #[test]
+    fn the_separator_joins_every_label_to_its_value() {
+        // A marker separator (MUI-049): it appears wherever a label meets
+        // its value, and no `": "` is left.
+        let labels = Labels {
+            separator: " => ",
+            ..Labels::english()
+        };
+        let doc = Document::new(
+            "s".into(),
+            "Title".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Field {
+                        id: "f".into(),
+                        label: "Disk".into(),
+                        value: FieldValue::Known("sda".into()),
+                    },
+                    Widget::Check {
+                        id: "c".into(),
+                        label: "Network".into(),
+                        state: CheckState::Passed,
+                    },
+                    Widget::Warning {
+                        id: "w".into(),
+                        text: "Erases".into(),
+                    },
+                    Widget::Progress {
+                        id: "g".into(),
+                        label: "Copy".into(),
+                        done: 1,
+                        total: Some(2),
+                        unit: None,
+                    },
+                    Widget::Status {
+                        id: "s".into(),
+                        label: "Phase".into(),
+                        value: "Ready".into(),
+                        tone: manyui_core::StatusTone::Neutral,
+                    },
+                    Widget::Elapsed {
+                        id: "e".into(),
+                        label: "Time".into(),
+                        seconds: 65,
+                        running: false,
+                        frame: 0,
+                    },
+                    Widget::SecretEntry {
+                        id: "p".into(),
+                        label: "Passphrase".into(),
+                        repeat: None,
+                        length: 3,
+                        cursor: false,
+                    },
+                    Widget::Untrusted {
+                        id: "u".into(),
+                        label: "Log".into(),
+                        lines: vec!["x".into()],
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        let text = render_document_with_labels(&doc, &labels).unwrap();
+        for joined in [
+            "Disk => sda",
+            "Network => passed",
+            "Warning => Erases",
+            "Copy => ",
+            "Phase => Ready",
+            "Time => 1:05",
+            "Passphrase => ***",
+            "Log (unverified) =>\n",
+        ] {
+            assert!(text.contains(joined), "{joined}\n{text}");
+        }
+        assert!(!text.contains(": "), "{text}");
+        // A separator is one line of printable text.
+        let broken = Labels {
+            separator: ":\n",
+            ..Labels::english()
+        };
+        assert_eq!(
+            render_document_with_labels(&doc, &broken),
+            Err(DocumentRenderError::UnsupportedControl)
+        );
+    }
+
+    #[test]
     fn information_states_are_distinct_and_localizable() {
         let labels = Labels {
             unknown: "inconnu",
@@ -1433,6 +1544,8 @@ mod tests {
             character: "caractère",
             characters: "caractères",
             cleared: "tout effacé",
+            // A plain colon keeps this output unchanged (MUI-049).
+            separator: ": ",
         };
         let doc = Document::new(
             "s".into(),

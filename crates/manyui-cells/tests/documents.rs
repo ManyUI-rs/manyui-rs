@@ -26,6 +26,8 @@ const FRENCH: Labels<'static> = Labels {
     character: "caractère",
     characters: "caractères",
     cleared: "tout effacé",
+    // A plain colon keeps this output unchanged (MUI-049).
+    separator: ": ",
 };
 
 /// QEMU's default VGA mode.
