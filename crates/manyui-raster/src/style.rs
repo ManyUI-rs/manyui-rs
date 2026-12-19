@@ -233,7 +233,10 @@ mod tests {
         scheme.accent = Rgb(0, 150, 200);
         scheme.on_accent = Rgb(0, 0, 0);
         let contrast = scheme.accent.contrast(scheme.background);
-        assert!((MARK_CONTRAST..TEXT_CONTRAST).contains(&contrast), "{contrast}");
+        assert!(
+            (MARK_CONTRAST..TEXT_CONTRAST).contains(&contrast),
+            "{contrast}"
+        );
         assert!(!scheme.passes());
         let fixed = scheme.accessible();
         assert!(fixed.passes());
