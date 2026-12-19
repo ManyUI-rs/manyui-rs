@@ -147,12 +147,11 @@ pub(crate) enum Op {
     Logo { x: i32, y: i32 },
     /// Room for the content of slot `index` of the private draw (MUI-050):
     /// geometry only, never the content. A public draw paints nothing here.
+    #[cfg_attr(not(feature = "private"), allow(dead_code))]
     Slot {
         index: usize,
         x: i32,
         y: i32,
-        w: i32,
-        h: i32,
     },
     Text {
         x: i32,
@@ -474,8 +473,6 @@ impl Builder<'_, '_> {
                     index,
                     x,
                     y: self.y,
-                    w: slot.w,
-                    h: slot.h,
                 });
                 self.y += slot.h + self.m.unit;
             }

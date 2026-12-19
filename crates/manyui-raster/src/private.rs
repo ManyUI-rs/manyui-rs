@@ -239,7 +239,9 @@ impl GraphicalRenderer {
                 Exposed::Matrix {
                     width, fallback, ..
                 } => {
-                    let side = i32::try_from(width).unwrap_or(i32::MAX).saturating_add(2 * QUIET);
+                    let side = i32::try_from(width)
+                        .unwrap_or(i32::MAX)
+                        .saturating_add(2 * QUIET);
                     let module = (column_w / side).min(m.unit);
                     if module >= MIN_MODULE {
                         let w = side * module;
@@ -498,8 +500,14 @@ mod tests {
     }
 
     fn renderer() -> GraphicalRenderer {
-        GraphicalRenderer::new(Fonts::noto_sans().unwrap(), Style::light(), WIDTH, HEIGHT, None)
-            .unwrap()
+        GraphicalRenderer::new(
+            Fonts::noto_sans().unwrap(),
+            Style::light(),
+            WIDTH,
+            HEIGHT,
+            None,
+        )
+        .unwrap()
     }
 
     fn black(pixels: &[u32]) -> usize {
@@ -542,7 +550,7 @@ mod tests {
         let view = notice(Some((width, modules)), KEY);
         let mut gate = ControllerGate::new(view.document().clone()).unwrap();
         let mut frame = PrivateFrame::new(WIDTH, HEIGHT).unwrap();
-        renderer
+        let _token = renderer
             .draw_private(&mut gate, &view, &Labels::english(), &mut frame)
             .unwrap();
         let mut target = Target(Vec::new());
@@ -567,7 +575,7 @@ mod tests {
         let view = notice(Some((width, vec![true; width * width])), KEY);
         let mut gate = ControllerGate::new(view.document().clone()).unwrap();
         let mut frame = PrivateFrame::new(WIDTH, HEIGHT).unwrap();
-        renderer
+        let _token = renderer
             .draw_private(&mut gate, &view, &Labels::english(), &mut frame)
             .unwrap();
         let mut target = Target(Vec::new());
@@ -637,7 +645,7 @@ mod tests {
         let view = notice(Some(matrix()), KEY);
         let mut gate = ControllerGate::new(view.document().clone()).unwrap();
         let mut frame = PrivateFrame::new(WIDTH, HEIGHT).unwrap();
-        renderer
+        let _token = renderer
             .draw_private(&mut gate, &view, &Labels::english(), &mut frame)
             .unwrap();
         assert!(frame.canvas.pixels().iter().any(|pixel| *pixel != 0));
@@ -660,7 +668,7 @@ mod tests {
         for _ in 0..2 {
             let mut gate = ControllerGate::new(view.document().clone()).unwrap();
             let mut frame = PrivateFrame::new(WIDTH, HEIGHT).unwrap();
-            renderer
+            let _token = renderer
                 .draw_private(&mut gate, &view, &Labels::english(), &mut frame)
                 .unwrap();
             frames.push(frame.canvas.pixels().to_vec());

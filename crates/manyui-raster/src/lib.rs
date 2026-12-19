@@ -66,9 +66,9 @@ pub use controller::{RasterController, RasterKey, RasterOutcome, RasterPage};
 pub use font::{FontError, Fonts, Weight, NOTO_SANS_NOTICE, NOTO_SANS_VERSION};
 pub use layout::Scale;
 pub use logo::MAX_LOGO_BYTES;
+pub use manyui_gate::{FrameToken, GateError};
 #[cfg(feature = "private")]
 pub use private::{PrivateFrame, PrivatePixels};
-pub use manyui_gate::{FrameToken, GateError};
 pub use style::{Rgb, Scheme, Style, MARK_CONTRAST, TEXT_CONTRAST};
 
 use manyui_core::{Document, Labels, Widget};
@@ -371,8 +371,8 @@ fn paint_plan(
             .max(i64::from(m.unit)) as i32;
         let thumb_y = plan.area.0
             + m.unit
-            + ((i64::from(track_h - thumb_h) * i64::from(page.offset))
-                / i64::from(page.max_offset)) as i32;
+            + ((i64::from(track_h - thumb_h) * i64::from(page.offset)) / i64::from(page.max_offset))
+                as i32;
         let x = (plan.column.0 + plan.column.1 + m.unit).min(canvas.width() as i32 - m.unit);
         let full = canvas.full();
         canvas.round_rect(
