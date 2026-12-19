@@ -175,6 +175,7 @@ name = "manyui-cells"
 version = "0.1.0"
 dependencies = [
  "manyui-core",
+ "manyui-gate",
  "manyui-tui",
  "ratatui",
  "unicode-width 0.2.0",
@@ -195,6 +196,13 @@ name = "manyui-core"
 version = "0.1.0"
 dependencies = [
  "zeroize",
+]
+
+[[package]]
+name = "manyui-gate"
+version = "0.1.0"
+dependencies = [
+ "manyui-core",
 ]
 
 [[package]]

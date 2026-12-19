@@ -2,7 +2,8 @@
 //! record, such as a run log or a note, escaped totally and visibly, the
 //! same way in every adapter.
 
-/// The Unicode version of [`FORMAT_RANGES`].
+/// The Unicode version of the Cf, Zl and Zp ranges that untrusted text
+/// escapes.
 pub const UNTRUSTED_UNICODE_VERSION: &str = "15.0.0";
 
 /// Characters of categories Cf, Zl and Zp in Unicode 15.0.0, as inclusive

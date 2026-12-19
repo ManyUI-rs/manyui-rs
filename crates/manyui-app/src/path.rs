@@ -8,7 +8,7 @@ pub const PATH_BYTES: usize = 4096;
 /// Why a path, a query or an API base was refused. Names no content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathError {
-    /// Empty, longer than [`PATH_BYTES`], or not starting with one `/`.
+    /// Empty, longer than 4096 bytes (`PATH_BYTES`), or not starting with one `/`.
     Shape,
     /// A scheme or an authority (`//`): a path is always relative to the
     /// API base.
