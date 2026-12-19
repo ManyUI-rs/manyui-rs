@@ -44,7 +44,8 @@ pub struct Scheme {
     pub surface: Rgb,
     pub text: Rgb,
     pub muted: Rgb,
-    /// Focused rows and buttons, progress.
+    /// Focused rows and buttons, progress, links (text: checked at
+    /// [`TEXT_CONTRAST`] against the background).
     pub accent: Rgb,
     /// Text on the accent.
     pub on_accent: Rgb,
@@ -98,11 +99,15 @@ impl Scheme {
             + text(self.muted, self.background)
             + text(self.muted, self.surface)
             + text(self.on_accent, self.accent)
+            // Links are text in the accent.
+            + text(self.accent, self.background)
             + mark(self.focus, self.background)
-            + mark(self.accent, self.background)
+            // Marks in the footer and the progress bar's fill.
+            + mark(self.accent, self.surface)
             + mark(self.warning, self.background)
             + mark(self.warning, self.surface)
             + mark(self.error, self.background)
+            + mark(self.error, self.surface)
             + mark(self.muted, self.background)
     }
 
@@ -139,7 +144,8 @@ impl Scheme {
             }
         }
         if s.on_accent.contrast(s.accent) < TEXT_CONTRAST
-            || s.accent.contrast(s.background) < MARK_CONTRAST
+            || s.accent.contrast(s.background) < TEXT_CONTRAST
+            || s.accent.contrast(s.surface) < MARK_CONTRAST
         {
             s.accent = fallback.accent;
             s.on_accent = fallback.on_accent;
@@ -152,7 +158,9 @@ impl Scheme {
         {
             s.warning = fallback.warning;
         }
-        if s.error.contrast(s.background) < MARK_CONTRAST {
+        if s.error.contrast(s.background) < MARK_CONTRAST
+            || s.error.contrast(s.surface) < MARK_CONTRAST
+        {
             s.error = fallback.error;
         }
         if s.passes() {
@@ -216,6 +224,20 @@ mod tests {
         assert_eq!(fixed.text, Scheme::light().text);
         // A brand accent that passes is kept.
         assert_eq!(fixed.accent, Rgb(120, 0, 120));
+    }
+
+    #[test]
+    fn an_accent_too_light_for_link_text_is_replaced() {
+        // 3:1 is enough for a mark but not for a link drawn in the accent.
+        let mut scheme = Scheme::light();
+        scheme.accent = Rgb(0, 150, 200);
+        scheme.on_accent = Rgb(0, 0, 0);
+        let contrast = scheme.accent.contrast(scheme.background);
+        assert!((MARK_CONTRAST..TEXT_CONTRAST).contains(&contrast), "{contrast}");
+        assert!(!scheme.passes());
+        let fixed = scheme.accessible();
+        assert!(fixed.passes());
+        assert_eq!(fixed.accent, Scheme::light().accent);
     }
 
     #[test]
