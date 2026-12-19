@@ -425,6 +425,8 @@ mod tests {
             character: "caractère",
             characters: "caractères",
             cleared: "tout effacé",
+            // A plain colon keeps this output unchanged (MUI-049).
+            separator: ": ",
         };
         let doc = Document::new(
             "screen".into(),
@@ -458,6 +460,89 @@ mod tests {
         let check: String = (0..40).map(|x| buffer[(x, 3)].symbol()).collect();
         assert!(revision.contains("Révision: inconnu"), "{revision}");
         assert!(check.contains("Vérification: ignoré"), "{check}");
+    }
+
+    #[test]
+    fn the_separator_joins_every_label_to_its_value() {
+        // A marker separator (MUI-049): it appears wherever a label meets
+        // its value, and no other colon is written but the time's.
+        let labels = Labels {
+            separator: " => ",
+            ..Labels::english()
+        };
+        let doc = Document::new(
+            "screen".into(),
+            "Title".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Field {
+                        id: "f".into(),
+                        label: "Disk".into(),
+                        value: FieldValue::Known("sda".into()),
+                    },
+                    Widget::Check {
+                        id: "c".into(),
+                        label: "Network".into(),
+                        state: CheckState::Passed,
+                    },
+                    Widget::Warning {
+                        id: "w".into(),
+                        text: "Erases".into(),
+                    },
+                    Widget::Status {
+                        id: "s".into(),
+                        label: "Phase".into(),
+                        value: "Ready".into(),
+                        tone: manyui_core::StatusTone::Neutral,
+                    },
+                    Widget::Elapsed {
+                        id: "e".into(),
+                        label: "Time".into(),
+                        seconds: 65,
+                        running: false,
+                        frame: 0,
+                    },
+                    Widget::SecretEntry {
+                        id: "p".into(),
+                        label: "Passphrase".into(),
+                        repeat: None,
+                        length: 3,
+                        cursor: false,
+                    },
+                    Widget::Untrusted {
+                        id: "u".into(),
+                        label: "Log".into(),
+                        lines: vec!["x".into()],
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_document_with_labels(frame, frame.area(), &doc, None, &labels).unwrap()
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..16)
+            .map(|y| (0..60).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect();
+        let screen = rows.join("\n");
+        for joined in [
+            "Disk => sda",
+            "Network => passed",
+            "Warning => Erases",
+            "Phase => Ready",
+            "Time => 1:05",
+            "Passphrase => ***",
+            "Log (unverified) =>",
+        ] {
+            assert!(screen.contains(joined), "{joined}\n{screen}");
+        }
+        assert!(!screen.contains(": "), "{screen}");
     }
 
     #[test]

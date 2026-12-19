@@ -57,6 +57,11 @@ pub struct Labels<'a> {
     pub characters: &'a str,
     /// Speech: a masked field emptied at once.
     pub cleared: &'a str,
+    /// What joins a label to its value, and ends a heading that introduces
+    /// values (MUI-049): `": "` in English; a French product may put a
+    /// no-break space before the colon (`"\u{202F}: "`). A heading at the
+    /// end of a line drops its trailing whitespace.
+    pub separator: &'a str,
 }
 
 impl Labels<'static> {
@@ -80,6 +85,7 @@ impl Labels<'static> {
             character: "character",
             characters: "characters",
             cleared: "all cleared",
+            separator: ": ",
         }
     }
 }
@@ -338,6 +344,28 @@ pub fn secret_entry_text(
     length: u32,
     cursor: bool,
 ) -> String {
+    secret_entry_joined(": ", label, repeat, length, cursor)
+}
+
+/// [`secret_entry_text`] with `labels.separator` after the label
+/// (MUI-049).
+pub fn secret_entry_text_with(
+    labels: &Labels<'_>,
+    label: &str,
+    repeat: Option<SecretRepeat>,
+    length: u32,
+    cursor: bool,
+) -> String {
+    secret_entry_joined(labels.separator, label, repeat, length, cursor)
+}
+
+fn secret_entry_joined(
+    separator: &str,
+    label: &str,
+    repeat: Option<SecretRepeat>,
+    length: u32,
+    cursor: bool,
+) -> String {
     let mut text = String::new();
     if !label.is_empty() {
         text.push_str(label);
@@ -346,7 +374,7 @@ pub fn secret_entry_text(
             Some(SecretRepeat::First) => " (1/2)",
             Some(SecretRepeat::Second) => " (2/2)",
         });
-        text.push_str(": ");
+        text.push_str(separator);
     }
     let drawn = length.min(SECRET_MASK_DRAWN) as usize;
     text.extend(std::iter::repeat_n('*', drawn));
@@ -394,11 +422,13 @@ impl StatusTone {
     }
 }
 
-/// `label: value`, then the tone's mark in parentheses if it has one.
+/// `label: value` (with `labels.separator`, MUI-049), then the tone's mark
+/// in parentheses if it has one.
 pub fn status_text(label: &str, value: &str, tone: StatusTone, labels: &Labels<'_>) -> String {
+    let separator = labels.separator;
     match tone.mark(labels) {
-        Some(mark) => format!("{label}: {value} ({mark})"),
-        None => format!("{label}: {value}"),
+        Some(mark) => format!("{label}{separator}{value} ({mark})"),
+        None => format!("{label}{separator}{value}"),
     }
 }
 
@@ -413,6 +443,25 @@ pub fn link_text(label: &str, target: &LinkTarget) -> String {
 /// A filter as text: `label: [ ] All  [x] Drain`, the chosen option marked
 /// `[x]`.
 pub fn filter_text(label: &str, options: &[FilterOption], selected: Option<&str>) -> String {
+    filter_joined(": ", label, options, selected)
+}
+
+/// [`filter_text`] with `labels.separator` after the label (MUI-049).
+pub fn filter_text_with(
+    labels: &Labels<'_>,
+    label: &str,
+    options: &[FilterOption],
+    selected: Option<&str>,
+) -> String {
+    filter_joined(labels.separator, label, options, selected)
+}
+
+fn filter_joined(
+    separator: &str,
+    label: &str,
+    options: &[FilterOption],
+    selected: Option<&str>,
+) -> String {
     let shown: Vec<String> = options
         .iter()
         .map(|option| {
@@ -424,7 +473,7 @@ pub fn filter_text(label: &str, options: &[FilterOption], selected: Option<&str>
             format!("{mark} {}", option.label)
         })
         .collect();
-    format!("{label}: {}", shown.join("  "))
+    format!("{label}{separator}{}", shown.join("  "))
 }
 
 /// A pager as text: `< label >`, with `<` only when there is a previous
@@ -484,7 +533,23 @@ impl StepState {
 /// The text of an elapsed time, as `label: m:ss`, preceded by an activity
 /// indicator (`| / - \`, chosen by `frame`) while running.
 pub fn elapsed_text(label: &str, seconds: u64, running: bool, frame: u8) -> String {
-    let time = format!("{label}: {}:{:02}", seconds / 60, seconds % 60);
+    elapsed_joined(": ", label, seconds, running, frame)
+}
+
+/// [`elapsed_text`] with `labels.separator` after the label (MUI-049). The
+/// colon inside the time is not a separator.
+pub fn elapsed_text_with(
+    labels: &Labels<'_>,
+    label: &str,
+    seconds: u64,
+    running: bool,
+    frame: u8,
+) -> String {
+    elapsed_joined(labels.separator, label, seconds, running, frame)
+}
+
+fn elapsed_joined(separator: &str, label: &str, seconds: u64, running: bool, frame: u8) -> String {
+    let time = format!("{label}{separator}{}:{:02}", seconds / 60, seconds % 60);
     if running {
         let spinner = ['|', '/', '-', '\\'][usize::from(frame % 4)];
         format!("{spinner} {time}")
@@ -1470,6 +1535,64 @@ mod console_widgets {
         assert_eq!(
             status_text("Phase", "Ready", StatusTone::Positive, &labels),
             "Phase: Ready"
+        );
+    }
+}
+
+#[cfg(test)]
+mod separator_tests {
+    use super::*;
+
+    #[test]
+    fn english_keeps_the_colon_and_the_old_functions_agree() {
+        let labels = Labels::english();
+        assert_eq!(labels.separator, ": ");
+        let options = [FilterOption {
+            id: "all".into(),
+            label: "All".into(),
+        }];
+        assert_eq!(
+            secret_entry_text_with(&labels, "Passphrase", Some(SecretRepeat::First), 2, true),
+            secret_entry_text("Passphrase", Some(SecretRepeat::First), 2, true)
+        );
+        assert_eq!(
+            filter_text_with(&labels, "Show", &options, Some("all")),
+            filter_text("Show", &options, Some("all"))
+        );
+        assert_eq!(
+            elapsed_text_with(&labels, "Time", 65, true, 1),
+            elapsed_text("Time", 65, true, 1)
+        );
+    }
+
+    #[test]
+    fn a_french_separator_is_used_wherever_a_label_meets_its_value() {
+        let labels = Labels {
+            separator: "\u{202F}: ",
+            ..Labels::english()
+        };
+        let options = [FilterOption {
+            id: "all".into(),
+            label: "Tous".into(),
+        }];
+        assert_eq!(
+            status_text("Phase", "Prête", StatusTone::Caution, &labels),
+            "Phase\u{202F}: Prête (caution)"
+        );
+        assert_eq!(
+            secret_entry_text_with(&labels, "Phrase", Some(SecretRepeat::Second), 2, true),
+            "Phrase (2/2)\u{202F}: **_"
+        );
+        // Without a label, no separator.
+        assert_eq!(secret_entry_text_with(&labels, "", None, 2, false), "**");
+        assert_eq!(
+            filter_text_with(&labels, "Afficher", &options, None),
+            "Afficher\u{202F}: [ ] Tous"
+        );
+        // The colon inside the time is not a separator.
+        assert_eq!(
+            elapsed_text_with(&labels, "Durée", 65, false, 0),
+            "Durée\u{202F}: 1:05"
         );
     }
 }

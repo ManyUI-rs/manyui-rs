@@ -7,7 +7,7 @@
 //! the footer; other choices are list rows (design, section 6.3).
 
 use manyui_core::{
-    elapsed_text, escape_untrusted, filter_text, link_text, pager_text, progress_amount,
+    elapsed_text_with, escape_untrusted, filter_text_with, link_text, pager_text, progress_amount,
     status_text, CheckState, Choice, Document, Labels, SecretRepeat, StepState, Widget,
 };
 
@@ -348,7 +348,8 @@ impl Builder<'_, '_> {
                     CheckState::Skipped => (MarkKind::Dash, s.muted),
                     CheckState::Pending => (MarkKind::Ring, s.muted),
                 };
-                self.marked(kind, colour, &format!("{label}: {}", state.display(labels)))?;
+                let text = format!("{label}{}{}", labels.separator, state.display(labels));
+                self.marked(kind, colour, &text)?;
             }
             Widget::Step { label, state, .. } => {
                 let (kind, colour) = match state {
@@ -378,7 +379,7 @@ impl Builder<'_, '_> {
                 ..
             } => {
                 // The time as text; the activity mark drawn, from `frame`.
-                let time = elapsed_text(label, *seconds, false, 0);
+                let time = elapsed_text_with(labels, label, *seconds, false, 0);
                 if *running {
                     self.marked(MarkKind::Activity(*frame % 4), s.accent, &time)?;
                 } else {
@@ -409,7 +410,7 @@ impl Builder<'_, '_> {
                 selected,
                 ..
             } => self.paragraph(
-                &filter_text(label, options, selected.as_deref()),
+                &filter_text_with(labels, label, options, selected.as_deref()),
                 Weight::Regular,
                 body,
                 s.text,
@@ -426,7 +427,11 @@ impl Builder<'_, '_> {
                 s.text,
             )?,
             Widget::Untrusted { label, lines, .. } => {
-                let heading = format!("{label} ({}):", labels.untrusted);
+                let heading = format!(
+                    "{label} ({}){}",
+                    labels.untrusted,
+                    labels.separator.trim_end()
+                );
                 self.paragraph(&heading, Weight::Bold, body, s.muted)?;
                 for line in lines {
                     self.paragraph(&escape_untrusted(line), Weight::Regular, body, s.muted)?;
@@ -471,7 +476,7 @@ impl Builder<'_, '_> {
         let text = if self.labels.warning.is_empty() {
             text.to_owned()
         } else {
-            format!("{}: {text}", self.labels.warning)
+            format!("{}{}{text}", self.labels.warning, self.labels.separator)
         };
         let icon = m.body_line.height;
         let stripe = m.ring * 2;

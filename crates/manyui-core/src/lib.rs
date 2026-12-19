@@ -16,10 +16,11 @@ pub use collections::{
 };
 
 pub use document::{
-    elapsed_text, filter_text, link_text, pager_text, progress_amount, secret_entry_spoken,
-    secret_entry_text, status_text, CheckState, ControlProblem, Document, DocumentError, Entry,
-    FieldValue, FilterOption, Labels, LinkTarget, PageStep, SecretRepeat, StatusTone, StepState,
-    Widget, LINK_BYTES, SECRET_MASK_DRAWN,
+    elapsed_text, elapsed_text_with, filter_text, filter_text_with, link_text, pager_text,
+    progress_amount, secret_entry_spoken, secret_entry_text, secret_entry_text_with, status_text,
+    CheckState, ControlProblem, Document, DocumentError, Entry, FieldValue, FilterOption, Labels,
+    LinkTarget, PageStep, SecretRepeat, StatusTone, StepState, Widget, LINK_BYTES,
+    SECRET_MASK_DRAWN,
 };
 pub use focus::{ListFocus, ListKey, TileFocus, TileKey, NEED_BLOCK};
 pub use intent::{IntentError, ItemAction, ItemIntent};
