@@ -822,7 +822,11 @@ impl Document {
     /// A renderer that draws buttons draws only actions as buttons; every
     /// other choice is a list row, whatever its number or length. Without
     /// any mark, no choice is an action. Marking a choice twice changes
-    /// nothing.
+    /// nothing. A disabled choice may be an action; it is drawn unavailable
+    /// as any disabled choice is. The marks are kept in the order given, and
+    /// two documents compare equal only with the same marks in the same
+    /// order: a host marks its actions in a fixed order, for example the
+    /// order of the choices.
     pub fn with_action(mut self, choice: &str) -> Result<Self, DocumentError> {
         let found = self
             .entries()

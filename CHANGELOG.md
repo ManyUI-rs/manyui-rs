@@ -9,6 +9,7 @@
   - `manyui-document/1` gains an optional top-level `actions`, a list of choice IDs, absent when there are none: a document without actions encodes byte-identically. A decoder older than this refuses a document that has some (`deny_unknown_fields`).
   - `manyui-raster` draws as buttons only the trailing actions, one to three after the last other widget or option, when they are short; an option is never a button. **A product must mark its actions**, or its confirm screens draw their actions as list rows. The other renderers draw every choice as a row already and ignore the marks.
   - The raster goldens do not change (the plan screen marks its two actions); four new goldens show a two-language screen as a list.
+  - A repeated action in `actions` is refused (`action`; the schema says `uniqueItems`), so that a decoded document encodes back to the same bytes. A disabled choice may be an action. Marks keep their order, and document equality depends on it (Installer's review).
 
   Assisted-by: AI.
 - `manyui-raster` gains a `private` feature, off by default (MUI-050, the ManyUI half of Installer UI-013's recovery key on KMS).

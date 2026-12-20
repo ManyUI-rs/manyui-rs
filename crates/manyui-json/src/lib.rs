@@ -201,6 +201,11 @@ pub fn decode(json: &str) -> Result<Document, JsonError> {
         built = built.with_untrusted_column(&mark.widget, column)?;
     }
     for action in document.actions {
+        // A repeated mark is refused, so that decoding then encoding gives
+        // back the same bytes.
+        if built.is_action(&action) {
+            return Err(JsonError::widget("action", &action));
+        }
         built = built.with_action(&action)?;
     }
     Ok(built)
