@@ -622,6 +622,12 @@ fn console_widgets_are_refused_when_invalid() {
     let mut value = document_with(json!({"type": "text", "id": "t", "text": "x"}));
     value["actions"] = json!(["t"]);
     assert_eq!(refused(&value).code(), "action");
+    let choice = json!({"type": "choice", "id": "c", "label": "C", "enabled": true});
+    let mut value = document_with(choice);
+    value["actions"] = json!(["c", "c"]);
+    assert_eq!(refused(&value).code(), "action");
+    value["actions"] = json!(["c"]);
+    assert!(decode(&value.to_string()).is_ok());
 }
 
 #[test]
