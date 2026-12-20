@@ -140,6 +140,28 @@ impl Canvas {
         &mut self.store[origin..origin + length]
     }
 
+    /// A copy of `rect`'s pixels, row by row; `rect` must be inside.
+    pub fn read_rect(&self, rect: PixelRect) -> Vec<u32> {
+        let stride = self.width as usize;
+        let mut out = Vec::with_capacity((rect.width * rect.height) as usize);
+        for row in rect.y..rect.y + rect.height {
+            let start = row as usize * stride + rect.x as usize;
+            out.extend_from_slice(&self.pixels()[start..start + rect.width as usize]);
+        }
+        out
+    }
+
+    /// Put back pixels `read_rect` copied from `rect`.
+    pub fn write_rect(&mut self, rect: PixelRect, pixels: &[u32]) {
+        let stride = self.width as usize;
+        let width = rect.width as usize;
+        for (index, row) in (rect.y..rect.y + rect.height).enumerate() {
+            let start = row as usize * stride + rect.x as usize;
+            self.pixels_mut()[start..start + width]
+                .copy_from_slice(&pixels[index * width..(index + 1) * width]);
+        }
+    }
+
     pub fn full(&self) -> Clip {
         Clip {
             x0: 0,

@@ -11,12 +11,17 @@
 //! section 6.3): the options that answer a question (a language, a
 //! keyboard, a disk) are always a list, whatever their number or length,
 //! and a question is never refused for its options.
+//!
+//! OK and Back (MUI-052) are drawn on the same row, Back first and OK
+//! last: they are the renderer's, not choices of the document. Every row
+//! and button drawn is a pointer target of the plan.
 
 use manyui_core::{
     elapsed_text_with, escape_untrusted, filter_text_with, link_text, pager_text, progress_amount,
     status_text, CheckState, Choice, Document, Labels, SecretRepeat, StepState, Widget,
 };
 
+use crate::controller::{Target, Zone};
 use crate::font::Weight;
 use crate::logo::Logo;
 use crate::style::{Rgb, Scheme};
@@ -197,6 +202,35 @@ pub(crate) struct SlotSize {
     pub centred: bool,
 }
 
+/// The focus to draw: the selected choice, and whether the list has the
+/// focus or OK or Back has it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Focus<'a> {
+    pub selected: Option<&'a str>,
+    pub zone: Zone,
+}
+
+impl<'a> From<Option<&'a str>> for Focus<'a> {
+    fn from(selected: Option<&'a str>) -> Self {
+        Focus {
+            selected,
+            zone: Zone::Choices,
+        }
+    }
+}
+
+/// A pointer target of a plan: a list row in content coordinates, or a
+/// button in canvas coordinates.
+#[derive(Clone, Debug)]
+pub(crate) struct PlanTarget {
+    pub target: Target,
+    /// The choice's ID, or `manyui.ok` and `manyui.back`: public.
+    pub id: String,
+    pub rect: (i32, i32, i32, i32),
+    /// In the scrolling content.
+    pub content: bool,
+}
+
 /// A laid-out document.
 pub(crate) struct Plan {
     /// Header, buttons and footer, in canvas coordinates.
@@ -210,6 +244,8 @@ pub(crate) struct Plan {
     pub focus: Option<(i32, i32)>,
     /// The column: left edge and width.
     pub column: (i32, i32),
+    /// Rows and buttons, in drawing order.
+    pub targets: Vec<PlanTarget>,
     /// Every masked field's box, in canvas coordinates when fixed or
     /// content coordinates otherwise: (fixed, x, y, w, h).
     #[cfg(test)]
@@ -321,7 +357,12 @@ struct Builder<'a, 'l> {
     w: i32,
     y: i32,
     ops: Vec<Op>,
-    focused: Option<&'a str>,
+    /// The selected choice, and whether it has the focus.
+    selected: Option<String>,
+    list_focused: bool,
+    /// Every choice's ID, in the order of `Document::choice_screen`.
+    choice_ids: Vec<String>,
+    targets: Vec<PlanTarget>,
     buttons: &'a [String],
     slots: &'a [SlotSize],
     focus: Option<(i32, i32)>,
@@ -622,7 +663,8 @@ impl Builder<'_, '_> {
     /// A choice as a full-width list row.
     fn row(&mut self, choice: &Choice) -> Result<(), DrawError> {
         let (m, s) = (self.m, self.s);
-        let focused = choice.enabled && self.focused == Some(choice.id.as_str());
+        let selected = choice.enabled && self.selected.as_deref() == Some(choice.id.as_str());
+        let focused = selected && self.list_focused;
         let text = choice_text(choice, self.labels);
         let dot = m.body_line.height * 3 / 4;
         let text_x = self.x + m.unit + dot + m.unit;
@@ -633,11 +675,22 @@ impl Builder<'_, '_> {
             self.x + self.w - m.unit - text_x,
         )?;
         let height = lines.len() as i32 * m.body_line.height + m.unit;
-        let (fill, colour, mark) = match (choice.enabled, focused) {
-            (true, true) => (Some(s.accent), s.on_accent, MarkKind::RingDot),
-            (true, false) => (Some(s.surface), s.text, MarkKind::Ring),
-            (false, _) => (None, s.muted, MarkKind::Ring),
+        // Selected while OK or Back has the focus: the radio mark only.
+        let (fill, colour, mark, mark_colour) = match (choice.enabled, focused, selected) {
+            (true, true, _) => (Some(s.accent), s.on_accent, MarkKind::RingDot, s.on_accent),
+            (true, false, true) => (Some(s.surface), s.text, MarkKind::RingDot, s.accent),
+            (true, false, false) => (Some(s.surface), s.text, MarkKind::Ring, s.text),
+            (false, _, _) => (None, s.muted, MarkKind::Ring, s.muted),
         };
+        let index = self.choice_ids.iter().position(|id| *id == choice.id);
+        if let Some(index) = index.filter(|_| choice.enabled) {
+            self.targets.push(PlanTarget {
+                target: Target::Row(index),
+                id: choice.id.clone(),
+                rect: (self.x, self.y, self.w, height),
+                content: true,
+            });
+        }
         // Keep the ring outside the row inside the column.
         let ring = m.ring;
         if focused {
@@ -659,8 +712,8 @@ impl Builder<'_, '_> {
             x: self.x + m.unit,
             y: self.y + (m.unit + m.body_line.height - dot) / 2,
             size: dot,
-            colour,
-            inner: colour,
+            colour: mark_colour,
+            inner: mark_colour,
         });
         let y = self.y + m.unit / 2;
         self.emit(lines, text_x, y, Weight::Regular, m.body, colour);
@@ -868,9 +921,12 @@ pub(crate) fn plan(
     look: &Look,
     labels: &Labels<'_>,
     (document, slots): (&Document, &[SlotSize]),
-    focused: Option<&str>,
+    focus: impl Into<Focus<'_>>,
     (width, height): (u32, u32),
 ) -> Result<Plan, DrawError> {
+    let focus = focus.into();
+    let choices = document.choice_screen().choices;
+    let (ok, back) = crate::controller::chrome(document);
     let (m, scheme, product) = (look.metrics, look.scheme, look.product.as_deref());
     let (column_x, column_w) = column(&m, width)?;
     let (width, height) = (width as i32, height as i32);
@@ -884,7 +940,10 @@ pub(crate) fn plan(
         w: column_w,
         y: 0,
         ops: Vec::new(),
-        focused,
+        selected: focus.selected.map(str::to_owned),
+        list_focused: focus.zone == Zone::Choices,
+        choice_ids: choices.iter().map(|choice| choice.id.clone()).collect(),
+        targets: Vec::new(),
         buttons: &buttons,
         slots,
         focus: None,
@@ -977,37 +1036,68 @@ pub(crate) fn plan(
         fixed.append(&mut ops);
     }
 
-    // Buttons: at the bottom right of the column, above the footer.
+    // Buttons: at the bottom right of the column, above the footer: Back,
+    // the document's actions, then OK.
     let mut actions_h = 0;
-    if !buttons.is_empty() {
-        let choices = document.choice_screen().choices;
-        let mut laid = Vec::new();
+    if !buttons.is_empty() || ok || back {
+        // Each: target, ID, text, enabled, focused.
+        let mut entries: Vec<(Target, String, String, bool, bool)> = Vec::new();
+        if back {
+            entries.push((
+                Target::Back,
+                "manyui.back".into(),
+                labels.back.to_owned(),
+                true,
+                focus.zone == Zone::Back,
+            ));
+        }
         for id in &buttons {
-            let Some(choice) = choices.iter().find(|choice| &choice.id == id) else {
+            let Some(index) = choices.iter().position(|choice| &choice.id == id) else {
                 continue;
             };
-            let text = choice_text(choice, labels);
+            let choice = &choices[index];
+            let focused = choice.enabled
+                && focus.zone == Zone::Choices
+                && focus.selected == Some(choice.id.as_str());
+            entries.push((
+                Target::Button(index),
+                choice.id.clone(),
+                choice_text(choice, labels),
+                choice.enabled,
+                focused,
+            ));
+        }
+        if ok {
+            entries.push((
+                Target::Ok,
+                "manyui.ok".into(),
+                labels.ok.to_owned(),
+                true,
+                focus.zone == Zone::Ok,
+            ));
+        }
+        let mut laid = Vec::new();
+        for (target, id, text, enabled, focused) in entries {
             let lines = builder.lines(Weight::Bold, m.body, &text, column_w)?;
             if lines.len() != 1 {
                 return Err(DrawError::TooSmall);
             }
             let text_w = lines[0].width.ceil() as i32;
-            laid.push((choice.clone(), lines, text_w + 4 * m.unit));
+            laid.push((target, id, enabled, focused, lines, text_w + 4 * m.unit));
         }
         let button_h = m.body_line.height + m.unit + m.unit / 2;
         actions_h = button_h + 2 * m.unit + 4 * m.ring;
-        let total: i32 = laid.iter().map(|(_, _, w)| w + m.unit + 4 * m.ring).sum();
+        let total: i32 = laid.iter().map(|entry| entry.5 + m.unit + 4 * m.ring).sum();
         if total > column_w {
             return Err(DrawError::TooSmall);
         }
         let y = height - footer_h - actions_h + m.unit + 2 * m.ring;
         let mut x = column_x + column_w - total + m.unit + 2 * m.ring;
-        for (choice, lines, w) in laid {
-            let focused = choice.enabled && focused == Some(choice.id.as_str());
+        for (target, id, enabled, focused, lines, w) in laid {
             if focused {
                 builder.focus_ring(x, y, w, button_h);
             }
-            let (fill, colour) = match (choice.enabled, focused) {
+            let (fill, colour) = match (enabled, focused) {
                 (true, true) => (scheme.accent, scheme.on_accent),
                 (true, false) => (scheme.surface, scheme.text),
                 (false, _) => (scheme.surface, scheme.muted),
@@ -1040,10 +1130,20 @@ pub(crate) fn plan(
                 m.body,
                 colour,
             );
+            if enabled {
+                builder.targets.push(PlanTarget {
+                    target,
+                    id,
+                    rect: (x, y, w, button_h),
+                    content: false,
+                });
+            }
             x += w + m.unit + 4 * m.ring;
         }
         fixed.append(&mut builder.ops);
     }
+    // The buttons' targets go after the rows', in drawing order.
+    let button_targets = std::mem::take(&mut builder.targets);
 
     let area = (header_h, height - footer_h - actions_h);
     if area.1 - area.0 < 3 * m.body_line.height {
@@ -1055,6 +1155,7 @@ pub(crate) fn plan(
     builder.paragraph(document.title(), Weight::Bold, m.title, scheme.text)?;
     builder.widget(document.root())?;
     let content_height = builder.y + m.unit;
+    builder.targets.extend(button_targets);
 
     Ok(Plan {
         fixed,
@@ -1063,6 +1164,7 @@ pub(crate) fn plan(
         content_height,
         focus: builder.focus,
         column: (column_x, column_w),
+        targets: builder.targets,
         #[cfg(test)]
         secrets: builder.secrets,
     })

@@ -631,6 +631,32 @@ fn console_widgets_are_refused_when_invalid() {
 }
 
 #[test]
+fn ok_and_back_round_trip_and_are_absent_when_not_set() {
+    let root = Widget::Text {
+        id: "t".into(),
+        text: "Text".into(),
+    };
+    let plain = Document::new("s".into(), "T".into(), root).unwrap();
+    let json = encode(&plain).unwrap();
+    assert!(!json.contains("\"ok\"") && !json.contains("\"back\""));
+    let both = plain.clone().with_ok().with_back();
+    let json = encode(&both).unwrap();
+    assert_eq!(decode(&json).unwrap(), both);
+    let value: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!((&value["ok"], &value["back"]), (&json!(true), &json!(true)));
+    let errors: Vec<String> = validator()
+        .iter_errors(&value)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let ok = plain.with_ok();
+    assert_eq!(decode(&encode(&ok).unwrap()).unwrap(), ok);
+    let mut value = document_with(json!({"type": "text", "id": "t", "text": "x"}));
+    value["back"] = json!(false);
+    assert_eq!(refused(&value).code(), "json.shape");
+}
+
+#[test]
 fn actions_round_trip_and_are_absent_when_there_are_none() {
     let choice = |id: &str| {
         Widget::Choice(Choice {

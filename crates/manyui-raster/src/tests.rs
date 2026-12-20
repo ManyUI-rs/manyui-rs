@@ -3,7 +3,7 @@
 
 use super::*;
 use manyui_core::{
-    Align, CheckState, Choice, Column, FieldValue, SecretRepeat, StepState, TableRow,
+    Align, CheckState, Choice, Column, FieldValue, SecretRepeat, Select, StepState, TableRow,
 };
 
 const WIDTH: u32 = 1280;
@@ -677,4 +677,179 @@ fn a_logo_is_drawn_in_the_header_and_a_bad_one_left_out() {
     assert!(!without.has_logo());
     shown(&mut without, disks(2));
     assert!(!without.pixels().contains(&green));
+}
+
+/// A language question marked for OK and Back (MUI-052).
+fn ok_back_question() -> Document {
+    short_question(&[("fr", "Français"), ("en", "English")])
+        .with_ok()
+        .with_back()
+}
+
+fn centre(rect: PixelRect) -> (u32, u32) {
+    (rect.x + rect.width / 2, rect.y + rect.height / 2)
+}
+
+trait HitCentre {
+    fn hit_centre(&self, target: Target) -> (u32, u32);
+}
+
+impl HitCentre for Targets {
+    fn hit_centre(&self, target: Target) -> (u32, u32) {
+        centre(self.rect(target).unwrap())
+    }
+}
+
+#[test]
+fn ok_and_back_are_buttons_and_targets_of_the_frame() {
+    let mut renderer = renderer(Style::light());
+    let gate = shown(&mut renderer, ok_back_question());
+    let targets = renderer.targets().clone();
+    let drawn: Vec<Target> = targets.iter().map(|(target, _)| target).collect();
+    assert_eq!(
+        drawn,
+        vec![Target::Row(0), Target::Row(1), Target::Back, Target::Ok]
+    );
+    // Back is left of OK, both below the rows.
+    let (back, ok) = (
+        targets.rect(Target::Back).unwrap(),
+        targets.rect(Target::Ok).unwrap(),
+    );
+    assert!(back.x + back.width <= ok.x && back.y == ok.y);
+    assert!(targets.rect(Target::Row(1)).unwrap().y < ok.y);
+    let (x, y) = centre(ok);
+    assert_eq!(targets.hit(x, y), Some(Target::Ok));
+    assert_eq!(targets.hit(0, 0), None);
+    let line = targets.log_line();
+    assert!(
+        line.starts_with("manyui-targets screen=language fr@"),
+        "{line}"
+    );
+    assert!(line.contains(" manyui.back@") && line.contains(" manyui.ok@"));
+    // The list keeps the focus at first.
+    assert_eq!(gate.focused_choice(), Some("fr"));
+}
+
+#[test]
+fn without_the_flags_or_with_actions_there_is_no_ok() {
+    let mut renderer = renderer(Style::light());
+    shown(
+        &mut renderer,
+        short_question(&[("fr", "Français"), ("en", "English")]),
+    );
+    assert!(renderer.targets().rect(Target::Ok).is_none());
+    assert!(renderer.targets().rect(Target::Back).is_none());
+    // A screen with actions of its own gets no OK.
+    let confirm = actions(
+        screen(
+            "confirm",
+            vec![
+                Widget::Text {
+                    id: "t".into(),
+                    text: "Installer maintenant ?".into(),
+                },
+                choice("go", "Installer"),
+            ],
+            vec![],
+        ),
+        &["go"],
+    )
+    .with_ok();
+    shown(&mut renderer, confirm);
+    let drawn: Vec<Target> = renderer.targets().iter().map(|(t, _)| t).collect();
+    assert_eq!(drawn, vec![Target::Button(0)]);
+}
+
+#[test]
+fn a_click_acts_only_on_the_frame_that_shows_its_focus() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, ok_back_question());
+    let targets = renderer.targets().clone();
+    let mut clicks = Clicks::new();
+    // A single click on a row selects it and acts on nothing.
+    let en = targets.hit_centre(Target::Row(1));
+    let key = clicks.press(targets.hit(en.0, en.1), 0).unwrap();
+    assert_eq!(gate.handle(key), Ok(RasterOutcome::Continue));
+    assert_eq!(clicks.release(targets.hit(en.0, en.1), 80), None);
+    assert_eq!(gate.focused_choice(), Some("en"));
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    // A click on OK: the release comes before the frame focusing OK is
+    // on screen, so it acts on nothing.
+    let targets = renderer.targets().clone();
+    let ok = targets.hit_centre(Target::Ok);
+    let key = clicks.press(targets.hit(ok.0, ok.1), 1000).unwrap();
+    assert_eq!(gate.handle(key), Ok(RasterOutcome::Continue));
+    let release = clicks.release(targets.hit(ok.0, ok.1), 1080).unwrap();
+    assert_eq!(gate.handle(release), Err(GateError::UnseenFocus));
+    // Once that frame is presented, the click on OK selects the selected
+    // option, as Enter does.
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    assert_eq!(
+        gate.handle(release),
+        Ok(RasterOutcome::Select(Select {
+            screen_id: "language".into(),
+            choice_id: "en".into(),
+        }))
+    );
+}
+
+#[test]
+fn back_is_escape_and_tab_moves_between_list_back_and_ok() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, ok_back_question());
+    let before = renderer.pixels().to_vec();
+    gate.handle(RasterKey::NextZone).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    // The focus moved to Back: the frame changed, the selection stayed.
+    assert_ne!(renderer.pixels(), &before[..]);
+    assert_eq!(gate.focused_choice(), Some("fr"));
+    assert_eq!(gate.handle(RasterKey::Activate), Ok(RasterOutcome::Cancel));
+    gate.handle(RasterKey::Next).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    assert!(matches!(
+        gate.handle(RasterKey::Activate),
+        Ok(RasterOutcome::Select(_))
+    ));
+}
+
+#[test]
+fn the_cursor_is_drawn_with_its_damage_and_lifted_exactly() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, ok_back_question());
+    let mut out = Vec::new();
+    renderer.damage_into(0, &mut out);
+    let before = renderer.pixels().to_vec();
+    renderer.set_cursor(Some((400, 300)));
+    assert_eq!(renderer.cursor(), Some((400, 300)));
+    out.clear();
+    renderer.damage_into(0, &mut out);
+    let &[rect] = out.as_slice() else {
+        panic!("one rectangle: {out:?}");
+    };
+    assert!(rect.x <= 400 && rect.y <= 300 && rect.width < 40 && rect.height < 50);
+    // Black at the tip's inside, and nothing changed outside the rectangle.
+    let tip = (305 * WIDTH + 401) as usize;
+    let pixels = renderer.pixels();
+    assert!(pixels[tip] & 0xFF_FFFF < 0x10_1010);
+    for (index, (a, b)) in before.iter().zip(pixels).enumerate() {
+        let (x, y) = (index as u32 % WIDTH, index as u32 / WIDTH);
+        let inside =
+            x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
+        assert!(inside || a == b, "({x}, {y})");
+    }
+    // A new frame keeps the cursor where it is.
+    gate.handle(RasterKey::Next).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    assert!(renderer.pixels()[tip] & 0xFF_FFFF < 0x10_1010);
+    // Hidden after a key: the frame without it, exactly.
+    gate.handle(RasterKey::Previous).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    renderer.set_cursor(None);
+    assert_eq!(renderer.pixels(), &before[..]);
 }

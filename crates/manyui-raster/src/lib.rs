@@ -47,6 +47,14 @@
 //! was last brought up to date, so any sequence of draws and buffers stays
 //! correct. [`GraphicalRenderer::repaint_all`] after a loss or new buffers
 //! makes the next damage the whole canvas.
+//!
+//! # Pointer (MUI-052)
+//!
+//! Each draw keeps the frame's pointer targets ([`GraphicalRenderer::targets`]):
+//! the host keeps them with the frame's token, hit-tests the pointer
+//! against those of the frame on screen, and turns presses and releases
+//! into keys with [`Clicks`]. The cursor is a sprite the renderer draws on
+//! the canvas ([`GraphicalRenderer::set_cursor`]), with its damage.
 
 mod canvas;
 mod controller;
@@ -62,7 +70,10 @@ mod text;
 mod tests;
 
 pub use canvas::{PixelRect, MAX_TARGET_PIXELS, MAX_TARGET_SIDE};
-pub use controller::{RasterController, RasterKey, RasterOutcome, RasterPage};
+pub use controller::{
+    wheel_keys, Clicks, RasterController, RasterKey, RasterOutcome, RasterPage, Target, Targets,
+    DOUBLE_CLICK_MS, WHEEL_LINES,
+};
 pub use font::{FontError, Fonts, Weight, NOTO_SANS_NOTICE, NOTO_SANS_VERSION};
 pub use layout::Scale;
 pub use logo::MAX_LOGO_BYTES;
@@ -121,6 +132,24 @@ pub const BUFFERS: usize = 3;
 /// Above this many rectangles, a buffer's damage becomes their bounds.
 const MAX_RECTS: usize = 64;
 
+/// The cursor on the canvas: where it points, and the pixels under it.
+struct Cursor {
+    at: (u32, u32),
+    rect: PixelRect,
+    under: Vec<u32>,
+}
+
+/// The cursor's arrow at scale 1, its tip at (0, 0): about 12 × 19.
+const ARROW: [(f32, f32); 7] = [
+    (0.0, 0.0),
+    (0.0, 16.0),
+    (4.0, 12.5),
+    (7.0, 18.5),
+    (9.5, 17.5),
+    (6.5, 11.5),
+    (11.5, 11.5),
+];
+
 #[derive(Default)]
 struct Damage {
     full: bool,
@@ -136,6 +165,8 @@ pub struct GraphicalRenderer {
     scratch: Canvas,
     changed: Vec<PixelRect>,
     damage: [Damage; BUFFERS],
+    targets: Targets,
+    cursor: Option<Cursor>,
 }
 
 impl GraphicalRenderer {
@@ -185,6 +216,8 @@ impl GraphicalRenderer {
                 full: true,
                 rects: Vec::new(),
             }),
+            targets: Targets::default(),
+            cursor: None,
         })
     }
 
@@ -258,40 +291,169 @@ impl GraphicalRenderer {
         if has_slot(gate.document()) {
             return Err(DrawError::OnScreenOnly);
         }
-        let (token, ()) = gate
-            .draw(|draft| -> Result<(RasterPage, ()), DrawError> {
+        let (token, targets) = gate
+            .draw(|draft| -> Result<(RasterPage, Targets), DrawError> {
                 let document = draft.document();
                 let (plan, page) = self.lay_out(draft.controller(), labels, document, &[])?;
                 paint_plan(&mut self.scratch, &mut self.engine, &self.look, &plan, page);
+                let targets = self.targets_of(document, &plan, page);
                 // From here on the canvas no longer holds the pending frame.
                 draft.before_writing();
+                // The cursor stays where it is: lifted for the comparison,
+                // then drawn again on the new frame.
+                let at = self.lift_cursor();
                 self.changed.clear();
                 self.canvas.take_from(&self.scratch, &mut self.changed);
-                for damage in &mut self.damage {
-                    if damage.full {
-                        continue;
-                    }
-                    damage.rects.extend_from_slice(&self.changed);
-                    if damage.rects.len() > MAX_RECTS {
-                        let bounds = damage
-                            .rects
-                            .iter()
-                            .copied()
-                            .reduce(PixelRect::union)
-                            .unwrap_or(PixelRect {
-                                x: 0,
-                                y: 0,
-                                width: 0,
-                                height: 0,
-                            });
-                        damage.rects.clear();
-                        damage.rects.push(bounds);
-                    }
+                self.record_changed();
+                if let Some(at) = at {
+                    self.place_cursor(at);
                 }
-                Ok((page, ()))
+                Ok((page, targets))
             })
             .map_err(from_gate)?;
+        self.targets = targets;
         Ok(token)
+    }
+
+    /// The pointer targets of the last frame drawn, public or private.
+    /// Keep a copy with its token: hit-test against the frame on screen.
+    pub fn targets(&self) -> &Targets {
+        &self.targets
+    }
+
+    /// Show the cursor with its tip at (`x`, `y`), or hide it (`None`):
+    /// shown on a pointer event, hidden after a key. Its pixels count as
+    /// damage. The private frame has no cursor.
+    pub fn set_cursor(&mut self, at: Option<(u32, u32)>) {
+        if self.cursor.as_ref().map(|cursor| cursor.at) == at {
+            return;
+        }
+        self.changed.clear();
+        if let Some(cursor) = self.cursor.take() {
+            self.canvas.write_rect(cursor.rect, &cursor.under);
+            self.changed.push(cursor.rect);
+        }
+        if let Some(at) = at {
+            self.place_cursor(at);
+            if let Some(cursor) = &self.cursor {
+                self.changed.push(cursor.rect);
+            }
+        }
+        self.record_changed();
+    }
+
+    /// Where the cursor points, when shown.
+    pub fn cursor(&self) -> Option<(u32, u32)> {
+        self.cursor.as_ref().map(|cursor| cursor.at)
+    }
+
+    /// Take the cursor off the canvas without counting damage; returns
+    /// where it pointed.
+    fn lift_cursor(&mut self) -> Option<(u32, u32)> {
+        let cursor = self.cursor.take()?;
+        self.canvas.write_rect(cursor.rect, &cursor.under);
+        Some(cursor.at)
+    }
+
+    /// Draw the cursor at `at`, keeping the pixels under it, without
+    /// counting damage.
+    fn place_cursor(&mut self, (x, y): (u32, u32)) {
+        let f = self.scale.factor();
+        let margin = (f * 1.5).ceil() as u32 + 1;
+        let (width, height) = (self.canvas.width(), self.canvas.height());
+        if x >= width || y >= height {
+            return;
+        }
+        let x0 = x.saturating_sub(margin);
+        let y0 = y.saturating_sub(margin);
+        let x1 = (x + (12.0 * f).ceil() as u32 + margin).min(width);
+        let y1 = (y + (19.0 * f).ceil() as u32 + margin).min(height);
+        let rect = PixelRect {
+            x: x0,
+            y: y0,
+            width: x1 - x0,
+            height: y1 - y0,
+        };
+        let under = self.canvas.read_rect(rect);
+        let mut path: Vec<Command> = Vec::new();
+        let point = |(px, py): (f32, f32)| [x as f32 + px * f, y as f32 + py * f];
+        path.move_to(point(ARROW[0]));
+        for corner in &ARROW[1..] {
+            path.line_to(point(*corner));
+        }
+        path.close();
+        let clip = Clip {
+            x0: x0 as i32,
+            y0: y0 as i32,
+            x1: x1 as i32,
+            y1: y1 as i32,
+        };
+        self.canvas.stroke_path(&path, 2.0 * f, Rgb(0xFF, 0xFF, 0xFF), clip);
+        self.canvas.fill_path(&path, Rgb(0, 0, 0), clip);
+        self.cursor = Some(Cursor {
+            at: (x, y),
+            rect,
+            under,
+        });
+    }
+
+    /// Add `changed` to the damage of every buffer not already whole.
+    fn record_changed(&mut self) {
+        for damage in &mut self.damage {
+            if damage.full {
+                continue;
+            }
+            damage.rects.extend_from_slice(&self.changed);
+            if damage.rects.len() > MAX_RECTS {
+                let bounds = damage
+                    .rects
+                    .iter()
+                    .copied()
+                    .reduce(PixelRect::union)
+                    .unwrap_or(PixelRect {
+                        x: 0,
+                        y: 0,
+                        width: 0,
+                        height: 0,
+                    });
+                damage.rects.clear();
+                damage.rects.push(bounds);
+            }
+        }
+    }
+
+    /// The plan's targets on the canvas: rows clipped to the content area,
+    /// left out when scrolled away.
+    fn targets_of(&self, document: &Document, plan: &layout::Plan, page: RasterPage) -> Targets {
+        let (width, height) = (self.canvas.width() as i32, self.canvas.height() as i32);
+        let dy = content_dy(plan, page);
+        let entries = plan
+            .targets
+            .iter()
+            .filter_map(|target| {
+                let (x, y, w, h) = target.rect;
+                let (top, bottom) = if target.content {
+                    (plan.area.0, plan.area.1)
+                } else {
+                    (0, height)
+                };
+                let y = if target.content { y + dy } else { y };
+                let x0 = x.max(0);
+                let x1 = (x + w).min(width);
+                let y0 = y.max(top).max(0);
+                let y1 = (y + h).min(bottom).min(height);
+                (x1 > x0 && y1 > y0).then(|| {
+                    let rect = PixelRect {
+                        x: x0 as u32,
+                        y: y0 as u32,
+                        width: (x1 - x0) as u32,
+                        height: (y1 - y0) as u32,
+                    };
+                    (target.target, target.id.clone(), rect)
+                })
+            })
+            .collect();
+        Targets::new(document.screen_id().to_owned(), entries)
     }
 
     /// Lay `document` out with `controller`, a copy the gate lent, and
@@ -310,7 +472,10 @@ impl GraphicalRenderer {
             &self.look,
             labels,
             (document, slots),
-            manyui_gate::Controller::focused_choice(controller),
+            layout::Focus {
+                selected: manyui_gate::Controller::focused_choice(controller),
+                zone: controller.zone(),
+            },
             size,
         )?;
         let visible = (plan.area.1 - plan.area.0).max(0) as u32;

@@ -13,6 +13,11 @@ tiles, text without glyphs, right-to-left text, a display too small) is
 refused before any pixel changes, and the host draws that screen with
 `manyui-cells`.
 
+A screen marked `with_ok()` or `with_back()` (MUI-052) gets OK and Back
+buttons, and every step can be done with the pointer alone: each frame
+keeps its pointer targets, `Clicks` turns presses and releases into keys,
+and the renderer draws the cursor with its damage.
+
 The `private` feature (off by default) draws one kind of private screen, a
 notice with a recovery key and its QR code, into a `PrivateFrame` that is
 never the public canvas and is overwritten when wiped or dropped
