@@ -28,6 +28,8 @@ const FRENCH: Labels<'static> = Labels {
     cleared: "tout effacé",
     // A plain colon keeps this output unchanged (MUI-049).
     separator: ": ",
+    ok: "OK",
+    back: "Retour",
 };
 
 /// QEMU's default VGA mode.

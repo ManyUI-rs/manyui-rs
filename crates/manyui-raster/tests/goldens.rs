@@ -38,6 +38,8 @@ const FRENCH: Labels<'static> = Labels {
     cleared: "tout effacé",
     // A plain colon keeps this output unchanged (MUI-049).
     separator: ": ",
+    ok: "OK",
+    back: "Retour",
 };
 
 /// French typography: a narrow no-break space before the colon (MUI-049).

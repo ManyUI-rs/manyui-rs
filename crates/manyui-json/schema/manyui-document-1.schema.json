@@ -57,6 +57,14 @@
       },
       "uniqueItems": true,
       "description": "IDs of choices of the body that are actions, such as continue, back, cancel or quit, rather than options answering a question (MUI-051). Only actions may be drawn as buttons; every other choice is a list row. Absent when there are none."
+    },
+    "ok": {
+      "const": true,
+      "description": "Enter answers this screen (MUI-052): a renderer may draw an OK button that does what Enter does. Absent when not."
+    },
+    "back": {
+      "const": true,
+      "description": "Escape goes back on this screen (MUI-052): a renderer may draw a back button that does exactly what Escape does. Absent when not."
     }
   },
   "required": [

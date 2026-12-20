@@ -62,6 +62,12 @@ pub struct Labels<'a> {
     /// no-break space before the colon (`"\u{202F}: "`). A heading at the
     /// end of a line drops its trailing whitespace.
     pub separator: &'a str,
+    /// The button that does what Enter does, on a screen marked
+    /// [`Document::with_ok`] (MUI-052): `"OK"`.
+    pub ok: &'a str,
+    /// The button that does what Escape does, on a screen marked
+    /// [`Document::with_back`] (MUI-052): `"Back"`.
+    pub back: &'a str,
 }
 
 impl Labels<'static> {
@@ -86,6 +92,8 @@ impl Labels<'static> {
             characters: "characters",
             cleared: "all cleared",
             separator: ": ",
+            ok: "OK",
+            back: "Back",
         }
     }
 }
@@ -717,6 +725,10 @@ pub struct Document {
     untrusted: Vec<(String, usize)>,
     /// Choices that are actions (MUI-051), in the order marked.
     actions: Vec<String>,
+    /// Enter answers this screen (MUI-052).
+    ok: bool,
+    /// Escape goes back on this screen (MUI-052).
+    back: bool,
 }
 
 /// As derived, with the revision, the untrusted columns and the actions only
@@ -737,6 +749,12 @@ impl std::fmt::Debug for Document {
         }
         if !self.actions.is_empty() {
             out.field("actions", &self.actions);
+        }
+        if self.ok {
+            out.field("ok", &self.ok);
+        }
+        if self.back {
+            out.field("back", &self.back);
         }
         out.finish()
     }
@@ -764,6 +782,8 @@ impl Document {
             revision: None,
             untrusted: Vec::new(),
             actions: Vec::new(),
+            ok: false,
+            back: false,
         })
     }
 
@@ -851,6 +871,35 @@ impl Document {
     /// The choices marked as actions, in the order marked.
     pub fn actions(&self) -> &[String] {
         &self.actions
+    }
+
+    /// Mark this screen as one that Enter answers (MUI-052): a question,
+    /// whose answer is the selected option, typed text or a secret. A
+    /// renderer that draws buttons then draws an OK button doing what Enter
+    /// does, unless the screen has actions of its own
+    /// ([`Self::with_action`]).
+    pub fn with_ok(mut self) -> Self {
+        self.ok = true;
+        self
+    }
+
+    /// Whether Enter answers this screen.
+    pub fn has_ok(&self) -> bool {
+        self.ok
+    }
+
+    /// Mark this screen as one where Escape goes back (MUI-052). A
+    /// renderer that draws buttons then draws a back button doing exactly
+    /// what Escape does. Leaving an installation or a program is never
+    /// this: it needs its own, confirmed path.
+    pub fn with_back(mut self) -> Self {
+        self.back = true;
+        self
+    }
+
+    /// Whether Escape goes back on this screen.
+    pub fn has_back(&self) -> bool {
+        self.back
     }
 
     /// Mark this document as revision `revision` of a screen that changes
@@ -1177,6 +1226,24 @@ fn display(roots: &[Widget]) -> Vec<Entry<'_>> {
 mod tests {
     use super::*;
     use crate::{Error, Interaction, Select};
+
+    #[test]
+    fn ok_and_back_are_off_by_default_and_shown_only_when_set() {
+        let root = Widget::Text {
+            id: "t".into(),
+            text: "Text".into(),
+        };
+        let plain = Document::new("s".into(), "T".into(), root).unwrap();
+        assert!(!plain.has_ok() && !plain.has_back());
+        let debug = format!("{plain:?}");
+        assert!(!debug.contains("ok") && !debug.contains("back"));
+        let both = plain.clone().with_ok().with_back();
+        assert!(both.has_ok() && both.has_back());
+        assert_ne!(both, plain);
+        assert!(format!("{both:?}").contains("back: true"));
+        let ok = plain.with_ok();
+        assert!(ok.has_ok() && !ok.has_back());
+    }
 
     #[test]
     fn only_choices_of_the_body_are_actions_and_none_by_default() {

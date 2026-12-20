@@ -208,6 +208,17 @@ pub fn decode(json: &str) -> Result<Document, JsonError> {
         }
         built = built.with_action(&action)?;
     }
+    // Present only as `true`, as the schema says, so that decoding then
+    // encoding gives back the same bytes.
+    if document.ok == Some(false) || document.back == Some(false) {
+        return Err(JsonError::new("json.shape"));
+    }
+    if document.ok == Some(true) {
+        built = built.with_ok();
+    }
+    if document.back == Some(true) {
+        built = built.with_back();
+    }
     Ok(built)
 }
 
@@ -239,6 +250,8 @@ pub fn encode(document: &Document) -> Result<String, JsonError> {
             })
             .collect::<Result<_, JsonError>>()?,
         actions: document.actions().to_vec(),
+        ok: document.has_ok().then_some(true),
+        back: document.has_back().then_some(true),
     };
     serde_json::to_string(&json).map_err(json_error)
 }
@@ -274,6 +287,12 @@ struct DocumentJson {
     /// Choices that are actions (MUI-051), absent when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     actions: Vec<String>,
+    /// Enter answers this screen (MUI-052): `true`, absent when not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ok: Option<bool>,
+    /// Escape goes back on this screen (MUI-052): `true`, absent when not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    back: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]

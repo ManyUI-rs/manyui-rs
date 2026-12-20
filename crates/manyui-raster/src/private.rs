@@ -37,7 +37,7 @@ use crate::layout::{self, Look, Op, SlotSize};
 use crate::text::{Line, TextEngine};
 use crate::{
     content_clip, content_dy, from_gate, paint_op, paint_plan, ControllerGate, DrawError,
-    FrameToken, GraphicalRenderer, RasterPage, Rgb, MAX_TARGET_PIXELS, MAX_TARGET_SIDE,
+    FrameToken, GraphicalRenderer, RasterPage, Rgb, Targets, MAX_TARGET_PIXELS, MAX_TARGET_SIDE,
 };
 
 /// QR modules are drawn dark on white, whatever the scheme, so that phones
@@ -175,8 +175,8 @@ impl GraphicalRenderer {
         if frame.size() != self.size() {
             return Err(DrawError::CanvasSize);
         }
-        let (token, ()) = gate
-            .draw(|draft| -> Result<(RasterPage, ()), DrawError> {
+        let (token, targets) = gate
+            .draw(|draft| -> Result<(RasterPage, Targets), DrawError> {
                 let document = draft.document();
                 warm_alphabet(&mut self.engine, self.look.metrics.heading);
                 let (sizes, blocks) = self.lay_out_slots(view)?;
@@ -203,9 +203,10 @@ impl GraphicalRenderer {
                         }
                     }
                 }
-                Ok((page, ()))
+                Ok((page, self.targets_of(document, &plan, page)))
             })
             .map_err(from_gate)?;
+        self.targets = targets;
         Ok(token)
     }
 

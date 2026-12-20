@@ -1546,6 +1546,8 @@ mod tests {
             cleared: "tout effacé",
             // A plain colon keeps this output unchanged (MUI-049).
             separator: ": ",
+            ok: "OK",
+            back: "Retour",
         };
         let doc = Document::new(
             "s".into(),
