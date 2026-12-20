@@ -121,6 +121,7 @@ impl From<DocumentError> for JsonError {
             DocumentError::UntrustedColumn { widget, .. } => {
                 Self::widget("untrusted-column", &widget)
             }
+            DocumentError::ActionNotChoice { widget } => Self::widget("action", &widget),
             DocumentError::InvalidCollection {
                 widget,
                 item,
@@ -199,6 +200,9 @@ pub fn decode(json: &str) -> Result<Document, JsonError> {
         let column = count(mark.column, &mark.widget)?;
         built = built.with_untrusted_column(&mark.widget, column)?;
     }
+    for action in document.actions {
+        built = built.with_action(&action)?;
+    }
     Ok(built)
 }
 
@@ -229,6 +233,7 @@ pub fn encode(document: &Document) -> Result<String, JsonError> {
                 })
             })
             .collect::<Result<_, JsonError>>()?,
+        actions: document.actions().to_vec(),
     };
     serde_json::to_string(&json).map_err(json_error)
 }
@@ -261,6 +266,9 @@ struct DocumentJson {
     /// Untrusted columns (MUI-046), absent when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     untrusted_columns: Vec<UntrustedColumnJson>,
+    /// Choices that are actions (MUI-051), absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    actions: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]

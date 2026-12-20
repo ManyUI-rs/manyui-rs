@@ -4,6 +4,13 @@
 
 ### Changed
 
+- Choices that are actions are marked in the document (MUI-051), and only they may be buttons. The options that answer a question (a language, a keyboard, a disk) are always list rows, whatever their number or length (the owner, 2026-12-20: a language choice drawn as two buttons does not extend to more languages).
+  - `Document::with_action(choice)` marks a choice of the body as an action (continue, back, cancel, quit); `is_action` and `actions` read the marks. Without any mark, no choice is an action. A mark that names no choice of the body is refused with the new `DocumentError::ActionNotChoice` (JSON code `action`).
+  - `manyui-document/1` gains an optional top-level `actions`, a list of choice IDs, absent when there are none: a document without actions encodes byte-identically. A decoder older than this refuses a document that has some (`deny_unknown_fields`).
+  - `manyui-raster` draws as buttons only the trailing actions, one to three after the last other widget or option, when they are short; an option is never a button. **A product must mark its actions**, or its confirm screens draw their actions as list rows. The other renderers draw every choice as a row already and ignore the marks.
+  - The raster goldens do not change (the plan screen marks its two actions); four new goldens show a two-language screen as a list.
+
+  Assisted-by: AI.
 - `manyui-raster` gains a `private` feature, off by default (MUI-050, the ManyUI half of Installer UI-013's recovery key on KMS).
   - `GraphicalRenderer::draw_private(gate, &PrivateView, labels, &mut PrivateFrame)` draws a notice into a `PrivateFrame` of its own. The public canvas, its scratch copy and the damage lists are untouched, and a private frame has no damage.
   - Slot text is laid out without the shaper, one glyph per character, in `Zeroizing` buffers sized before they are filled. It is limited to ASCII letters, digits, `-` and space, otherwise the frame is refused (`DrawError::PrivateText`); lines break after a space or a `-`.

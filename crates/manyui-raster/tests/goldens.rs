@@ -117,6 +117,20 @@ fn screens() -> Vec<(&'static str, Document)> {
             ),
         ),
         (
+            // Two options are a list, as six are: never two buttons
+            // (MUI-051, the owner, 2026-12-20).
+            "language-two",
+            document(
+                "language",
+                "Langue",
+                vec![
+                    text("l0", "Choisissez la langue de l’installation."),
+                    list(&[("Français", true), ("English", true)]),
+                ],
+                vec![hints("Flèches : choisir  Entrée : valider  Échap : retour")],
+            ),
+        ),
+        (
             "disk",
             document(
                 "disk",
@@ -176,7 +190,11 @@ fn screens() -> Vec<(&'static str, Document)> {
                     choice("go", "Installer", true),
                 ],
                 vec![hints("Tab : changer  Entrée : valider  Échap : retour")],
-            ),
+            )
+            .with_action("back")
+            .unwrap()
+            .with_action("go")
+            .unwrap(),
         ),
         (
             "running",

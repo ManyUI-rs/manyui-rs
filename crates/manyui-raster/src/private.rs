@@ -510,6 +510,8 @@ mod tests {
                 children,
             },
         )
+        .unwrap()
+        .with_action("ack")
         .unwrap();
         let mut slots = vec![("line-0".to_owned(), OnScreen::text(text.to_owned()))];
         if let Some((width, modules)) = qr {
