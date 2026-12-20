@@ -619,6 +619,38 @@ fn console_widgets_are_refused_when_invalid() {
     let mut value = document_with(json!({"type": "text", "id": "t", "text": "x"}));
     value["untrusted_columns"] = json!([{"widget": "t", "column": 0}]);
     assert_eq!(refused(&value).code(), "untrusted-column");
+    let mut value = document_with(json!({"type": "text", "id": "t", "text": "x"}));
+    value["actions"] = json!(["t"]);
+    assert_eq!(refused(&value).code(), "action");
+}
+
+#[test]
+fn actions_round_trip_and_are_absent_when_there_are_none() {
+    let choice = |id: &str| {
+        Widget::Choice(Choice {
+            id: id.into(),
+            label: id.into(),
+            enabled: true,
+        })
+    };
+    let root = Widget::Group {
+        id: "body".into(),
+        label: String::new(),
+        children: vec![choice("fr"), choice("en"), choice("back")],
+    };
+    let plain = Document::new("language".into(), "Langue".into(), root).unwrap();
+    let json = encode(&plain).unwrap();
+    assert!(!json.contains("actions"));
+    let marked = plain.with_action("back").unwrap();
+    let json = encode(&marked).unwrap();
+    assert_eq!(decode(&json).unwrap(), marked);
+    let value: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["actions"], json!(["back"]));
+    let errors: Vec<String> = validator()
+        .iter_errors(&value)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
 }
 
 #[test]

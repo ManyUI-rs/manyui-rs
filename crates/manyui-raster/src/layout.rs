@@ -2,13 +2,15 @@
 //! list of paint operations.
 //!
 //! The content column is centred and at most 46 body ems wide (about 85
-//! characters of body text). Trailing choices, at most three after the
-//! last other widget, are buttons at the bottom right of the column, above
-//! the footer, when they are short actions: each label on one line and at
-//! most a quarter of the column wide, and the row fits. Otherwise, as for
-//! every other choice, they are list rows (design, section 6.3): a
-//! question whose options are the trailing choices, such as two disks with
-//! long labels, is drawn as a list, never refused.
+//! characters of body text). Only choices the document marks as actions
+//! (MUI-051: continue, back, cancel, quit) may be buttons: the trailing
+//! actions, at most three after the last other widget or option, are
+//! buttons at the bottom right of the column, above the footer, when they
+//! are short: each label on one line and at most a quarter of the column
+//! wide, and the row fits. Every other choice is a list row (design,
+//! section 6.3): the options that answer a question (a language, a
+//! keyboard, a disk) are always a list, whatever their number or length,
+//! and a question is never refused for its options.
 
 use manyui_core::{
     elapsed_text_with, escape_untrusted, filter_text_with, link_text, pager_text, progress_amount,
@@ -223,7 +225,8 @@ pub(crate) fn text_error(issue: TextIssue) -> DrawError {
 }
 
 /// The IDs of the choices that may be drawn as buttons: one to three
-/// trailing choices. `fitting_buttons` then checks that they are short.
+/// trailing choices, each marked as an action (MUI-051). An option is
+/// never a button. `fitting_buttons` then checks that they are short.
 pub(crate) fn buttons(document: &Document) -> Vec<String> {
     fn walk<'a>(widget: &'a Widget, out: &mut Vec<Option<&'a Choice>>) {
         match widget {
@@ -243,6 +246,12 @@ pub(crate) fn buttons(document: &Document) -> Vec<String> {
     }
     let mut sequence = Vec::new();
     walk(document.root(), &mut sequence);
+    // An option ends the trailing actions, as any other widget does.
+    for entry in &mut sequence {
+        if entry.is_some_and(|choice| !document.is_action(&choice.id)) {
+            *entry = None;
+        }
+    }
     let trailing: Vec<&Choice> = sequence.iter().rev().map_while(|entry| *entry).collect();
     if (1..=3).contains(&trailing.len()) {
         trailing

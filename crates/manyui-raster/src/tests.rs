@@ -309,26 +309,52 @@ fn the_focused_row_is_scrolled_into_view() {
     assert_eq!(gate.focused_choice(), Some("item-29"));
 }
 
+/// Marks every listed choice as an action (MUI-051).
+fn actions(mut document: Document, ids: &[&str]) -> Document {
+    for id in ids {
+        document = document.with_action(id).unwrap();
+    }
+    document
+}
+
+fn short_question(labels: &[(&str, &str)]) -> Document {
+    let mut children = vec![Widget::Text {
+        id: "t".into(),
+        text: "Choisissez la langue de l’installation.".into(),
+    }];
+    children.extend(labels.iter().map(|(id, label)| choice(id, label)));
+    screen("language", children, vec![])
+}
+
 #[test]
-fn up_to_three_trailing_choices_are_buttons() {
-    let two = screen(
-        "confirm",
-        vec![
-            Widget::Text {
-                id: "t".into(),
-                text: "Installer maintenant ?".into(),
-            },
-            choice("back", "Retour"),
-            choice("go", "Installer"),
-        ],
-        vec![],
+fn up_to_three_trailing_actions_are_buttons() {
+    let two = actions(
+        screen(
+            "confirm",
+            vec![
+                Widget::Text {
+                    id: "t".into(),
+                    text: "Installer maintenant ?".into(),
+                },
+                choice("back", "Retour"),
+                choice("go", "Installer"),
+            ],
+            vec![],
+        ),
+        &["back", "go"],
     );
     assert_eq!(
         layout::buttons(&two),
         vec!["back".to_owned(), "go".to_owned()]
     );
-    assert!(layout::buttons(&disks(4)).is_empty());
-    assert_eq!(layout::buttons(&disks(3)).len(), 3);
+    let all = |count| {
+        let document = disks(count);
+        let ids: Vec<String> = (0..count).map(|index| format!("item-{index}")).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        actions(document, &ids)
+    };
+    assert!(layout::buttons(&all(4)).is_empty());
+    assert_eq!(layout::buttons(&all(3)).len(), 3);
     let mut renderer = renderer(Style::light());
     let mut gate = shown(&mut renderer, two);
     assert_eq!(gate.focused_choice(), Some("back"));
@@ -339,6 +365,60 @@ fn up_to_three_trailing_choices_are_buttons() {
         gate.handle(RasterKey::Activate),
         Ok(RasterOutcome::Select(select)) if select.choice_id == "go"
     ));
+}
+
+#[test]
+fn options_are_list_rows_whatever_their_number_or_length() {
+    // The owner, 2026-12-20: a language choice is a list, extensible to
+    // more languages, never two buttons at the bottom.
+    let mut engine = TextEngine::new(Fonts::noto_sans().unwrap());
+    let look = Look {
+        metrics: Metrics::new(&engine, Scale::ONE),
+        scheme: Scheme::light(),
+        product: None,
+        logo: None,
+    };
+    let two = short_question(&[("fr", "Français"), ("en", "English")]);
+    let three = short_question(&[("fr", "Français"), ("en", "English"), ("de", "Deutsch")]);
+    for question in [&two, &three] {
+        assert!(layout::buttons(question).is_empty());
+        let plan = layout::plan(
+            &mut engine,
+            &look,
+            &Labels::english(),
+            (question, &[]),
+            Some("fr"),
+            (1024, 768),
+        )
+        .unwrap();
+        // Drawn as rows: the focused row is in the scrolling content.
+        assert!(plan.focus.is_some());
+    }
+    assert!(layout::buttons(&disks(3)).is_empty());
+    // Options, then one action: the options stay rows, the action alone
+    // is a button.
+    let mut children = vec![Widget::Text {
+        id: "t".into(),
+        text: "Choisissez la langue de l’installation.".into(),
+    }];
+    children.extend([
+        choice("fr", "Français"),
+        choice("en", "English"),
+        choice("quit", "Quitter"),
+    ]);
+    let mixed = actions(screen("language", children, vec![]), &["quit"]);
+    assert_eq!(layout::buttons(&mixed), vec!["quit".to_owned()]);
+    // An action before an option is not trailing: a row.
+    let mut children = vec![choice("quit", "Quitter"), choice("fr", "Français")];
+    children.insert(
+        0,
+        Widget::Text {
+            id: "t".into(),
+            text: "Langue".into(),
+        },
+    );
+    let before = actions(screen("language", children, vec![]), &["quit"]);
+    assert!(layout::buttons(&before).is_empty());
 }
 
 #[test]
@@ -358,6 +438,8 @@ fn long_trailing_choices_are_list_rows_not_a_refusal() {
         ],
         vec![],
     );
+    // Even marked as actions, long labels are rows.
+    let disks = actions(disks, &["sd0", "sd1", "nvme0"]);
     assert_eq!(layout::buttons(&disks).len(), 3);
     let mut engine = TextEngine::new(Fonts::noto_sans().unwrap());
     let look = Look {
@@ -387,17 +469,20 @@ fn long_trailing_choices_are_list_rows_not_a_refusal() {
     gate.presented(token).unwrap();
     assert_eq!(gate.focused_choice(), Some("sd0"));
     // Short actions stay buttons: no focused row.
-    let confirm = screen(
-        "confirm",
-        vec![
-            Widget::Text {
-                id: "t".into(),
-                text: "Installer maintenant ?".into(),
-            },
-            choice("back", "Retour"),
-            choice("go", "Installer"),
-        ],
-        vec![],
+    let confirm = actions(
+        screen(
+            "confirm",
+            vec![
+                Widget::Text {
+                    id: "t".into(),
+                    text: "Installer maintenant ?".into(),
+                },
+                choice("back", "Retour"),
+                choice("go", "Installer"),
+            ],
+            vec![],
+        ),
+        &["back", "go"],
     );
     let plan = layout::plan(
         &mut engine,

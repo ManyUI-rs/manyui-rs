@@ -632,6 +632,10 @@ pub enum DocumentError {
         widget: String,
         column: usize,
     },
+    /// An action names no choice of the body (MUI-051).
+    ActionNotChoice {
+        widget: String,
+    },
 }
 
 /// Host IDs in an error are public (MUI-018) but up to 8 KiB: `Debug`
@@ -688,6 +692,10 @@ impl std::fmt::Debug for DocumentError {
                 .field("widget", &ShortId(widget))
                 .field("column", column)
                 .finish(),
+            Self::ActionNotChoice { widget } => f
+                .debug_struct("ActionNotChoice")
+                .field("widget", &ShortId(widget))
+                .finish(),
         }
     }
 }
@@ -707,10 +715,13 @@ pub struct Document {
     /// Untrusted columns (MUI-046): tree or table ID and column, in the
     /// order marked.
     untrusted: Vec<(String, usize)>,
+    /// Choices that are actions (MUI-051), in the order marked.
+    actions: Vec<String>,
 }
 
-/// As derived, with the revision and the untrusted columns only when there
-/// are some, so that a document without them prints as before they existed.
+/// As derived, with the revision, the untrusted columns and the actions only
+/// when there are some, so that a document without them prints as before
+/// they existed.
 impl std::fmt::Debug for Document {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut out = f.debug_struct("Document");
@@ -723,6 +734,9 @@ impl std::fmt::Debug for Document {
         }
         if !self.untrusted.is_empty() {
             out.field("untrusted", &self.untrusted);
+        }
+        if !self.actions.is_empty() {
+            out.field("actions", &self.actions);
         }
         out.finish()
     }
@@ -749,6 +763,7 @@ impl Document {
             footer: Vec::new(),
             revision: None,
             untrusted: Vec::new(),
+            actions: Vec::new(),
         })
     }
 
@@ -799,6 +814,39 @@ impl Document {
     /// them escaped and marked, never as public text (MUI-010, MUI-043).
     pub fn untrusted_columns(&self) -> &[(String, usize)] {
         &self.untrusted
+    }
+
+    /// Mark the choice `choice` of the body as an action (MUI-051): a
+    /// command such as continue, back, cancel or quit, rather than one of
+    /// the options that answer a question (a language, a keyboard, a disk).
+    /// A renderer that draws buttons draws only actions as buttons; every
+    /// other choice is a list row, whatever its number or length. Without
+    /// any mark, no choice is an action. Marking a choice twice changes
+    /// nothing.
+    pub fn with_action(mut self, choice: &str) -> Result<Self, DocumentError> {
+        let found = self
+            .entries()
+            .into_iter()
+            .any(|entry| matches!(entry.widget, Widget::Choice(c) if c.id == choice));
+        if !found {
+            return Err(DocumentError::ActionNotChoice {
+                widget: choice.to_owned(),
+            });
+        }
+        if !self.is_action(choice) {
+            self.actions.push(choice.to_owned());
+        }
+        Ok(self)
+    }
+
+    /// Whether the choice `choice` is marked as an action.
+    pub fn is_action(&self, choice: &str) -> bool {
+        self.actions.iter().any(|id| id == choice)
+    }
+
+    /// The choices marked as actions, in the order marked.
+    pub fn actions(&self) -> &[String] {
+        &self.actions
     }
 
     /// Mark this document as revision `revision` of a screen that changes
@@ -1125,6 +1173,51 @@ fn display(roots: &[Widget]) -> Vec<Entry<'_>> {
 mod tests {
     use super::*;
     use crate::{Error, Interaction, Select};
+
+    #[test]
+    fn only_choices_of_the_body_are_actions_and_none_by_default() {
+        let choice = |id: &str| {
+            Widget::Choice(Choice {
+                id: id.into(),
+                label: id.into(),
+                enabled: true,
+            })
+        };
+        let root = Widget::Group {
+            id: "body".into(),
+            label: String::new(),
+            children: vec![
+                Widget::Text {
+                    id: "t".into(),
+                    text: "Text".into(),
+                },
+                choice("fr"),
+                choice("en"),
+                choice("back"),
+            ],
+        };
+        let plain = Document::new("s".into(), "T".into(), root).unwrap();
+        assert!(plain.actions().is_empty());
+        assert!(!plain.is_action("back"));
+        assert!(!format!("{plain:?}").contains("actions"));
+        let marked = plain.clone().with_action("back").unwrap();
+        assert!(marked.is_action("back"));
+        assert!(!marked.is_action("fr"));
+        assert_eq!(marked.actions(), ["back".to_owned()]);
+        assert_eq!(marked.clone().with_action("back").unwrap(), marked);
+        assert_ne!(marked, plain);
+        assert!(format!("{marked:?}").contains("actions"));
+        assert_eq!(
+            plain.clone().with_action("t"),
+            Err(DocumentError::ActionNotChoice { widget: "t".into() })
+        );
+        assert_eq!(
+            plain.with_action("nothing"),
+            Err(DocumentError::ActionNotChoice {
+                widget: "nothing".into()
+            })
+        );
+    }
 
     #[test]
     fn unlabelled_groups_are_structural_and_footer_excludes_choices() {
