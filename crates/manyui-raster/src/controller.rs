@@ -555,9 +555,8 @@ impl Targets {
 
     /// The target at pixel (`x`, `y`), if any.
     pub fn hit(&self, x: u32, y: u32) -> Option<Target> {
-        let inside = |r: &PixelRect| {
-            x >= r.x && x - r.x < r.width && y >= r.y && y - r.y < r.height
-        };
+        let inside =
+            |r: &PixelRect| x >= r.x && x - r.x < r.width && y >= r.y && y - r.y < r.height;
         self.entries
             .iter()
             .rev()
@@ -575,7 +574,9 @@ impl Targets {
 
     /// Every target and its rectangle, in drawing order.
     pub fn iter(&self) -> impl Iterator<Item = (Target, PixelRect)> + '_ {
-        self.entries.iter().map(|(target, _, rect)| (*target, *rect))
+        self.entries
+            .iter()
+            .map(|(target, _, rect)| (*target, *rect))
     }
 
     /// A public line for tests that drive the pointer:
@@ -815,7 +816,10 @@ mod tests {
         assert_eq!(clicks.release(Some(Target::Back), 250), None);
         // A row: the second click within the delay acts.
         let row = Some(Target::Row(3));
-        assert_eq!(clicks.press(row, 1000), Some(RasterKey::Point(Target::Row(3))));
+        assert_eq!(
+            clicks.press(row, 1000),
+            Some(RasterKey::Point(Target::Row(3)))
+        );
         assert_eq!(clicks.release(row, 1050), None);
         clicks.press(row, 1200);
         assert_eq!(

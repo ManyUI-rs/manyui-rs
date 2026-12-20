@@ -853,3 +853,79 @@ fn the_cursor_is_drawn_with_its_damage_and_lifted_exactly() {
     renderer.set_cursor(None);
     assert_eq!(renderer.pixels(), &before[..]);
 }
+
+#[test]
+fn a_new_screen_puts_the_focus_back_on_the_list_never_on_back() {
+    let mut renderer = renderer(Style::light());
+    let mut gate = shown(&mut renderer, ok_back_question());
+    gate.handle(RasterKey::NextZone).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    assert!(renderer.targets().rect(Target::Back).is_some());
+    // Another screen: the list has the focus, so Enter cannot go back.
+    let next = screen(
+        "keyboard",
+        vec![choice("fr", "Français"), choice("us", "US")],
+        vec![],
+    )
+    .with_ok()
+    .with_back();
+    gate.replace_document(next);
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    assert!(matches!(
+        gate.handle(RasterKey::Activate),
+        Ok(RasterOutcome::Select(_))
+    ));
+    // The same with the host's focus, and on a screen without choices:
+    // Enter there is the host's, never Back.
+    gate.handle(RasterKey::NextZone).unwrap();
+    let message = screen(
+        "secret",
+        vec![Widget::Text {
+            id: "t".into(),
+            text: "Phrase de passe".into(),
+        }],
+        vec![],
+    )
+    .with_ok()
+    .with_back();
+    gate.replace_document_focused(message, None).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    assert_eq!(
+        gate.handle(RasterKey::Activate),
+        Ok(RasterOutcome::Continue)
+    );
+}
+
+#[test]
+fn a_masked_field_loses_its_focus_colour_while_a_button_has_the_focus() {
+    let mut renderer = renderer(Style::light());
+    let document = secret(4).with_ok().with_back();
+    let mut gate = shown(&mut renderer, document);
+    let focus = renderer.scheme().focus.value();
+    let count = |pixels: &[u32]| pixels.iter().filter(|p| **p == focus).count();
+    let with_field = count(renderer.pixels());
+    gate.handle(RasterKey::NextZone).unwrap();
+    let token = renderer.draw(&mut gate, &Labels::english()).unwrap();
+    gate.presented(token).unwrap();
+    let on_back = renderer.targets().rect(Target::Back).unwrap();
+    // The focus colour is now only around Back.
+    let width = WIDTH as usize;
+    let outside = renderer
+        .pixels()
+        .iter()
+        .enumerate()
+        .filter(|(index, p)| {
+            let (x, y) = ((index % width) as u32, (index / width) as u32);
+            let near = x + 8 >= on_back.x
+                && x < on_back.x + on_back.width + 8
+                && y + 8 >= on_back.y
+                && y < on_back.y + on_back.height + 8;
+            **p == focus && !near
+        })
+        .count();
+    assert_eq!(outside, 0);
+    assert!(with_field > 0);
+}

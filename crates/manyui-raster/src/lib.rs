@@ -388,7 +388,8 @@ impl GraphicalRenderer {
             x1: x1 as i32,
             y1: y1 as i32,
         };
-        self.canvas.stroke_path(&path, 2.0 * f, Rgb(0xFF, 0xFF, 0xFF), clip);
+        self.canvas
+            .stroke_path(&path, 2.0 * f, Rgb(0xFF, 0xFF, 0xFF), clip);
         self.canvas.fill_path(&path, Rgb(0, 0, 0), clip);
         self.cursor = Some(Cursor {
             at: (x, y),

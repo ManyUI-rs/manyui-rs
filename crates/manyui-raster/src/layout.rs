@@ -834,14 +834,18 @@ impl Builder<'_, '_> {
         let line = m.body_line.height;
         let h = line + m.unit;
         let (x, y, w) = (self.x, self.y, self.w);
-        let edge = if cursor { m.ring } else { m.border };
+        // While OK or Back has the focus, the box loses its focus colour,
+        // so that Enter's target is never in doubt; the caret stays, since
+        // typing still goes to the field.
+        let ringed = cursor && self.list_focused;
+        let edge = if ringed { m.ring } else { m.border };
         self.ops.push(Op::RoundRect {
             x,
             y,
             w,
             h,
             radius: m.radius,
-            colour: if cursor { s.focus } else { s.muted },
+            colour: if ringed { s.focus } else { s.muted },
         });
         self.ops.push(Op::RoundRect {
             x: x + edge,
@@ -916,12 +920,12 @@ pub(crate) fn column(m: &Metrics, width: u32) -> Result<(i32, i32), DrawError> {
 
 /// Lay `document` out for a `width` × `height` canvas. `slots` gives the
 /// room of each slot's private content; without it, a slot is refused.
-pub(crate) fn plan(
+pub(crate) fn plan<'f>(
     engine: &mut TextEngine,
     look: &Look,
     labels: &Labels<'_>,
     (document, slots): (&Document, &[SlotSize]),
-    focus: impl Into<Focus<'_>>,
+    focus: impl Into<Focus<'f>>,
     (width, height): (u32, u32),
 ) -> Result<Plan, DrawError> {
     let focus = focus.into();
