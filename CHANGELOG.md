@@ -4,6 +4,16 @@
 
 ### Changed
 
+- A drawing area for pen input (MUI-055, Sketcher's request, the owner 2026-12-24).
+  - `Widget::Drawing { id, name, text, strokes }`: an accessible `name`, the host's public text equivalent `text` (both not empty), and `strokes: Vec<Stroke>`; a `Stroke` holds `points: Vec<StrokePoint>` (at least one), a `StrokePoint` is `{ x, y, width }` as `f32` in the area's own coordinates, each finite and from 0 to 1. Points compare by bits, so `Widget` and `Document` stay `Eq`.
+  - Limits, to cap memory: `MAX_STROKES` (4096) strokes per area and `MAX_DRAWING_POINTS` (65536) points in all the areas of a document (768 KiB of points). New `DocumentError::InvalidDrawing { widget, problem: DrawingProblem }` (`Name`, `Text`, `EmptyStroke`, `TooManyStrokes`, `TooManyPoints`, `Point`; `non_exhaustive`) and `DocumentError::DrawingInFooter`.
+  - A drawing area is never in the footer, never a choice and takes no intent. `PrivateView::new` refuses a document holding one with the new `OnScreenError::DrawingInPrivateView { widget }`. `Document::has_drawing()`.
+  - `drawing_text(labels, name, text)` is `name`, `labels.separator`, `text`: the CLI, the TUI and the cells show exactly that, as a `Text` holding it, and nothing of the strokes. This workspace's copy of `manyui-raster` refuses it (`DrawError::Unsupported`); the `manyui-raster` repository draws it.
+  - `manyui-document/1` gains the widget type `drawing`, with `strokes` as `[{"points": [[x, y, width], ...]}]`, and the codes `drawing-in-footer`, `drawing.name`, `drawing.text`, `drawing.empty-stroke`, `drawing.too-many-strokes`, `drawing.too-many-points`, `drawing.point` and `drawing.invalid`. Documents without a drawing encode byte-identically; a decoder older than this refuses one that has it.
+  - Coordinates and widths are checked against 0..1 as JSON numbers, before they are narrowed to `f32`, so a value just outside, which `f32` would round into range, is refused (`drawing.point`), as the schema refuses it (Installer's review).
+  - Adding a variant to `Widget` and to `OnScreenError` breaks exhaustive matches outside this workspace (no other repository matches `OnScreenError`).
+
+  Assisted-by: AI.
 - `manyui-raster`: links have their own colour, and the accent is a mark (KmsConsole's request, approved by the owner on 2026-12-24). `Scheme` gains `link`: links are drawn in it, checked at 4.5:1 against the background and the surface. The accent fills and marks (focused rows and buttons, selection marks, checks, progress) and is no longer text, so it needs 3:1 against the background and the surface (WCAG 2, 1.4.11), and `on_accent` 4.5:1 on it. A brand accent between 3:1 and 4.5:1, such as KmsConsole's teal `#067b77` on `#0e1b1d`, is now kept instead of being replaced by the built-in blue. `Scheme::accessible` replaces a failing link with the built-in one, or with the text colour. The built-in schemes' link is their accent, so the goldens do not change. A product that builds `Scheme` as a struct literal must add `link`.
 
   Assisted-by: AI.

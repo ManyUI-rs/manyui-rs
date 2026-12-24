@@ -52,6 +52,9 @@ pub enum OnScreenError {
     UnknownSlot { slot: String },
     /// Content was given twice for the same slot.
     DuplicateContent { slot: String },
+    /// The document holds a drawing area (MUI-055), which is never in a
+    /// private view; names the area's public widget ID.
+    DrawingInPrivateView { widget: String },
 }
 
 impl OnScreen {
@@ -160,6 +163,16 @@ pub struct PrivateView {
 
 impl PrivateView {
     pub fn new(document: Document, slots: Vec<(String, OnScreen)>) -> Result<Self, OnScreenError> {
+        let drawing = document
+            .entries()
+            .into_iter()
+            .chain(document.footer_entries())
+            .find(|entry| matches!(entry.widget, Widget::Drawing { .. }));
+        if let Some(entry) = drawing {
+            return Err(OnScreenError::DrawingInPrivateView {
+                widget: entry.widget.id().to_owned(),
+            });
+        }
         let mut expected: Vec<&str> = document
             .display_entries()
             .into_iter()
@@ -324,6 +337,34 @@ mod tests {
         assert_eq!(
             OnScreen::matrix(0, Vec::new(), String::new()).unwrap_err(),
             OnScreenError::InvalidMatrix
+        );
+    }
+
+    #[test]
+    fn a_drawing_area_is_never_in_a_private_view() {
+        let doc = Document::new(
+            "pad".into(),
+            "Pen".into(),
+            Widget::Group {
+                id: "body".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Slot { id: "key".into() },
+                    Widget::Drawing {
+                        id: "area".into(),
+                        name: "Test area".into(),
+                        text: "No stroke".into(),
+                        strokes: Vec::new(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            PrivateView::new(doc, vec![("key".into(), OnScreen::text(MARKER.into()))]).unwrap_err(),
+            OnScreenError::DrawingInPrivateView {
+                widget: "area".into()
+            }
         );
     }
 

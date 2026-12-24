@@ -5,6 +5,7 @@ use crate::collections::{
     check_focused, check_table, check_tiles, check_tree, CollectionProblem, Column, Shading, Sort,
     TableRow, Tile, TreeRow, Window, ITEM_ID_BYTES,
 };
+use crate::drawing::{check_drawing, DrawingProblem, Stroke};
 use crate::{Choice, Screen};
 
 /// A public display value. Absence and an unknown value are distinct.
@@ -295,6 +296,24 @@ pub enum Widget {
         length: u32,
         /// Whether text renderers end the field with the input mark `_`.
         cursor: bool,
+    },
+    /// An area the person draws in with a pen (MUI-055). The host owns the
+    /// strokes, built from pen events, and sends them in each document;
+    /// renderers draw them and never store, save or send them. Text
+    /// renderers show [`crate::drawing_text`] only. Never in the footer,
+    /// and a document holding one is never a [`crate::PrivateView`]. It
+    /// takes no key and gives no intent: pen events are input to the host.
+    Drawing {
+        id: String,
+        /// The accessible name, such as "Test area"; not empty.
+        name: String,
+        /// Public text standing for the drawing, supplied by the host, such
+        /// as the number of strokes and the pressure range; not empty.
+        text: String,
+        /// The strokes, in the order drawn: at most
+        /// [`crate::MAX_STROKES`], and at most [`crate::MAX_DRAWING_POINTS`]
+        /// points in all the drawing areas of a document.
+        strokes: Vec<Stroke>,
     },
 }
 
@@ -588,6 +607,7 @@ impl Widget {
             | Self::Pager { id, .. }
             | Self::Untrusted { id, .. }
             | Self::SecretEntry { id, .. }
+            | Self::Drawing { id, .. }
             | Self::Slot { id } => id,
             Self::Choice(choice) => &choice.id,
         }
@@ -644,6 +664,13 @@ pub enum DocumentError {
     ActionNotChoice {
         widget: String,
     },
+    /// A drawing area is invalid (MUI-055).
+    InvalidDrawing {
+        widget: String,
+        problem: DrawingProblem,
+    },
+    /// A drawing area cannot be in the footer, which is always shown whole.
+    DrawingInFooter,
 }
 
 /// Host IDs in an error are public (MUI-018) but up to 8 KiB: `Debug`
@@ -704,6 +731,12 @@ impl std::fmt::Debug for DocumentError {
                 .debug_struct("ActionNotChoice")
                 .field("widget", &ShortId(widget))
                 .finish(),
+            Self::InvalidDrawing { widget, problem } => f
+                .debug_struct("InvalidDrawing")
+                .field("widget", &ShortId(widget))
+                .field("problem", problem)
+                .finish(),
+            Self::DrawingInFooter => f.write_str("DrawingInFooter"),
         }
     }
 }
@@ -950,6 +983,7 @@ impl Document {
                     return Err(DocumentError::ControlInFooter)
                 }
                 Widget::Untrusted { .. } => return Err(DocumentError::UntrustedInFooter),
+                Widget::Drawing { .. } => return Err(DocumentError::DrawingInFooter),
                 Widget::Group { children, .. } => pending.extend(children.iter()),
                 _ => {}
             }
@@ -1003,6 +1037,13 @@ impl Document {
         false
     }
 
+    /// Whether the body holds a [`Widget::Drawing`] (MUI-055).
+    pub fn has_drawing(&self) -> bool {
+        self.entries()
+            .iter()
+            .any(|entry| matches!(entry.widget, Widget::Drawing { .. }))
+    }
+
     /// Visit every node in document order without depending on a UI toolkit.
     pub fn entries(&self) -> Vec<Entry<'_>> {
         let mut result = Vec::new();
@@ -1044,6 +1085,7 @@ impl Document {
                     | Widget::Pager { .. }
                     | Widget::Untrusted { .. }
                     | Widget::SecretEntry { .. }
+                    | Widget::Drawing { .. }
                     | Widget::Slot { .. } => None,
                 })
                 .collect(),
@@ -1056,6 +1098,7 @@ fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), Docum
     let mut collections = HashSet::new();
     let mut tiles = Vec::new();
     let mut controls = Vec::new();
+    let mut points = 0;
     let mut pending: Vec<&Widget> = roots.collect();
     while let Some(node) = pending.pop() {
         if node.id().is_empty() {
@@ -1145,6 +1188,17 @@ fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), Docum
             Widget::Pager { id, applies_to, .. } => {
                 controls.push((id.as_str(), applies_to.as_str()))
             }
+            Widget::Drawing {
+                id,
+                name,
+                text,
+                strokes,
+            } => check_drawing(name, text, strokes, &mut points).map_err(|problem| {
+                DocumentError::InvalidDrawing {
+                    widget: id.clone(),
+                    problem,
+                }
+            })?,
             _ => {}
         }
     }
@@ -1898,6 +1952,97 @@ mod secret_entry_tests {
         assert_eq!(
             doc.with_footer(vec![entry("field", 2)]),
             Err(DocumentError::DuplicateWidgetId)
+        );
+    }
+}
+
+#[cfg(test)]
+mod drawing_tests {
+    use super::*;
+    use crate::{StrokePoint, MAX_DRAWING_POINTS};
+
+    fn area(id: &str, strokes: Vec<Stroke>) -> Widget {
+        Widget::Drawing {
+            id: id.into(),
+            name: "Test area".into(),
+            text: "1 stroke".into(),
+            strokes,
+        }
+    }
+
+    fn line(points: usize) -> Stroke {
+        Stroke {
+            points: vec![
+                StrokePoint {
+                    x: 0.5,
+                    y: 0.5,
+                    width: 1.0,
+                };
+                points
+            ],
+        }
+    }
+
+    #[test]
+    fn a_drawing_is_validated_and_never_a_choice() {
+        let doc = Document::new("s".into(), "T".into(), area("pad", vec![line(2)])).unwrap();
+        assert!(doc.has_drawing());
+        assert!(doc.choice_screen().choices.is_empty());
+        let intent = crate::ItemIntent {
+            screen_id: "s".into(),
+            revision: None,
+            widget: "pad".into(),
+            action: crate::ItemAction::Activate("pad".into()),
+        };
+        assert_eq!(
+            doc.check_item_intent(&intent),
+            Err(crate::IntentError::UnknownWidget)
+        );
+        assert_eq!(
+            Document::new("s".into(), "T".into(), area("pad", vec![line(0)])),
+            Err(DocumentError::InvalidDrawing {
+                widget: "pad".into(),
+                problem: DrawingProblem::EmptyStroke
+            })
+        );
+    }
+
+    #[test]
+    fn the_point_limit_spans_the_document() {
+        let half = MAX_DRAWING_POINTS / 2;
+        let root = |extra: usize| Widget::Group {
+            id: "g".into(),
+            label: String::new(),
+            children: vec![
+                area("a", vec![line(half)]),
+                area("b", vec![line(half + extra)]),
+            ],
+        };
+        assert!(Document::new("s".into(), "T".into(), root(0)).is_ok());
+        assert!(matches!(
+            Document::new("s".into(), "T".into(), root(1)),
+            Err(DocumentError::InvalidDrawing {
+                problem: DrawingProblem::TooManyPoints,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_drawing_is_never_in_the_footer() {
+        let doc = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Text {
+                id: "t".into(),
+                text: "x".into(),
+            },
+        )
+        .unwrap();
+        assert!(!doc.has_drawing());
+        assert_eq!(
+            doc.with_footer(vec![area("pad", Vec::new())]),
+            Err(DocumentError::DrawingInFooter)
         );
     }
 }

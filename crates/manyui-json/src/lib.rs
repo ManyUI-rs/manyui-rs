@@ -17,9 +17,9 @@
 //! ([`MAX_SAFE_INTEGER`]), and groups nest at most [`GROUP_DEPTH`] deep, so
 //! that every document [`encode`] writes, [`decode`] reads back.
 use manyui_core::{
-    Align, CheckState, Choice, Column, ControlProblem, Document, DocumentError, FieldValue,
-    FilterOption, LinkTarget, SecretRepeat, Shading, Sort, SortDirection, StatusTone, StepState,
-    TableRow, Tile, Tone, TreeRow, Widget, Window,
+    Align, CheckState, Choice, Column, ControlProblem, Document, DocumentError, DrawingProblem,
+    FieldValue, FilterOption, LinkTarget, SecretRepeat, Shading, Sort, SortDirection, StatusTone,
+    StepState, Stroke, StrokePoint, TableRow, Tile, Tone, TreeRow, Widget, Window,
 };
 use serde::{Deserialize, Serialize};
 
@@ -122,6 +122,19 @@ impl From<DocumentError> for JsonError {
                 Self::widget("untrusted-column", &widget)
             }
             DocumentError::ActionNotChoice { widget } => Self::widget("action", &widget),
+            DocumentError::DrawingInFooter => Self::new("drawing-in-footer"),
+            DocumentError::InvalidDrawing { widget, problem } => Self::widget(
+                match problem {
+                    DrawingProblem::Name => "drawing.name",
+                    DrawingProblem::Text => "drawing.text",
+                    DrawingProblem::EmptyStroke => "drawing.empty-stroke",
+                    DrawingProblem::TooManyStrokes => "drawing.too-many-strokes",
+                    DrawingProblem::TooManyPoints => "drawing.too-many-points",
+                    DrawingProblem::Point => "drawing.point",
+                    _ => "drawing.invalid",
+                },
+                &widget,
+            ),
             DocumentError::InvalidCollection {
                 widget,
                 item,
@@ -435,6 +448,47 @@ enum WidgetJson {
         length: u32,
         cursor: bool,
     },
+    /// A drawing area (MUI-055): public strokes the host owns.
+    Drawing {
+        id: String,
+        name: String,
+        text: String,
+        strokes: Vec<StrokeJson>,
+    },
+}
+
+/// A stroke: points as `[x, y, width]`, compact since a stroke may hold
+/// thousands.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrokeJson {
+    points: Vec<[Unit; 3]>,
+}
+
+/// A coordinate or width of a stroke point, encoded as its `f32`.
+///
+/// Decoded as `f64` and checked against 0..1 before narrowing, as the
+/// schema says: a value outside, such as `1.0000000001` or `-1e-50`,
+/// which `f32` would round into range, becomes NaN, so that validation
+/// refuses it (`drawing.point`), never a rounded value (Installer's review).
+#[derive(Clone, Copy)]
+struct Unit(f32);
+
+impl Serialize for Unit {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f32(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Unit {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = f64::deserialize(deserializer)?;
+        Ok(Unit(if (0.0..=1.0).contains(&value) {
+            value as f32
+        } else {
+            f32::NAN
+        }))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -853,6 +907,30 @@ fn widget_from(json: WidgetJson, depth: usize) -> Result<Widget, JsonError> {
             length,
             cursor,
         },
+        WidgetJson::Drawing {
+            id,
+            name,
+            text,
+            strokes,
+        } => Widget::Drawing {
+            id,
+            name,
+            text,
+            strokes: strokes
+                .into_iter()
+                .map(|stroke| Stroke {
+                    points: stroke
+                        .points
+                        .into_iter()
+                        .map(|[x, y, width]| StrokePoint {
+                            x: x.0,
+                            y: y.0,
+                            width: width.0,
+                        })
+                        .collect(),
+                })
+                .collect(),
+        },
     })
 }
 
@@ -1142,6 +1220,26 @@ fn widget_to(widget: &Widget, depth: usize) -> Result<WidgetJson, JsonError> {
             }),
             length: *length,
             cursor: *cursor,
+        },
+        Widget::Drawing {
+            id,
+            name,
+            text,
+            strokes,
+        } => WidgetJson::Drawing {
+            id: id.clone(),
+            name: name.clone(),
+            text: text.clone(),
+            strokes: strokes
+                .iter()
+                .map(|stroke| StrokeJson {
+                    points: stroke
+                        .points
+                        .iter()
+                        .map(|point| [Unit(point.x), Unit(point.y), Unit(point.width)])
+                        .collect(),
+                })
+                .collect(),
         },
     })
 }
