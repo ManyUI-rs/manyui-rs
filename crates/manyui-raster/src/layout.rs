@@ -514,7 +514,7 @@ impl Builder<'_, '_> {
                 ..
             } => self.secret(label, *repeat, *length, *cursor)?,
             Widget::Link { label, target, .. } => {
-                self.paragraph(&link_text(label, target), Weight::Regular, body, s.accent)?;
+                self.paragraph(&link_text(label, target), Weight::Regular, body, s.link)?;
             }
             Widget::Status {
                 label, value, tone, ..

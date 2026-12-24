@@ -44,9 +44,13 @@ pub struct Scheme {
     pub surface: Rgb,
     pub text: Rgb,
     pub muted: Rgb,
-    /// Focused rows and buttons, progress, links (text: checked at
-    /// [`TEXT_CONTRAST`] against the background).
+    /// Focused rows and buttons, selection marks, checks, progress: a
+    /// colour for fills and marks, checked at [`MARK_CONTRAST`] against
+    /// the background and the surface (WCAG 2, 1.4.11). Never text.
     pub accent: Rgb,
+    /// Links: text, checked at [`TEXT_CONTRAST`] against the background
+    /// and the surface.
+    pub link: Rgb,
     /// Text on the accent.
     pub on_accent: Rgb,
     /// The focus ring.
@@ -64,6 +68,7 @@ impl Scheme {
             text: Rgb(28, 30, 33),
             muted: Rgb(84, 89, 95),
             accent: Rgb(0, 90, 158),
+            link: Rgb(0, 90, 158),
             on_accent: Rgb(255, 255, 255),
             focus: Rgb(0, 90, 158),
             warning: Rgb(176, 80, 0),
@@ -79,6 +84,7 @@ impl Scheme {
             text: Rgb(236, 238, 241),
             muted: Rgb(170, 176, 184),
             accent: Rgb(110, 170, 240),
+            link: Rgb(110, 170, 240),
             on_accent: Rgb(16, 20, 24),
             focus: Rgb(110, 170, 240),
             warning: Rgb(240, 170, 60),
@@ -99,10 +105,11 @@ impl Scheme {
             + text(self.muted, self.background)
             + text(self.muted, self.surface)
             + text(self.on_accent, self.accent)
-            // Links are text in the accent.
-            + text(self.accent, self.background)
+            + text(self.link, self.background)
+            + text(self.link, self.surface)
             + mark(self.focus, self.background)
-            // Marks in the footer and the progress bar's fill.
+            // Fills and marks, in the content and in the footer.
+            + mark(self.accent, self.background)
             + mark(self.accent, self.surface)
             + mark(self.warning, self.background)
             + mark(self.warning, self.surface)
@@ -144,11 +151,21 @@ impl Scheme {
             }
         }
         if s.on_accent.contrast(s.accent) < TEXT_CONTRAST
-            || s.accent.contrast(s.background) < TEXT_CONTRAST
+            || s.accent.contrast(s.background) < MARK_CONTRAST
             || s.accent.contrast(s.surface) < MARK_CONTRAST
         {
             s.accent = fallback.accent;
             s.on_accent = fallback.on_accent;
+        }
+        if s.link.contrast(s.background) < TEXT_CONTRAST
+            || s.link.contrast(s.surface) < TEXT_CONTRAST
+        {
+            s.link = fallback.link;
+            if s.link.contrast(s.background) < TEXT_CONTRAST
+                || s.link.contrast(s.surface) < TEXT_CONTRAST
+            {
+                s.link = s.text;
+            }
         }
         if s.focus.contrast(s.background) < MARK_CONTRAST {
             s.focus = fallback.focus;
@@ -227,20 +244,42 @@ mod tests {
     }
 
     #[test]
-    fn an_accent_too_light_for_link_text_is_replaced() {
-        // 3:1 is enough for a mark but not for a link drawn in the accent.
-        let mut scheme = Scheme::light();
-        scheme.accent = Rgb(0, 150, 200);
-        scheme.on_accent = Rgb(0, 0, 0);
+    fn an_accent_is_a_mark_and_a_link_is_text() {
+        // KmsConsole's dark scheme: the teal accent is 3.44:1 on the
+        // background, enough for fills and marks, and is kept.
+        let mut scheme = Scheme::dark();
+        scheme.background = Rgb(0x0e, 0x1b, 0x1d);
+        scheme.surface = Rgb(0x0e, 0x1b, 0x1d);
+        scheme.accent = Rgb(0x06, 0x7b, 0x77);
+        scheme.on_accent = Rgb(255, 255, 255);
+        scheme.link = Rgb(0x6f, 0xd8, 0xcd);
         let contrast = scheme.accent.contrast(scheme.background);
         assert!(
             (MARK_CONTRAST..TEXT_CONTRAST).contains(&contrast),
             "{contrast}"
         );
+        assert!(scheme.passes());
+        assert_eq!(scheme.accessible(), scheme);
+        // The same colour as a link is too light for text: only the link
+        // is replaced.
+        scheme.link = scheme.accent;
         assert!(!scheme.passes());
         let fixed = scheme.accessible();
         assert!(fixed.passes());
+        assert_eq!(fixed.accent, Rgb(0x06, 0x7b, 0x77));
+        assert_eq!(fixed.link, Scheme::dark().link);
+    }
+
+    #[test]
+    fn an_accent_below_three_to_one_is_replaced() {
+        let mut scheme = Scheme::light();
+        scheme.accent = Rgb(150, 190, 230);
+        scheme.on_accent = Rgb(0, 0, 0);
+        assert!(scheme.accent.contrast(scheme.background) < MARK_CONTRAST);
+        let fixed = scheme.accessible();
+        assert!(fixed.passes());
         assert_eq!(fixed.accent, Scheme::light().accent);
+        assert_eq!(fixed.link, Scheme::light().link);
     }
 
     #[test]
@@ -252,6 +291,7 @@ mod tests {
             text: grey,
             muted: grey,
             accent: grey,
+            link: grey,
             on_accent: grey,
             focus: grey,
             warning: grey,
