@@ -4,6 +4,9 @@
 
 ### Changed
 
+- `manyui-raster`: links have their own colour, and the accent is a mark (KmsConsole's request, approved by the owner on 2026-12-24). `Scheme` gains `link`: links are drawn in it, checked at 4.5:1 against the background and the surface. The accent fills and marks (focused rows and buttons, selection marks, checks, progress) and is no longer text, so it needs 3:1 against the background and the surface (WCAG 2, 1.4.11), and `on_accent` 4.5:1 on it. A brand accent between 3:1 and 4.5:1, such as KmsConsole's teal `#067b77` on `#0e1b1d`, is now kept instead of being replaced by the built-in blue. `Scheme::accessible` replaces a failing link with the built-in one, or with the text colour. The built-in schemes' link is their accent, so the goldens do not change. A product that builds `Scheme` as a struct literal must add `link`.
+
+  Assisted-by: AI.
 - OK and Back, and the pointer, in `manyui-raster` (MUI-052; the owner, 2026-12-20: « on devrait pouvoir tout faire à la souris », « il manque OK cancel »; he chose « Retour » = Escape for the second button).
   - `Document::with_ok()` / `has_ok()` (Enter answers this screen) and `with_back()` / `has_back()` (Escape goes back on it). `manyui-document/1` gains optional `"ok": true` and `"back": true`, absent otherwise, so documents without them encode byte-identically; an explicit `false` is refused (`json.shape`). A decoder older than this refuses a document that has them (`deny_unknown_fields`).
   - `Labels` gains `ok` (`"OK"`) and `back` (`"Back"`). A product that builds `Labels` as a struct literal without `..Labels::english()` must add them.
