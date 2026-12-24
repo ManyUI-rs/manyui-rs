@@ -10,6 +10,7 @@
   - A drawing area is never in the footer, never a choice and takes no intent. `PrivateView::new` refuses a document holding one with the new `OnScreenError::DrawingInPrivateView { widget }`. `Document::has_drawing()`.
   - `drawing_text(labels, name, text)` is `name`, `labels.separator`, `text`: the CLI, the TUI and the cells show exactly that, as a `Text` holding it, and nothing of the strokes. This workspace's copy of `manyui-raster` refuses it (`DrawError::Unsupported`); the `manyui-raster` repository draws it.
   - `manyui-document/1` gains the widget type `drawing`, with `strokes` as `[{"points": [[x, y, width], ...]}]`, and the codes `drawing-in-footer`, `drawing.name`, `drawing.text`, `drawing.empty-stroke`, `drawing.too-many-strokes`, `drawing.too-many-points`, `drawing.point` and `drawing.invalid`. Documents without a drawing encode byte-identically; a decoder older than this refuses one that has it.
+  - Coordinates and widths are checked against 0..1 as JSON numbers, before they are narrowed to `f32`, so a value just outside, which `f32` would round into range, is refused (`drawing.point`), as the schema refuses it (Installer's review).
   - Adding a variant to `Widget` and to `OnScreenError` breaks exhaustive matches outside this workspace (no other repository matches `OnScreenError`).
 
   Assisted-by: AI.

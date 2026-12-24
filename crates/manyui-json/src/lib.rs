@@ -462,7 +462,33 @@ enum WidgetJson {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StrokeJson {
-    points: Vec<[f32; 3]>,
+    points: Vec<[Unit; 3]>,
+}
+
+/// A coordinate or width of a stroke point, encoded as its `f32`.
+///
+/// Decoded as `f64` and checked against 0..1 before narrowing, as the
+/// schema says: a value outside, such as `1.0000000001` or `-1e-50`,
+/// which `f32` would round into range, becomes NaN, so that validation
+/// refuses it (`drawing.point`), never a rounded value (Installer's review).
+#[derive(Clone, Copy)]
+struct Unit(f32);
+
+impl Serialize for Unit {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f32(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for Unit {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = f64::deserialize(deserializer)?;
+        Ok(Unit(if (0.0..=1.0).contains(&value) {
+            value as f32
+        } else {
+            f32::NAN
+        }))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -896,7 +922,11 @@ fn widget_from(json: WidgetJson, depth: usize) -> Result<Widget, JsonError> {
                     points: stroke
                         .points
                         .into_iter()
-                        .map(|[x, y, width]| StrokePoint { x, y, width })
+                        .map(|[x, y, width]| StrokePoint {
+                            x: x.0,
+                            y: y.0,
+                            width: width.0,
+                        })
                         .collect(),
                 })
                 .collect(),
@@ -1206,7 +1236,7 @@ fn widget_to(widget: &Widget, depth: usize) -> Result<WidgetJson, JsonError> {
                     points: stroke
                         .points
                         .iter()
-                        .map(|point| [point.x, point.y, point.width])
+                        .map(|point| [Unit(point.x), Unit(point.y), Unit(point.width)])
                         .collect(),
                 })
                 .collect(),

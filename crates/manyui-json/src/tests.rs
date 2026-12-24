@@ -867,6 +867,9 @@ mod drawing {
             (json!([{"points": [[1.5, 0, 0]]}]), "drawing.point"),
             (json!([{"points": [[0, -1, 0]]}]), "drawing.point"),
             (json!([{"points": [[0, 0, 1e40]]}]), "drawing.point"),
+            // Out of range as f64, though f32 would round them into range.
+            (json!([{"points": [[1.000_000_000_1, 0, 0]]}]), "drawing.point"),
+            (json!([{"points": [[0, -1e-50, 0]]}]), "drawing.point"),
             (json!([{"points": []}]), "drawing.empty-stroke"),
         ] {
             let value = area(strokes);
