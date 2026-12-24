@@ -17,9 +17,9 @@
 //! ([`MAX_SAFE_INTEGER`]), and groups nest at most [`GROUP_DEPTH`] deep, so
 //! that every document [`encode`] writes, [`decode`] reads back.
 use manyui_core::{
-    Align, CheckState, Choice, Column, ControlProblem, Document, DocumentError, FieldValue,
-    FilterOption, LinkTarget, SecretRepeat, Shading, Sort, SortDirection, StatusTone, StepState,
-    TableRow, Tile, Tone, TreeRow, Widget, Window,
+    Align, CheckState, Choice, Column, ControlProblem, Document, DocumentError, DrawingProblem,
+    FieldValue, FilterOption, LinkTarget, SecretRepeat, Shading, Sort, SortDirection, StatusTone,
+    StepState, Stroke, StrokePoint, TableRow, Tile, Tone, TreeRow, Widget, Window,
 };
 use serde::{Deserialize, Serialize};
 
@@ -122,6 +122,19 @@ impl From<DocumentError> for JsonError {
                 Self::widget("untrusted-column", &widget)
             }
             DocumentError::ActionNotChoice { widget } => Self::widget("action", &widget),
+            DocumentError::DrawingInFooter => Self::new("drawing-in-footer"),
+            DocumentError::InvalidDrawing { widget, problem } => Self::widget(
+                match problem {
+                    DrawingProblem::Name => "drawing.name",
+                    DrawingProblem::Text => "drawing.text",
+                    DrawingProblem::EmptyStroke => "drawing.empty-stroke",
+                    DrawingProblem::TooManyStrokes => "drawing.too-many-strokes",
+                    DrawingProblem::TooManyPoints => "drawing.too-many-points",
+                    DrawingProblem::Point => "drawing.point",
+                    _ => "drawing.invalid",
+                },
+                &widget,
+            ),
             DocumentError::InvalidCollection {
                 widget,
                 item,
@@ -435,6 +448,21 @@ enum WidgetJson {
         length: u32,
         cursor: bool,
     },
+    /// A drawing area (MUI-055): public strokes the host owns.
+    Drawing {
+        id: String,
+        name: String,
+        text: String,
+        strokes: Vec<StrokeJson>,
+    },
+}
+
+/// A stroke: points as `[x, y, width]`, compact since a stroke may hold
+/// thousands.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrokeJson {
+    points: Vec<[f32; 3]>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -853,6 +881,26 @@ fn widget_from(json: WidgetJson, depth: usize) -> Result<Widget, JsonError> {
             length,
             cursor,
         },
+        WidgetJson::Drawing {
+            id,
+            name,
+            text,
+            strokes,
+        } => Widget::Drawing {
+            id,
+            name,
+            text,
+            strokes: strokes
+                .into_iter()
+                .map(|stroke| Stroke {
+                    points: stroke
+                        .points
+                        .into_iter()
+                        .map(|[x, y, width]| StrokePoint { x, y, width })
+                        .collect(),
+                })
+                .collect(),
+        },
     })
 }
 
@@ -1142,6 +1190,26 @@ fn widget_to(widget: &Widget, depth: usize) -> Result<WidgetJson, JsonError> {
             }),
             length: *length,
             cursor: *cursor,
+        },
+        Widget::Drawing {
+            id,
+            name,
+            text,
+            strokes,
+        } => WidgetJson::Drawing {
+            id: id.clone(),
+            name: name.clone(),
+            text: text.clone(),
+            strokes: strokes
+                .iter()
+                .map(|stroke| StrokeJson {
+                    points: stroke
+                        .points
+                        .iter()
+                        .map(|point| [point.x, point.y, point.width])
+                        .collect(),
+                })
+                .collect(),
         },
     })
 }

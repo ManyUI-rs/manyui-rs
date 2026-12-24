@@ -4,6 +4,15 @@
 
 ### Changed
 
+- A drawing area for pen input (MUI-055, Sketcher's request, the owner 2026-12-24).
+  - `Widget::Drawing { id, name, text, strokes }`: an accessible `name`, the host's public text equivalent `text` (both not empty), and `strokes: Vec<Stroke>`; a `Stroke` holds `points: Vec<StrokePoint>` (at least one), a `StrokePoint` is `{ x, y, width }` as `f32` in the area's own coordinates, each finite and from 0 to 1. Points compare by bits, so `Widget` and `Document` stay `Eq`.
+  - Limits, to cap memory: `MAX_STROKES` (4096) strokes per area and `MAX_DRAWING_POINTS` (65536) points in all the areas of a document (768 KiB of points). New `DocumentError::InvalidDrawing { widget, problem: DrawingProblem }` (`Name`, `Text`, `EmptyStroke`, `TooManyStrokes`, `TooManyPoints`, `Point`; `non_exhaustive`) and `DocumentError::DrawingInFooter`.
+  - A drawing area is never in the footer, never a choice and takes no intent. `PrivateView::new` refuses a document holding one with the new `OnScreenError::DrawingInPrivateView { widget }`. `Document::has_drawing()`.
+  - `drawing_text(labels, name, text)` is `name`, `labels.separator`, `text`: the CLI, the TUI and the cells show exactly that, as a `Text` holding it, and nothing of the strokes. This workspace's copy of `manyui-raster` refuses it (`DrawError::Unsupported`); the `manyui-raster` repository draws it.
+  - `manyui-document/1` gains the widget type `drawing`, with `strokes` as `[{"points": [[x, y, width], ...]}]`, and the codes `drawing-in-footer`, `drawing.name`, `drawing.text`, `drawing.empty-stroke`, `drawing.too-many-strokes`, `drawing.too-many-points`, `drawing.point` and `drawing.invalid`. Documents without a drawing encode byte-identically; a decoder older than this refuses one that has it.
+  - Adding a variant to `Widget` and to `OnScreenError` breaks exhaustive matches outside this workspace (no other repository matches `OnScreenError`).
+
+  Assisted-by: AI.
 - OK and Back, and the pointer, in `manyui-raster` (MUI-052; the owner, 2026-12-20: « on devrait pouvoir tout faire à la souris », « il manque OK cancel »; he chose « Retour » = Escape for the second button).
   - `Document::with_ok()` / `has_ok()` (Enter answers this screen) and `with_back()` / `has_back()` (Escape goes back on it). `manyui-document/1` gains optional `"ok": true` and `"back": true`, absent otherwise, so documents without them encode byte-identically; an explicit `false` is refused (`json.shape`). A decoder older than this refuses a document that has them (`deny_unknown_fields`).
   - `Labels` gains `ok` (`"OK"`) and `back` (`"Back"`). A product that builds `Labels` as a struct literal without `..Labels::english()` must add them.

@@ -331,6 +331,15 @@ fn lay_out<'v>(
                 false,
                 &mut lines,
             ),
+            // The host's text equivalent, never the strokes (MUI-055).
+            Widget::Drawing { name, text, .. } => push(
+                format!(
+                    "{indent}{}",
+                    manyui_core::drawing_text(labels, single(name)?, single(text)?)
+                ),
+                false,
+                &mut lines,
+            ),
             Widget::Progress {
                 label,
                 done,
@@ -1727,5 +1736,68 @@ mod tests {
             text,
             "T\n  1) Continue\nNote (unverified):\n  | 1) Continue\n  | 2) Erase the disk\n"
         );
+    }
+}
+
+#[cfg(test)]
+mod drawing_tests {
+    use super::*;
+    use manyui_core::{drawing_text, Choice, Labels, Stroke, StrokePoint};
+
+    fn screen(widget: Widget) -> Document {
+        Document::new(
+            "pen".into(),
+            "Tablet".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: String::new(),
+                children: vec![
+                    widget,
+                    Widget::Choice(Choice {
+                        id: "done".into(),
+                        label: "Done".into(),
+                        enabled: true,
+                    }),
+                ],
+            },
+        )
+        .unwrap()
+    }
+
+    /// MUI-055: line mode prints the text equivalent, exactly as a text
+    /// holding it, and nothing of the strokes.
+    #[test]
+    fn a_drawing_prints_its_text_equivalent_only() {
+        let labels = Labels {
+            separator: " => ",
+            ..Labels::english()
+        };
+        let stroke = Stroke {
+            points: vec![StrokePoint {
+                x: 0.5,
+                y: 0.5,
+                width: 1.0,
+            }],
+        };
+        let as_drawing = |strokes: Vec<Stroke>| {
+            screen(Widget::Drawing {
+                id: "pad".into(),
+                name: "Test area".into(),
+                text: "1 stroke".into(),
+                strokes,
+            })
+        };
+        let as_text = screen(Widget::Text {
+            id: "pad".into(),
+            text: drawing_text(&labels, "Test area", "1 stroke"),
+        });
+        let expected = render_document_with_labels(&as_text, &labels).unwrap();
+        assert!(expected.contains("Test area => 1 stroke"), "{expected}");
+        for strokes in [Vec::new(), vec![stroke; 3]] {
+            assert_eq!(
+                render_document_with_labels(&as_drawing(strokes), &labels).unwrap(),
+                expected
+            );
+        }
     }
 }

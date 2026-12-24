@@ -798,3 +798,120 @@ mod events {
         );
     }
 }
+
+mod drawing {
+    use super::*;
+    use manyui_core::{Stroke, StrokePoint, MAX_DRAWING_POINTS, MAX_STROKES};
+
+    fn pad() -> Document {
+        let point = |x, y, width| StrokePoint { x, y, width };
+        Document::new(
+            "pen".into(),
+            "Tablet".into(),
+            Widget::Drawing {
+                id: "pad".into(),
+                name: "Test area".into(),
+                text: "2 strokes, pressure 0.1 to 1".into(),
+                strokes: vec![
+                    Stroke {
+                        points: vec![point(0.0, 0.0, 0.1), point(0.25, 0.5, 1.0)],
+                    },
+                    Stroke {
+                        points: vec![point(1.0, 1.0, 0.333_333_34)],
+                    },
+                ],
+            },
+        )
+        .unwrap()
+    }
+
+    fn schema_errors(value: &Value) -> Vec<String> {
+        validator()
+            .iter_errors(value)
+            .map(|error| error.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_drawing_round_trips_and_matches_the_schema() {
+        let document = pad();
+        let json = encode(&document).unwrap();
+        assert_eq!(decode(&json).unwrap(), document);
+        assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            value["root"],
+            json!({"type": "drawing", "id": "pad", "name": "Test area",
+                   "text": "2 strokes, pressure 0.1 to 1",
+                   "strokes": [{"points": [[0.0, 0.0, 0.1], [0.25, 0.5, 1.0]]},
+                               {"points": [[1.0, 1.0, 0.33333334]]}]})
+        );
+        let errors = schema_errors(&value);
+        assert!(errors.is_empty(), "{errors:#?}");
+    }
+
+    #[test]
+    fn a_document_without_a_drawing_has_no_new_member() {
+        let json = encode(&everything()).unwrap();
+        assert!(!json.contains("drawing") && !json.contains("strokes"));
+    }
+
+    fn area(strokes: Value) -> Value {
+        document_with(json!({"type": "drawing", "id": "pad", "name": "Pad",
+                             "text": "x", "strokes": strokes}))
+    }
+
+    #[test]
+    fn invalid_drawings_are_refused_by_code_and_schema() {
+        for (strokes, code) in [
+            (json!([{"points": [[1.5, 0, 0]]}]), "drawing.point"),
+            (json!([{"points": [[0, -1, 0]]}]), "drawing.point"),
+            (json!([{"points": [[0, 0, 1e40]]}]), "drawing.point"),
+            (json!([{"points": []}]), "drawing.empty-stroke"),
+        ] {
+            let value = area(strokes);
+            assert!(!validator().is_valid(&value), "{value}");
+            let error = refused(&value);
+            assert_eq!((error.code(), error.widget_id()), (code, Some("pad")));
+        }
+        for shape in [
+            json!([{"points": [[0, 0]]}]),
+            json!([{"points": [[0, 0, 0, 0]]}]),
+            json!([{"points": [["0", 0, 0]]}]),
+            json!([{"points": [[0, 0, 0]], "colour": "red"}]),
+        ] {
+            let value = area(shape);
+            assert!(!validator().is_valid(&value), "{value}");
+            assert_eq!(refused(&value).code(), "json.shape");
+        }
+        let unnamed = document_with(json!({"type": "drawing", "id": "pad", "name": "",
+                                           "text": "x", "strokes": []}));
+        assert!(!validator().is_valid(&unnamed));
+        assert_eq!(refused(&unnamed).code(), "drawing.name");
+        let mut footer = document_with(json!({"type": "text", "id": "t", "text": "x"}));
+        footer["footer"] = json!([{"type": "drawing", "id": "pad", "name": "P",
+                                   "text": "x", "strokes": []}]);
+        assert_eq!(refused(&footer).code(), "drawing-in-footer");
+    }
+
+    #[test]
+    fn the_schema_follows_the_drawing_limits() {
+        let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+        let drawing = schema["$defs"]["widget"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|widget| widget["properties"]["type"]["const"] == "drawing")
+            .unwrap();
+        assert_eq!(
+            drawing["properties"]["strokes"]["maxItems"],
+            json!(MAX_STROKES)
+        );
+        assert_eq!(
+            schema["$defs"]["stroke"]["properties"]["points"]["maxItems"],
+            json!(MAX_DRAWING_POINTS)
+        );
+        let too_many = area(json!(vec![json!({"points": [[0, 0, 0]]}); MAX_STROKES + 1]));
+        assert_eq!(refused(&too_many).code(), "drawing.too-many-strokes");
+    }
+}

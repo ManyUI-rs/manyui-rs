@@ -4,6 +4,7 @@
 
 mod collections;
 mod document;
+mod drawing;
 mod focus;
 mod intent;
 mod layout;
@@ -21,6 +22,9 @@ pub use document::{
     CheckState, ControlProblem, Document, DocumentError, Entry, FieldValue, FilterOption, Labels,
     LinkTarget, PageStep, SecretRepeat, StatusTone, StepState, Widget, LINK_BYTES,
     SECRET_MASK_DRAWN,
+};
+pub use drawing::{
+    drawing_text, DrawingProblem, Stroke, StrokePoint, MAX_DRAWING_POINTS, MAX_STROKES,
 };
 pub use focus::{ListFocus, ListKey, TileFocus, TileKey, NEED_BLOCK};
 pub use intent::{IntentError, ItemAction, ItemIntent};

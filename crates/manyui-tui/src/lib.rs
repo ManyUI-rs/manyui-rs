@@ -703,3 +703,57 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod drawing_tests {
+    use super::*;
+    use manyui_core::{drawing_text, Stroke, StrokePoint, Widget};
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn screen(widget: Widget) -> Document {
+        Document::new("pen".into(), "Tablet".into(), widget).unwrap()
+    }
+
+    fn rows(doc: &Document) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_document_with_labels(frame, frame.area(), doc, None, &Labels::english())
+                    .unwrap()
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..8)
+            .map(|y| (0..40).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// MUI-055: the TUI shows the text equivalent, exactly as a text
+    /// holding it, and nothing of the strokes.
+    #[test]
+    fn a_drawing_shows_its_text_equivalent_only() {
+        let drawing = screen(Widget::Drawing {
+            id: "pad".into(),
+            name: "Test area".into(),
+            text: "2 strokes".into(),
+            strokes: vec![
+                Stroke {
+                    points: vec![StrokePoint {
+                        x: 0.0,
+                        y: 1.0,
+                        width: 0.5,
+                    }],
+                };
+                2
+            ],
+        });
+        let text = screen(Widget::Text {
+            id: "pad".into(),
+            text: drawing_text(&Labels::english(), "Test area", "2 strokes"),
+        });
+        let shown = rows(&drawing);
+        assert!(shown.contains("Test area: 2 strokes"), "{shown}");
+        assert_eq!(shown, rows(&text));
+    }
+}

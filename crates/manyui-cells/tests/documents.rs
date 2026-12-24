@@ -377,3 +377,50 @@ fn a_secret_entry_draws_exactly_as_its_text() {
         }
     }
 }
+
+/// MUI-055: cells show a drawing area's text equivalent, exactly as a text
+/// holding it, and nothing of its strokes.
+#[test]
+fn a_drawing_draws_exactly_as_its_text_equivalent() {
+    use manyui_core::{drawing_text, Stroke, StrokePoint};
+    let stroke = Stroke {
+        points: vec![
+            StrokePoint {
+                x: 0.1,
+                y: 0.2,
+                width: 0.3,
+            },
+            StrokePoint {
+                x: 0.9,
+                y: 0.8,
+                width: 1.0,
+            },
+        ],
+    };
+    let as_text = document(vec![Widget::Text {
+        id: "pad".into(),
+        text: drawing_text(&FRENCH, "Zone d’essai", "2 traits, pression 0,3 à 1"),
+    }]);
+    let as_drawing = document(vec![Widget::Drawing {
+        id: "pad".into(),
+        name: "Zone d’essai".into(),
+        text: "2 traits, pression 0,3 à 1".into(),
+        strokes: vec![stroke; 2],
+    }]);
+    for presentation in presentations() {
+        let pixels = |doc: Document| {
+            let mut gate = ControllerGate::new(doc).unwrap();
+            let mut target = image();
+            drop(
+                renderer()
+                    .draw(&mut gate, &presentation, &mut target)
+                    .unwrap(),
+            );
+            target.pixels().to_vec()
+        };
+        assert!(
+            pixels(as_drawing.clone()) == pixels(as_text.clone()),
+            "pixels differ"
+        );
+    }
+}

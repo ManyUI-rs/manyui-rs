@@ -575,9 +575,12 @@ impl Builder<'_, '_> {
                 });
                 self.y += slot.h + self.m.unit;
             }
-            Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. } => {
-                return Err(DrawError::Unsupported)
-            }
+            // This copy draws no collection and no drawing area; the
+            // manyui-raster repository does (MUI-053, MUI-055).
+            Widget::Tree { .. }
+            | Widget::Table { .. }
+            | Widget::Tiles { .. }
+            | Widget::Drawing { .. } => return Err(DrawError::Unsupported),
         }
         Ok(())
     }
