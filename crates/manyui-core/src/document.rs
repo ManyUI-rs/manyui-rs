@@ -351,8 +351,8 @@ pub enum Widget {
     /// give what is typed as relative edits ([`crate::EntryIntent`]),
     /// which the host applies before it sends the new value and caret.
     /// Never a secret: use [`Widget::SecretEntry`]. Text renderers draw
-    /// [`crate::text_entry_text`], then `error` as a warning. At most one
-    /// entry, text or secret, in the footer; never in a
+    /// [`crate::text_entry_text`], then `error` as a warning. In the
+    /// footer, it is the only entry, text or secret; never in a
     /// [`crate::PrivateView`]; never a choice.
     TextEntry {
         id: String,
@@ -744,7 +744,8 @@ pub enum DocumentError {
         widget: String,
         problem: EntryProblem,
     },
-    /// The footer holds more than one entry, text or secret (MUI-048).
+    /// The footer holds a text entry beside another entry, text or secret
+    /// (MUI-048). Secret entries without a text entry are not limited.
     EntriesInFooter,
 }
 
@@ -1060,15 +1061,13 @@ impl Document {
     /// across the whole document; choices are not allowed in the footer.
     pub fn with_footer(mut self, footer: Vec<Widget>) -> Result<Self, DocumentError> {
         let mut pending: Vec<&Widget> = footer.iter().collect();
-        let mut entries = 0;
+        // A text entry is the footer's only entry, text or secret
+        // (MUI-048); secret entries alone keep their rule (MUI-047).
+        let (mut texts, mut secrets) = (0, 0);
         while let Some(node) = pending.pop() {
             match node {
-                Widget::TextEntry { .. } | Widget::SecretEntry { .. } => {
-                    entries += 1;
-                    if entries > 1 {
-                        return Err(DocumentError::EntriesInFooter);
-                    }
-                }
+                Widget::TextEntry { .. } => texts += 1,
+                Widget::SecretEntry { .. } => secrets += 1,
                 Widget::Choice(_) => return Err(DocumentError::ChoiceInFooter),
                 Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. } => {
                     return Err(DocumentError::CollectionInFooter)
@@ -1082,6 +1081,9 @@ impl Document {
                 Widget::Group { children, .. } => pending.extend(children.iter()),
                 _ => {}
             }
+        }
+        if texts > 0 && texts + secrets > 1 {
+            return Err(DocumentError::EntriesInFooter);
         }
         validate_ids(std::iter::once(&self.root).chain(footer.iter()))?;
         self.footer = footer;

@@ -139,7 +139,7 @@ fn the_longest_value_fits_the_byte_budget() {
 }
 
 #[test]
-fn one_entry_at_most_in_the_footer() {
+fn a_text_entry_is_the_only_entry_of_its_footer() {
     let secret = Widget::SecretEntry {
         id: "pass".into(),
         label: "Passphrase".into(),
@@ -155,10 +155,27 @@ fn one_entry_at_most_in_the_footer() {
         .unwrap()
         .with_footer(vec![entry("", 0)]);
     assert!(one.is_ok_and(|document| document.has_entry()));
+    let beside_secret = Document::new("name".into(), "Name".into(), body())
+        .unwrap()
+        .with_footer(vec![entry("", 0), secret.clone()]);
+    assert_eq!(beside_secret.unwrap_err(), DocumentError::EntriesInFooter);
+    let mut second = entry("", 0);
+    if let Widget::TextEntry { id, .. } = &mut second {
+        *id = "domain".into();
+    }
     let two = Document::new("name".into(), "Name".into(), body())
         .unwrap()
-        .with_footer(vec![entry("", 0), secret]);
+        .with_footer(vec![entry("", 0), second]);
     assert_eq!(two.unwrap_err(), DocumentError::EntriesInFooter);
+    // Secret entries alone keep their rule: a passphrase typed twice.
+    let mut confirmation = secret.clone();
+    if let Widget::SecretEntry { id, .. } = &mut confirmation {
+        *id = "again".into();
+    }
+    let secrets = Document::new("name".into(), "Name".into(), body())
+        .unwrap()
+        .with_footer(vec![secret, confirmation]);
+    assert!(secrets.is_ok());
 }
 
 #[test]
@@ -186,7 +203,10 @@ fn relative_edits_compose_across_revisions_of_the_screen() {
     }
     // An absolute caret is bound to the revision shown.
     let to = TextEdit::Caret(CaretMove::To(2));
-    assert_eq!(document.check_entry_intent(&intent(Some(4), to.clone())), Ok(()));
+    assert_eq!(
+        document.check_entry_intent(&intent(Some(4), to.clone())),
+        Ok(())
+    );
     assert_eq!(
         document.check_entry_intent(&intent(Some(3), to)),
         Err(IntentError::StaleRevision)
@@ -198,14 +218,23 @@ fn edits_are_checked() {
     let document = document(entry("e\u{301}", 2)).unwrap();
     let mut other = intent(Some(4), TextEdit::Backspace);
     other.screen_id = "other".into();
-    assert_eq!(document.check_entry_intent(&other), Err(IntentError::StaleScreen));
+    assert_eq!(
+        document.check_entry_intent(&other),
+        Err(IntentError::StaleScreen)
+    );
     let mut unknown = intent(Some(4), TextEdit::Backspace);
     unknown.widget = "nothing".into();
-    assert_eq!(document.check_entry_intent(&unknown), Err(IntentError::UnknownWidget));
+    assert_eq!(
+        document.check_entry_intent(&unknown),
+        Err(IntentError::UnknownWidget)
+    );
     for (edit, error) in [
         (TextEdit::Insert(String::new()), IntentError::InvalidText),
         (TextEdit::Insert("a\nb".into()), IntentError::InvalidText),
-        (TextEdit::Insert("\u{202E}".into()), IntentError::InvalidText),
+        (
+            TextEdit::Insert("\u{202E}".into()),
+            IntentError::InvalidText,
+        ),
         (
             TextEdit::Insert("a".repeat(MAX_INSERT_BYTES + 1)),
             IntentError::InvalidText,
@@ -263,7 +292,10 @@ fn edits_apply_by_grapheme_cluster() {
         apply(TextEdit::Backspace, accented, 5),
         ("cafs".into(), 3, false)
     );
-    assert_eq!(apply(TextEdit::Delete, accented, 3), ("cafs".into(), 3, false));
+    assert_eq!(
+        apply(TextEdit::Delete, accented, 3),
+        ("cafs".into(), 3, false)
+    );
     assert_eq!(apply(TextEdit::Backspace, "ab", 0), ("ab".into(), 0, false));
     assert_eq!(apply(TextEdit::Delete, "ab", 2), ("ab".into(), 2, false));
     // Caret moves by cluster.
@@ -289,12 +321,17 @@ fn an_insert_is_cut_to_fit_between_clusters() {
     assert_eq!(applied.caret, 4);
     assert!(applied.clipped);
     let full = TextEdit::Insert("z".into()).apply("abc", 3, 3);
-    assert_eq!((full.value.as_str(), full.caret, full.clipped), ("abc", 3, true));
+    assert_eq!(
+        (full.value.as_str(), full.caret, full.clipped),
+        ("abc", 3, true)
+    );
 }
 
 #[test]
 fn right_to_left_blocks() {
-    for c in ['\u{5D0}', '\u{627}', '\u{660}', '\u{710}', '\u{7C0}', '\u{FB1D}', '\u{FEFC}'] {
+    for c in [
+        '\u{5D0}', '\u{627}', '\u{660}', '\u{710}', '\u{7C0}', '\u{FB1D}', '\u{FEFC}',
+    ] {
         assert!(is_right_to_left(c), "{c:?}");
     }
     for c in ['a', 'é', '\u{4E2D}', '1', '\u{1F600}'] {
@@ -304,7 +341,10 @@ fn right_to_left_blocks() {
 
 #[test]
 fn the_text_form() {
-    assert_eq!(text_entry_text(": ", "Host name", "node-1"), "Host name: node-1");
+    assert_eq!(
+        text_entry_text(": ", "Host name", "node-1"),
+        "Host name: node-1"
+    );
 }
 
 #[test]

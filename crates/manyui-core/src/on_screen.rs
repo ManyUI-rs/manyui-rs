@@ -436,10 +436,14 @@ mod tests {
             enabled: true,
             error: None,
         };
-        let doc = Document::new("name".into(), "Name".into(), Widget::Slot { id: "key".into() })
-            .unwrap()
-            .with_footer(vec![entry])
-            .unwrap();
+        let doc = Document::new(
+            "name".into(),
+            "Name".into(),
+            Widget::Slot { id: "key".into() },
+        )
+        .unwrap()
+        .with_footer(vec![entry])
+        .unwrap();
         assert_eq!(
             PrivateView::new(doc, vec![("key".into(), OnScreen::text(MARKER.into()))]).unwrap_err(),
             OnScreenError::EntryInPrivateView {

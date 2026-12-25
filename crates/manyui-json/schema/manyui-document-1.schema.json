@@ -965,7 +965,7 @@
             "enabled"
           ],
           "additionalProperties": false,
-          "description": "A public one-line text field (MUI-048): the host's value and caret, in Unicode scalar values, the caret on a grapheme-cluster boundary. Never a secret (use secret_entry). The host owns the value: edits come back as manyui-intent/1 entry events. At most one entry, text or secret, in the footer."
+          "description": "A public one-line text field (MUI-048): the host's value and caret, in Unicode scalar values, the caret on a grapheme-cluster boundary. Never a secret (use secret_entry). The host owns the value: edits come back as manyui-intent/1 entry events. In the footer, it is the only entry, text or secret."
         },
         {
           "type": "object",
