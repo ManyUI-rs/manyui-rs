@@ -1,9 +1,19 @@
 //! Plain-text and command-line projection of a read-only screen.
+//!
+//! Public text holds any character (MUI-057). Each text field is printed
+//! with its controls escaped (`<U+0007>`), as its own bidirectional
+//! isolate, in visual order ([`bidi`]); literal and untrusted text shows
+//! its formatting characters escaped too. A private view keeps the rules of
+//! MUI-043: its text is refused if it is not a printable line (UT-15).
+use std::borrow::Cow;
 use std::io::Write;
 
 use manyui_core::{
-    Document, Exposed, Labels, LinkTarget, OnScreen, PrivateView, Screen, Select, Widget,
+    Direction, Document, Exposed, FieldValue, FilterOption, Labels, LinkTarget, OnScreen,
+    PrivateView, Screen, Select, Widget,
 };
+
+pub mod bidi;
 
 /// The result of parsing command-line arguments; no operation has executed.
 #[derive(Debug, PartialEq, Eq)]
@@ -61,9 +71,11 @@ pub enum DocumentRenderError {
     /// in a log, a pipe or a history, so it is refused (MUI-018). Use
     /// [`write_private_view`] where the caller has decided it may be shown.
     OnScreenOnly,
-    /// Text holds a control or bidirectional formatting character, which
-    /// could drive or reorder the terminal, or a line break outside
-    /// paragraph text; nothing is written.
+    /// In a private view, text holds a control or bidirectional formatting
+    /// character, which could drive or reorder the terminal, or a line
+    /// break outside paragraph text (UT-15); or the hidden line of
+    /// [`LineOptions`] is not a printable line. Nothing is written. Public
+    /// text never gives it: its controls are escaped (MUI-057).
     UnsupportedControl,
     /// With numbered choices, a line that is not a choice reads like one
     /// (`2) …`), so a typed number could seem to mean something else, or a
@@ -91,12 +103,21 @@ pub struct LineOptions<'a> {
     /// writes its public fallback instead.
     pub columns: Option<usize>,
     /// When set, a line of paragraph text (text, muted text, warnings) in the
-    /// body that cannot be printed, or that reads like a numbered choice, is
-    /// replaced by this public placeholder instead of refusing the document.
-    /// Footer content, always shown (such as an action the person must take),
-    /// is never hidden. Only for documents that ask for no decision: a hidden
-    /// line must never be part of what a person confirms.
+    /// body that reads like a numbered choice is replaced by this public
+    /// placeholder instead of refusing the document. Footer content, always
+    /// shown (such as an action the person must take), is never hidden. Only
+    /// for documents that ask for no decision: a hidden line must never be
+    /// part of what a person confirms. Public text holding a control is
+    /// printed with the control escaped, not hidden (MUI-057); in a private
+    /// view, a line that cannot be printed is hidden too, as before.
     pub hidden_line: Option<&'a str>,
+    /// Leave the order of right-to-left text to the terminal (MUI-057,
+    /// UT-31), for one that applies the bidirectional algorithm itself:
+    /// lines are written in logical order, each field still in its own
+    /// isolate, with the isolates and embeddings it holds written as they
+    /// are, balanced. Off by default: lines are written in visual order,
+    /// without any bidirectional formatting character.
+    pub terminal_bidi: bool,
 }
 
 /// Why a private view was not written.
@@ -148,6 +169,10 @@ pub fn render_document_lines(
 /// the product's warning that it stays in the terminal's history). Everything
 /// is laid out and checked before the first byte is written. The writer's own
 /// buffers (a `LineWriter`, the terminal) keep copies that are not zeroized.
+///
+/// Every text of the view keeps the rules it had before MUI-057 (UT-15): a
+/// control or bidirectional formatting character is refused, never escaped
+/// or applied.
 pub fn write_private_view(
     out: &mut impl Write,
     view: &PrivateView,
@@ -177,9 +202,15 @@ pub fn is_printable_line(text: &str) -> bool {
 
 /// The shape of a numbered choice after any leading whitespace: `2) …` or
 /// `> 2) …`, also with full-width `＞`, digits or `）`, or with any Unicode
-/// space, as a person would read it.
+/// space, as a person would read it. Format characters, which are drawn as
+/// nothing (zero-width and bidirectional ones), are read as absent, so that
+/// none can hide what a line starts with.
 fn looks_like_choice(line: &str) -> bool {
-    let rest = line.trim_start();
+    let shown: String = line
+        .chars()
+        .filter(|c| c.is_control() || !manyui_core::is_escaped_in_untrusted(*c))
+        .collect();
+    let rest = shown.trim_start();
     let rest = rest
         .strip_prefix(['>', '\u{FF1E}'])
         .unwrap_or(rest)
@@ -190,6 +221,91 @@ fn looks_like_choice(line: &str) -> bool {
         .map(char::len_utf8)
         .sum();
     digits > 0 && rest[digits..].trim_start().starts_with([')', '\u{FF09}'])
+}
+
+/// The columns a printed line takes in line mode: its characters, but the
+/// bidirectional formatting characters it holds with
+/// [`LineOptions::terminal_bidi`].
+fn width(text: &str) -> usize {
+    text.chars()
+        .filter(|c| !manyui_core::is_bidi_control(*c))
+        .count()
+}
+
+/// How the text of a document is printed (MUI-057).
+#[derive(Clone, Copy)]
+struct Printer {
+    /// Public text: escaped, isolated and in visual order. In a private
+    /// view, text is printed as given, and refused if it is not a
+    /// printable line (UT-15).
+    public: bool,
+    base: Direction,
+    terminal_bidi: bool,
+}
+
+impl Printer {
+    /// One text field as printed; `base` is the direction of a field
+    /// without a strong character.
+    fn field<'t>(
+        &self,
+        text: &'t str,
+        literal: bool,
+        base: Direction,
+    ) -> Result<Cow<'t, str>, DocumentRenderError> {
+        if !self.public {
+            return if is_printable_line(text) {
+                Ok(Cow::Borrowed(text))
+            } else {
+                Err(DocumentRenderError::UnsupportedControl)
+            };
+        }
+        let field = bidi::Field {
+            base,
+            literal,
+            breaks: false,
+            placeholders: false,
+        };
+        Ok(match bidi::prepare(text, field) {
+            prepared if self.terminal_bidi => prepared,
+            Cow::Borrowed(prepared) => bidi::visual(prepared),
+            Cow::Owned(prepared) => Cow::Owned(bidi::visual(&prepared).into_owned()),
+        })
+    }
+
+    /// One text field as printed, in the screen's base direction.
+    fn text<'t>(&self, text: &'t str, literal: bool) -> Result<Cow<'t, str>, DocumentRenderError> {
+        self.field(text, literal, self.base)
+    }
+
+    /// A label of the application as printed: as given in a private view,
+    /// where only the labels a line uses are checked, as before.
+    fn label(&self, text: &str) -> String {
+        if self.public {
+            self.text(text, false)
+                .map(Cow::into_owned)
+                .unwrap_or_default()
+        } else {
+            text.to_owned()
+        }
+    }
+
+    /// The direction of paragraph text, whose lines are printed apart: that
+    /// of the whole text, for a line without a strong character.
+    fn paragraph_base(&self, text: &str, literal: bool) -> Direction {
+        let field = bidi::Field {
+            base: self.base,
+            literal,
+            breaks: true,
+            placeholders: false,
+        };
+        bidi::field_direction(text, field)
+    }
+
+    /// Whether a printed line reads like a numbered choice, as written or,
+    /// for a terminal that reorders it, as it may then be shown.
+    fn reads_like_choice(&self, line: &str) -> bool {
+        looks_like_choice(line) || (self.terminal_bidi && looks_like_choice(&bidi::visual(line)))
+    }
 }
 
 enum LayoutError {
@@ -216,9 +332,12 @@ enum Out<'v> {
 }
 
 /// Lay the document out as lines and check every one before anything is
-/// written: control and bidirectional characters are refused, a line break is
-/// allowed only in paragraph text (text, muted text, warnings), which is split
-/// into lines; with numbered choices, no other line may read like a choice.
+/// written. Public text has its controls escaped and each field is printed
+/// in visual order (MUI-057); in a private view, control and bidirectional
+/// characters are refused (UT-15). A line break is a break only in
+/// paragraph text (text, muted text, warnings), which is split into lines;
+/// anywhere else it is escaped, or refused in a private view. With numbered
+/// choices, no other line may read like a choice.
 fn lay_out<'v>(
     document: &Document,
     view: Option<&'v PrivateView>,
@@ -232,9 +351,17 @@ fn lay_out<'v>(
             Err(DocumentRenderError::UnsupportedControl)
         }
     }
+    let printer = Printer {
+        public: view.is_none(),
+        base: document.base_direction(),
+        terminal_bidi: options.terminal_bidi,
+    };
     // The separator joins every label to its value, through the shared
     // text functions too (MUI-049).
-    single(labels.separator)?;
+    let separator = printer.text(labels.separator, false)?;
+    // The labels the shared text functions take, as printed.
+    let printed = bidi::LabelTexts::new(labels, |text| printer.label(text));
+    let printed = printed.labels();
     let mut lines = Vec::new();
     let push = |text: String, choice: bool, lines: &mut Vec<Out<'v>>| {
         lines.push(Out::Line { text, choice });
@@ -243,20 +370,35 @@ fn lay_out<'v>(
     let paragraph = |indent: &str,
                      prefix: &str,
                      text: &str,
+                     literal: bool,
                      footer: bool,
                      lines: &mut Vec<Out<'v>>|
      -> Result<(), DocumentRenderError> {
-        let continuation = " ".repeat(prefix.chars().count());
+        let continuation = " ".repeat(width(prefix));
+        let base = printer.paragraph_base(text, literal);
         for (index, part) in text.split('\n').enumerate() {
             let lead = if index == 0 { prefix } else { &continuation };
-            let mut line = format!("{indent}{lead}{part}");
-            if let Some(hidden) = options.hidden_line.filter(|_| !footer) {
-                if !is_printable_line(part) || (options.numbered && looks_like_choice(&line)) {
-                    line = format!("{indent}{lead}{hidden}");
+            let line = match options.hidden_line.filter(|_| !footer) {
+                // As before MUI-057 (UT-15).
+                Some(hidden) if !printer.public => {
+                    let line = format!("{indent}{lead}{part}");
+                    if !is_printable_line(part) || (options.numbered && looks_like_choice(&line))
+                    {
+                        format!("{indent}{lead}{hidden}")
+                    } else {
+                        line
+                    }
                 }
-            } else {
-                single(part)?;
-            }
+                Some(hidden) => {
+                    let line = format!("{indent}{lead}{}", printer.field(part, literal, base)?);
+                    if options.numbered && printer.reads_like_choice(&line) {
+                        format!("{indent}{lead}{hidden}")
+                    } else {
+                        line
+                    }
+                }
+                None => format!("{indent}{lead}{}", printer.field(part, literal, base)?),
+            };
             lines.push(Out::Line {
                 text: line,
                 choice: false,
@@ -264,12 +406,23 @@ fn lay_out<'v>(
         }
         Ok(())
     };
+    let warning = |printer: &Printer| -> Result<String, DocumentRenderError> {
+        Ok(if labels.warning.is_empty() {
+            String::new()
+        } else {
+            format!("{}{separator}", printer.text(labels.warning, false)?)
+        })
+    };
     if let Some(hidden) = options.hidden_line {
         if looks_like_choice(single(hidden)?) {
             return Err(DocumentRenderError::AmbiguousChoice.into());
         }
     }
-    push(single(document.title())?.to_owned(), false, &mut lines);
+    push(
+        printer.text(document.title(), false)?.into_owned(),
+        false,
+        &mut lines,
+    );
     let mut number = 0;
     let mut collections = 0;
     for (entry, footer) in document
@@ -284,12 +437,15 @@ fn lay_out<'v>(
         )
     {
         let indent = "  ".repeat(entry.depth);
+        // The host marks text literal (UT-13): shown, never applied.
+        let literal = document.is_literal(entry.widget.id());
+        let text = |text: &str| printer.text(text, literal).map(Cow::into_owned);
         match entry.widget {
             Widget::Group { label, .. } => {
-                push(format!("{indent}{}", single(label)?), false, &mut lines)
+                push(format!("{indent}{}", text(label)?), false, &mut lines)
             }
-            Widget::Text { text, .. } | Widget::Muted { text, .. } => {
-                paragraph(&indent, "", text, footer, &mut lines)?
+            Widget::Text { text: body, .. } | Widget::Muted { text: body, .. } => {
+                paragraph(&indent, "", body, literal, footer, &mut lines)?
             }
             // Exactly as a text holding the same characters (MUI-047).
             Widget::SecretEntry {
@@ -299,17 +455,13 @@ fn lay_out<'v>(
                 cursor,
                 ..
             } => {
-                let text =
+                let body =
                     manyui_core::secret_entry_text_with(labels, label, *repeat, *length, *cursor);
-                paragraph(&indent, "", &text, footer, &mut lines)?
+                paragraph(&indent, "", &body, literal, footer, &mut lines)?
             }
-            Widget::Warning { text, .. } => {
-                let prefix = if labels.warning.is_empty() {
-                    String::new()
-                } else {
-                    format!("{}{}", single(labels.warning)?, single(labels.separator)?)
-                };
-                paragraph(&indent, &prefix, text, footer, &mut lines)?
+            Widget::Warning { text: body, .. } => {
+                let prefix = warning(&printer)?;
+                paragraph(&indent, &prefix, body, literal, footer, &mut lines)?
             }
             // Exactly as a text holding `{label}{separator}{value}`, then
             // the error as a warning on the next line (MUI-048). Line mode
@@ -320,51 +472,51 @@ fn lay_out<'v>(
                 error,
                 ..
             } => {
-                let text = manyui_core::text_entry_text(labels.separator, label, value);
-                paragraph(&indent, "", &text, footer, &mut lines)?;
+                let body = manyui_core::text_entry_text(labels.separator, label, value);
+                paragraph(&indent, "", &body, literal, footer, &mut lines)?;
                 if let Some(error) = error {
-                    let prefix = if labels.warning.is_empty() {
-                        String::new()
-                    } else {
-                        format!("{}{}", single(labels.warning)?, single(labels.separator)?)
-                    };
-                    paragraph(&indent, &prefix, error, footer, &mut lines)?
+                    let prefix = warning(&printer)?;
+                    paragraph(&indent, &prefix, error, literal, footer, &mut lines)?
                 }
             }
-            Widget::Field { label, value, .. } => push(
-                format!(
-                    "{indent}{}{}{}",
-                    single(label)?,
-                    single(labels.separator)?,
-                    single(value.display(labels))?
-                ),
-                false,
-                &mut lines,
-            ),
+            Widget::Field { label, value, .. } => {
+                let value = match value {
+                    FieldValue::Known(value) => text(value)?,
+                    _ => printer.text(value.display(labels), false)?.into_owned(),
+                };
+                push(
+                    format!("{indent}{}{separator}{value}", text(label)?),
+                    false,
+                    &mut lines,
+                )
+            }
             Widget::Check { label, state, .. } => push(
                 format!(
-                    "{indent}{}{}{}",
-                    single(label)?,
-                    single(labels.separator)?,
-                    state.display(labels)
+                    "{indent}{}{separator}{}",
+                    text(label)?,
+                    state.display(&printed)
                 ),
                 false,
                 &mut lines,
             ),
             // The host's text equivalent, never the strokes (MUI-055).
-            Widget::Drawing { name, text, .. } => push(
+            Widget::Drawing {
+                name, text: body, ..
+            } => push(
                 format!(
                     "{indent}{}",
-                    manyui_core::drawing_text(labels, single(name)?, single(text)?)
+                    manyui_core::drawing_text(&printed, &text(name)?, &text(body)?)
                 ),
                 false,
                 &mut lines,
             ),
             // The host's text equivalent, never the traits (MUI-056).
-            Widget::Instrument { name, text, .. } => push(
+            Widget::Instrument {
+                name, text: body, ..
+            } => push(
                 format!(
                     "{indent}{}",
-                    manyui_core::instrument_text(labels, single(name)?, single(text)?)
+                    manyui_core::instrument_text(&printed, &text(name)?, &text(body)?)
                 ),
                 false,
                 &mut lines,
@@ -376,23 +528,17 @@ fn lay_out<'v>(
                 unit,
                 ..
             } => {
-                if let Some(unit) = unit {
-                    single(unit)?;
-                }
+                let unit = unit.as_deref().map(|unit| text(unit)).transpose()?;
                 let amount = manyui_core::progress_amount(*done, *total, unit.as_deref());
-                let text = if label.is_empty() {
+                let line = if label.is_empty() {
                     format!("{indent}{amount}")
                 } else {
-                    format!(
-                        "{indent}{}{}{amount}",
-                        single(label)?,
-                        single(labels.separator)?
-                    )
+                    format!("{indent}{}{separator}{amount}", text(label)?)
                 };
-                push(text, false, &mut lines)
+                push(line, false, &mut lines)
             }
             Widget::Step { label, state, .. } => push(
-                format!("{indent}{} {}", state.mark(), single(label)?),
+                format!("{indent}{} {}", state.mark(), text(label)?),
                 false,
                 &mut lines,
             ),
@@ -406,11 +552,7 @@ fn lay_out<'v>(
                 format!(
                     "{indent}{}",
                     manyui_core::elapsed_text_with(
-                        labels,
-                        single(label)?,
-                        *seconds,
-                        *running,
-                        *frame,
+                        &printed, &text(label)?, *seconds, *running, *frame
                     )
                 ),
                 false,
@@ -418,27 +560,47 @@ fn lay_out<'v>(
             ),
             Widget::Tree { id, .. } | Widget::Table { id, .. } => {
                 collections += 1;
-                // Untrusted cells are escaped, their headers marked (MUI-046).
-                let untrusted: Vec<usize> = document
-                    .untrusted_columns()
-                    .iter()
-                    .filter(|(widget, _)| widget == id)
-                    .map(|(_, column)| *column)
-                    .collect();
+                let untrusted_mark = printer.text(labels.untrusted, false)?;
+                // Public text: every header, ancestor and cell printed as a
+                // field, untrusted columns escaped as literal ones are, their
+                // headers marked (MUI-046). A private view keeps the core's
+                // escape of untrusted cells and checks each line.
+                let (shown, untrusted) = if printer.public {
+                    let print = |cell: &str, literal: bool| {
+                        printer
+                            .text(cell, literal)
+                            .map(Cow::into_owned)
+                            .unwrap_or_default()
+                    };
+                    let shown = bidi::collection(entry.widget, document, &untrusted_mark, print);
+                    (shown, Vec::new())
+                } else {
+                    let untrusted: Vec<usize> = document
+                        .untrusted_columns()
+                        .iter()
+                        .filter(|(widget, _)| widget == id)
+                        .map(|(_, column)| *column)
+                        .collect();
+                    (None, untrusted)
+                };
                 let layout = manyui_core::CollectionLayout {
                     marker: options.numbered,
                     focused: options.focused_choice,
-                    width: |text| text.chars().count(),
+                    width,
                     fit: None,
                     untrusted: &untrusted,
-                    untrusted_mark: single(labels.untrusted)?,
+                    untrusted_mark: &untrusted_mark,
                 };
-                // Every line is checked: it holds the headers, cells and
-                // ancestors as given.
-                for line in
-                    manyui_core::collection_lines(entry.widget, &layout).expect("a tree or table")
+                let widget = shown.as_ref().unwrap_or(entry.widget);
+                for line in manyui_core::collection_lines(widget, &layout).expect("a tree or table")
                 {
-                    let text = format!("{indent}{}", single(&line.text)?);
+                    let text = if printer.public {
+                        format!("{indent}{}", line.text)
+                    } else {
+                        // Every line is checked: it holds the headers, cells
+                        // and ancestors as given.
+                        format!("{indent}{}", single(&line.text)?)
+                    };
                     push(text, line.item.is_some(), &mut lines);
                 }
             }
@@ -447,18 +609,21 @@ fn lay_out<'v>(
             // treemap's place, unnumbered (MUI-031).
             Widget::Tiles { fallback, .. } => {
                 if !fallback.is_empty() {
-                    push(format!("{indent}{}", single(fallback)?), false, &mut lines)
+                    push(format!("{indent}{}", text(fallback)?), false, &mut lines)
                 }
             }
             // Console widgets (MUI-046). Shown, not numbered: line mode
             // acts on choices and rows only, so no number names two things.
-            // Each piece is checked, then the shared text is built.
+            // Each piece is printed, then the shared text is built.
             Widget::Link { label, target, .. } => {
-                let (LinkTarget::Route(to) | LinkTarget::External(to)) = target;
-                single(label)?;
-                single(to)?;
+                let target = match target {
+                    LinkTarget::Route(to) => LinkTarget::Route(printer.text(to, false)?.into()),
+                    LinkTarget::External(to) => {
+                        LinkTarget::External(printer.text(to, false)?.into())
+                    }
+                };
                 push(
-                    format!("{indent}{}", manyui_core::link_text(label, target)),
+                    format!("{indent}{}", manyui_core::link_text(&text(label)?, &target)),
                     false,
                     &mut lines,
                 )
@@ -468,7 +633,7 @@ fn lay_out<'v>(
             } => push(
                 format!(
                     "{indent}{}",
-                    manyui_core::status_text(single(label)?, single(value)?, *tone, labels)
+                    manyui_core::status_text(&text(label)?, &text(value)?, *tone, &printed)
                 ),
                 false,
                 &mut lines,
@@ -479,14 +644,21 @@ fn lay_out<'v>(
                 selected,
                 ..
             } => {
-                single(label)?;
-                for option in options {
-                    single(&option.label)?;
-                }
+                let shown = options
+                    .iter()
+                    .map(|option| {
+                        Ok(FilterOption {
+                            id: option.id.clone(),
+                            label: text(&option.label)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, DocumentRenderError>>()?;
                 push(
                     format!(
                         "{indent}{}",
-                        manyui_core::filter_text_with(labels, label, options, selected.as_deref())
+                        manyui_core::filter_text_with(
+                            &printed, &text(label)?, &shown, selected.as_deref()
+                        )
                     ),
                     false,
                     &mut lines,
@@ -500,7 +672,7 @@ fn lay_out<'v>(
             } => push(
                 format!(
                     "{indent}{}",
-                    manyui_core::pager_text(single(label)?, *previous, *next)
+                    manyui_core::pager_text(&text(label)?, *previous, *next)
                 ),
                 false,
                 &mut lines,
@@ -509,25 +681,25 @@ fn lay_out<'v>(
             // each line escaped totally after `| `, so that no escaped line
             // can imitate a numbered choice or the product's text.
             Widget::Untrusted {
-                label, lines: text, ..
+                label, lines: body, ..
             } => {
                 push(
                     format!(
                         "{indent}{} ({}){}",
-                        single(label)?,
-                        single(labels.untrusted)?,
-                        single(labels.separator)?.trim_end()
+                        text(label)?,
+                        printer.text(labels.untrusted, false)?,
+                        separator.trim_end()
                     ),
                     false,
                     &mut lines,
                 );
-                for line in text {
-                    let escaped = manyui_core::escape_untrusted(line);
-                    push(
-                        format!("{indent}  | {}", single(&escaped)?),
-                        false,
-                        &mut lines,
-                    );
+                for line in body {
+                    let escaped = if printer.public {
+                        printer.text(line, true)?.into_owned()
+                    } else {
+                        single(&manyui_core::escape_untrusted(line))?.to_owned()
+                    };
+                    push(format!("{indent}  | {escaped}"), false, &mut lines);
                 }
             }
             Widget::Slot { id } => {
@@ -551,10 +723,10 @@ fn lay_out<'v>(
                 let suffix = if choice.enabled {
                     String::new()
                 } else {
-                    format!(" [{}]", single(labels.unavailable)?)
+                    format!(" [{}]", printer.text(labels.unavailable, false)?)
                 };
-                let label = single(&choice.label)?;
-                let text = if options.numbered {
+                let label = text(&choice.label)?;
+                let line = if options.numbered {
                     let marker = if options.focused_choice == Some(choice.id.as_str()) {
                         "> "
                     } else {
@@ -562,9 +734,14 @@ fn lay_out<'v>(
                     };
                     format!("{indent}{marker}{number}) {label}{suffix}")
                 } else {
-                    format!("{indent}- {label} ({}){suffix}", single(&choice.id)?)
+                    // The ID is what a person types: shown literal, so
+                    // that no character of it is hidden or applied.
+                    format!(
+                        "{indent}- {label} ({}){suffix}",
+                        printer.text(&choice.id, true)?
+                    )
                 };
-                push(text, true, &mut lines)
+                push(line, true, &mut lines)
             }
         }
     }
@@ -574,7 +751,7 @@ fn lay_out<'v>(
             return Err(DocumentRenderError::AmbiguousChoice.into());
         }
         let ambiguous = lines.iter().any(|line| match line {
-            Out::Line { text, choice } => !choice && looks_like_choice(text),
+            Out::Line { text, choice } => !choice && printer.reads_like_choice(text),
             Out::OnScreen { content, .. } => match content.expose_for_display() {
                 Exposed::Text(text) => looks_like_choice(text),
                 Exposed::Matrix { fallback, .. } => looks_like_choice(fallback),
@@ -695,6 +872,7 @@ mod tests {
             focused_choice: Some("ack"),
             columns,
             hidden_line: None,
+            terminal_bidi: false,
         };
         let mut out = Vec::new();
         write_private_view(
@@ -746,10 +924,10 @@ mod tests {
     }
 
     #[test]
-    fn every_printed_field_is_checked_before_writing() {
+    fn every_printed_field_shows_its_controls_escaped() {
         let labels = Labels::english();
-        let refused = |widget: Widget, options: &LineOptions<'_>| {
-            render_document_lines(&one(widget), &labels, options)
+        let printed = |widget: Widget, options: &LineOptions<'_>| {
+            render_document_lines(&one(widget), &labels, options).unwrap()
         };
         let choice = |id: &str, label: &str| {
             Widget::Choice(Choice {
@@ -758,9 +936,10 @@ mod tests {
                 enabled: true,
             })
         };
-        // Escapes in a progress unit, a choice ID, a bidi override, a line
-        // break in a label (a hardware-supplied disk model faking a line).
-        for (widget, options) in [
+        // Escapes in a progress unit, a choice ID, a line break in a label
+        // (a hardware-supplied disk model faking a line), an elapsed time
+        // (MUI-057, UT-02): shown, never written raw, never a refusal.
+        for (widget, options, expected) in [
             (
                 Widget::Progress {
                     id: "p".into(),
@@ -770,16 +949,17 @@ mod tests {
                     unit: Some("paths\u{1b}]0;x\u{7}".into()),
                 },
                 LineOptions::default(),
+                "T\nCopy: 1/2 paths<ESC>]0;x<U+0007>\n",
             ),
-            (choice("a\u{1b}[2J", "A"), LineOptions::default()),
-            (choice("a", "EXAMPLE \u{202E}DSS"), numbered()),
-            (choice("a", "X\n> 2) EXAMPLE SSD"), numbered()),
             (
-                Widget::Text {
-                    id: "t".into(),
-                    text: "left \u{2067}right".into(),
-                },
+                choice("a\u{1b}[2J", "A"),
                 LineOptions::default(),
+                "T\n- A (a<ESC>[2J)\n",
+            ),
+            (
+                choice("a", "X\n> 2) EXAMPLE SSD"),
+                numbered(),
+                "T\n  1) X<LF>> 2) EXAMPLE SSD\n",
             ),
             (
                 Widget::Step {
@@ -788,6 +968,7 @@ mod tests {
                     state: StepState::Started,
                 },
                 LineOptions::default(),
+                "T\n[ ] Copy<LF>[x] Verify\n",
             ),
             (
                 Widget::Elapsed {
@@ -798,17 +979,63 @@ mod tests {
                     frame: 0,
                 },
                 LineOptions::default(),
+                "T\n| Elapsed<ESC>[2J: 0:01\n",
+            ),
+            // A bell, as the notation of untrusted text writes it.
+            (
+                Widget::Text {
+                    id: "t".into(),
+                    text: "Done\u{7}".into(),
+                },
+                LineOptions::default(),
+                "T\nDone<U+0007>\n",
             ),
         ] {
-            assert_eq!(
-                refused(widget, &options),
-                Err(DocumentRenderError::UnsupportedControl)
-            );
+            let text = printed(widget, &options);
+            assert_eq!(text, expected);
+            assert!(!text.chars().any(|c| c.is_control() && c != '\n'), "{text:?}");
         }
         assert!(!is_printable_line("Type S1\u{1b}[8m: "));
         assert!(!is_printable_line("\u{200B}2) Proceed"));
         assert!(!is_printable_line("Proceed\u{FEFF}"));
         assert!(is_printable_line("Type S1: "));
+    }
+
+    #[test]
+    fn bidirectional_characters_apply_within_their_field_only() {
+        let labels = Labels::english();
+        let choice = |label: &str| {
+            one(Widget::Choice(Choice {
+                id: "a".into(),
+                label: label.into(),
+                enabled: true,
+            }))
+        };
+        // Public text applies an override, within its own isolate...
+        assert_eq!(
+            render_document_lines(&choice("EXAMPLE \u{202E}DSS"), &labels, &numbered()).unwrap(),
+            "T\n  1) EXAMPLE SSD\n"
+        );
+        // ...and text the host marks literal shows it, unapplied (UT-13).
+        let literal = choice("EXAMPLE \u{202E}DSS").with_literal("a").unwrap();
+        assert_eq!(
+            render_document_lines(&literal, &labels, &numbered()).unwrap(),
+            "T\n  1) EXAMPLE <U+202E>DSS\n"
+        );
+        let text = one(Widget::Text {
+            id: "t".into(),
+            text: "left \u{2067}right".into(),
+        });
+        assert_eq!(render_document(&text).unwrap(), "T\nleft right\n");
+        // A leading invisible character cannot hide a choice's shape.
+        let fake = one(Widget::Text {
+            id: "t".into(),
+            text: "\u{200B}\u{2066}2) Proceed".into(),
+        });
+        assert_eq!(
+            render_document_lines(&fake, &labels, &numbered()),
+            Err(DocumentRenderError::AmbiguousChoice)
+        );
     }
 
     #[test]
@@ -855,7 +1082,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_line_replaces_only_unprintable_paragraph_lines() {
+    fn a_hidden_line_replaces_only_paragraph_lines_that_read_like_choices() {
         let labels = Labels::english();
         let options = LineOptions {
             numbered: true,
@@ -881,11 +1108,13 @@ mod tests {
             },
         )
         .unwrap();
+        // A control is shown escaped (MUI-057), not hidden.
         assert_eq!(
             render_document_lines(&document, &labels, &options).unwrap(),
-            "T\n[line not shown]\nkept\n[line not shown]\nWarning: Touch the security key\n"
+            "T\n[line not shown]\nkept\n<ESC>[31mred\nWarning: Touch the security key\n"
         );
-        // Footer content is never hidden: the document is refused.
+        // Footer content is never hidden: escaped, or refused when it reads
+        // like a choice.
         let footed = one(Widget::Text {
             id: "t".into(),
             text: "x".into(),
@@ -896,8 +1125,8 @@ mod tests {
         }])
         .unwrap();
         assert_eq!(
-            render_document_lines(&footed, &labels, &options),
-            Err(DocumentRenderError::UnsupportedControl)
+            render_document_lines(&footed, &labels, &options).unwrap(),
+            "T\nx\nWarning: Touch<ESC>[8m the key\n"
         );
         let footed = one(Widget::Text {
             id: "t".into(),
@@ -912,15 +1141,15 @@ mod tests {
             render_document_lines(&footed, &labels, &options),
             Err(DocumentRenderError::AmbiguousChoice)
         );
-        // Anything but paragraph text is still refused.
+        // Anything but paragraph text is escaped, never hidden.
         let step = one(Widget::Step {
             id: "s".into(),
             label: "Copy\u{1b}[2J".into(),
             state: StepState::Started,
         });
         assert_eq!(
-            render_document_lines(&step, &labels, &options),
-            Err(DocumentRenderError::UnsupportedControl)
+            render_document_lines(&step, &labels, &options).unwrap(),
+            "T\n[ ] Copy<ESC>[2J\n"
         );
         // A placeholder must itself be printable and not read like a choice.
         let text = one(Widget::Text {
@@ -1117,46 +1346,51 @@ mod tests {
     }
 
     #[test]
-    fn every_cell_header_and_ancestor_is_checked() {
-        let bad = "a\u{202E}b";
+    fn an_override_in_a_cell_header_or_ancestor_ends_with_it() {
+        let bad = "a\u{202E}bc";
+        // The override reverses the rest of its cell, never the next
+        // column (UT-10, UT-11).
+        let document = one(table(vec![table_row("x", bad, "1")], None));
+        assert_eq!(
+            render_document(&document).unwrap(),
+            "T\n   Name  Size v\n1) acb        1\n"
+        );
+        // A literal column shows it (UT-13).
+        let literal = document.clone().with_literal_column("t", 0).unwrap();
+        assert_eq!(
+            render_document(&literal).unwrap(),
+            "T\n   Name         Size v\n1) a<U+202E>bc       1\n"
+        );
         let mut header = columns();
         header[1].header = bad.into();
-        let documents = [
-            one(table(vec![table_row("a", bad, "1")], None)),
-            one(Widget::Table {
-                id: "t".into(),
-                columns: header,
-                sort: None,
-                rows: Vec::new(),
-                window: None,
-                focused: None,
+        let headed = one(Widget::Table {
+            id: "t".into(),
+            columns: header,
+            sort: None,
+            rows: Vec::new(),
+            window: None,
+            focused: None,
+        });
+        assert_eq!(render_document(&headed).unwrap(), "T\n   Name  acb\n");
+        let tree = one(Widget::Tree {
+            id: "t".into(),
+            columns: columns(),
+            rows: vec![manyui_core::TreeRow {
+                id: "x".into(),
+                depth: 1,
+                expandable: false,
+                expanded: false,
+                cells: vec!["x".into(), "1".into()],
+            }],
+            window: Some(manyui_core::Window {
+                offset: 3,
+                total: 9,
             }),
-            one(Widget::Tree {
-                id: "t".into(),
-                columns: columns(),
-                rows: vec![manyui_core::TreeRow {
-                    id: "x".into(),
-                    depth: 1,
-                    expandable: false,
-                    expanded: false,
-                    cells: vec!["x".into(), "1".into()],
-                }],
-                window: Some(manyui_core::Window {
-                    offset: 3,
-                    total: 9,
-                }),
-                ancestors: vec![bad.into()],
-                focused: None,
-            }),
-        ];
-        for document in &documents {
-            for options in [LineOptions::default(), numbered()] {
-                assert_eq!(
-                    render_document_lines(document, &Labels::english(), &options),
-                    Err(DocumentRenderError::UnsupportedControl)
-                );
-            }
-        }
+            ancestors: vec![bad.into(), "home".into()],
+            focused: None,
+        });
+        let text = render_document_lines(&tree, &Labels::english(), &numbered()).unwrap();
+        assert!(text.starts_with("T\nacb > home\n"), "{text}");
     }
 
     #[test]
@@ -1191,16 +1425,15 @@ mod tests {
             render_document_lines(&tiles(""), &Labels::english(), &numbered()).unwrap(),
             "T\n     Name   Size v\n  1) alpha   1 KiB\n"
         );
-        // The fallback is checked, and can never read like a row.
-        for (fallback, error) in [
-            ("a\u{202E}b", DocumentRenderError::UnsupportedControl),
-            ("1) alpha", DocumentRenderError::AmbiguousChoice),
-        ] {
-            assert_eq!(
-                render_document_lines(&tiles(fallback), &Labels::english(), &numbered()),
-                Err(error)
-            );
-        }
+        // The fallback is printed as any field, and can never read like a
+        // row.
+        assert!(render_document_lines(&tiles("a\u{202E}bc"), &Labels::english(), &numbered())
+            .unwrap()
+            .starts_with("T\nacb\n"));
+        assert_eq!(
+            render_document_lines(&tiles("1) alpha"), &Labels::english(), &numbered()),
+            Err(DocumentRenderError::AmbiguousChoice)
+        );
     }
 
     #[test]
@@ -1239,7 +1472,7 @@ mod tests {
     }
 
     #[test]
-    fn numbered_choices_keep_disabled_numbers_and_controls_are_refused() {
+    fn numbered_choices_keep_disabled_numbers_and_controls_are_escaped() {
         let doc = |label: &str| {
             Document::new(
                 "s".into(),
@@ -1273,14 +1506,16 @@ mod tests {
             focused_choice: Some("c"),
             columns: None,
             hidden_line: None,
+            terminal_bidi: false,
         };
         assert_eq!(
             render_document_lines(&doc("Blocked"), &Labels::english(), &options).unwrap(),
             "Network\n  1) No proxy\n  2) Blocked [unavailable]\n> 3) Other\n"
         );
         assert_eq!(
-            render_document_lines(&doc("Bad\u{1b}]0;x\u{7}"), &Labels::english(), &options),
-            Err(DocumentRenderError::UnsupportedControl)
+            render_document_lines(&doc("Bad\u{1b}]0;x\u{7}"), &Labels::english(), &options)
+                .unwrap(),
+            "Network\n  1) No proxy\n  2) Bad<ESC>]0;x<U+0007> [unavailable]\n> 3) Other\n"
         );
     }
     #[test]
@@ -1550,15 +1785,13 @@ mod tests {
             assert!(text.contains(joined), "{joined}\n{text}");
         }
         assert!(!text.contains(": "), "{text}");
-        // A separator is one line of printable text.
+        // A separator never breaks a line: its control is shown.
         let broken = Labels {
             separator: ":\n",
             ..Labels::english()
         };
-        assert_eq!(
-            render_document_with_labels(&doc, &broken),
-            Err(DocumentRenderError::UnsupportedControl)
-        );
+        let text = render_document_with_labels(&doc, &broken).unwrap();
+        assert!(text.contains("Disk:<LF>sda\n"), "{text}");
     }
 
     #[test]
@@ -1765,6 +1998,102 @@ mod tests {
             text,
             "T\n  1) Continue\nNote (unverified):\n  | 1) Continue\n  | 2) Erase the disk\n"
         );
+    }
+
+    const HEBREW: &str = "\u{5E9}\u{5DC}\u{5D5}\u{5DD}";
+
+    fn reversed(text: &str) -> String {
+        text.chars().rev().collect()
+    }
+
+    #[test]
+    fn right_to_left_text_is_printed_in_visual_order() {
+        // A mixed-direction file name: the Hebrew run and the number after
+        // it are reversed, the rest keeps its order (UAX #9).
+        let name = format!("report-{HEBREW}-2.pdf");
+        let document = one(table(vec![table_row("a", &name, "1 KiB")], None));
+        let shown = format!("report-2-{}.pdf", reversed(HEBREW));
+        assert_eq!(
+            render_document(&document).unwrap(),
+            format!(
+                "T\n   Name{}Size v\n1) {shown}   1 KiB\n",
+                " ".repeat(15)
+            )
+        );
+        // A right-to-left document: a field without a strong character
+        // takes its direction (UT-05).
+        let rtl = one(Widget::Text {
+            id: "t".into(),
+            text: "12 - 34".into(),
+        })
+        .with_dir(Direction::Rtl);
+        assert_eq!(render_document(&rtl).unwrap(), "T\n34 - 12\n");
+        // Left to right, the same document prints as before.
+        let ltr = one(Widget::Text {
+            id: "t".into(),
+            text: "12 - 34".into(),
+        });
+        assert_eq!(render_document(&ltr).unwrap(), "T\n12 - 34\n");
+    }
+
+    #[test]
+    fn a_bidi_terminal_gets_logical_order_with_balanced_isolates() {
+        let text = one(Widget::Text {
+            id: "t".into(),
+            text: format!("{HEBREW}\u{2067}x"),
+        });
+        let options = LineOptions {
+            terminal_bidi: true,
+            ..LineOptions::default()
+        };
+        assert_eq!(
+            render_document_lines(&text, &Labels::english(), &options).unwrap(),
+            format!("T\n\u{2067}{HEBREW}\u{2067}x\u{2069}\u{2069}\n")
+        );
+        assert_eq!(
+            render_document(&text).unwrap(),
+            format!("T\nx{}\n", reversed(HEBREW))
+        );
+    }
+
+    #[test]
+    fn a_private_view_still_refuses_controls_and_bidirectional_characters() {
+        // UT-15: on-screen content, and every text of a private view, keep
+        // the rules of MUI-043.
+        let options = LineOptions {
+            numbered: true,
+            ..LineOptions::default()
+        };
+        let mut out = Vec::new();
+        assert!(matches!(
+            write_private_view(
+                &mut out,
+                &notice("KEY\u{202E}1"),
+                &Labels::english(),
+                &options
+            ),
+            Err(PrivateWriteError::UnsupportedOnScreenText)
+        ));
+        let document = Document::new(
+            "n".into(),
+            "Recovery \u{202E}key".into(),
+            Widget::Group {
+                id: "body".into(),
+                label: String::new(),
+                children: vec![Widget::Slot { id: "key".into() }],
+            },
+        )
+        .unwrap();
+        let view =
+            PrivateView::new(document, vec![("key".into(), OnScreen::text("KEY-1".into()))])
+                .unwrap();
+        assert!(matches!(
+            write_private_view(&mut out, &view, &Labels::english(), &options),
+            Err(PrivateWriteError::Render(
+                DocumentRenderError::UnsupportedControl
+            ))
+        ));
+        assert!(out.is_empty(), "nothing written before refusing");
     }
 }
 

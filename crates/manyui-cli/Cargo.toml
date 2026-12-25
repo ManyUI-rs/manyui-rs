@@ -7,3 +7,9 @@ rust-version.workspace = true
 
 [dependencies]
 manyui-core.workspace = true
+# Visual order of text in both directions, UAX #9 (MUI-057; MIT OR
+# Apache-2.0); the version `manyui-core` uses.
+unicode-bidi = "0.3.18"
+# Grapheme clusters, so that a right-to-left run is reversed by cluster
+# (MIT OR Apache-2.0); already in the lock through `manyui-core`.
+unicode-segmentation = "1.12"
