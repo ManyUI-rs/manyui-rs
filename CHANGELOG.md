@@ -4,6 +4,9 @@
 
 ### Changed
 
+- An example application of instruments and a text entry (MUI-056 and MUI-048): `cargo run -p manyui-tui --features crossterm --example pump_station`. A simulated pumping station, in French: a tank, a gauge, a LED and a KPI tile, drawn by the TUI as their public texts, and a set-point entry that the host checks (digits only, at most three, 0 to 100), applies with `TextEdit::apply` and answers with one new revision per edit, calling `DocumentController::release` after each frame. The host owns every value and sends a new revision twice a second. Nothing is executed. Only an example: no library change.
+
+  Assisted-by: AI.
 - Typing into a text entry in the TUI (MUI-048, stage 2; spec branch `text-entry`, sections 4 and 5, the TUI key API agreed with Installer).
   - Focus: each enabled `TextEntry`, in the body then the footer, in document order, is a zone of `DocumentController`, reached with Tab and Shift+Tab (`NextZone`, `PreviousZone`): the trees, tables and tiles, then the entries, then the choices. Without a list, focus starts in the first entry. A disabled entry is not a zone. `DocumentController::focused_entry()` gives its ID; `focused_choice()` is `None` while an entry has the focus. Documents without an entry behave and draw as before.
   - Keys while an entry has the focus: `DocumentKey::Edit(edit)` gives `Outcome::Entry(EntryIntent)` on the revision shown, only when `Document::check_entry_intent` accepts it, else `Continue`; Left and Right move the caret, Top and Bottom (Home and End) give `Caret(Home)` and `Caret(End)`. Enter is the screen's Enter: it selects the focused choice, as on the choices. Cancel and Interrupt always go through at once. The scroll keys scroll; Up, Down, sorting and `Back` do nothing.

@@ -23,3 +23,7 @@ crossterm = ["ratatui/crossterm"]
 [[example]]
 name = "paged_document"
 required-features = ["crossterm"]
+
+[[example]]
+name = "pump_station"
+required-features = ["crossterm"]
