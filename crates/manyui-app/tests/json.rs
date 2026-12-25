@@ -5,13 +5,14 @@ use manyui_app::{
     json, ApiPath, AppIntent, Effect, Engine, Method, NavEntry, Request, RequestId, Response,
     Route, StreamEvent, Subscription, SubscriptionId, View,
 };
-use manyui_core::{Document, Widget};
+use manyui_core::{Document, EntryIntent, TextEdit, Widget};
 use serde_json::{json, Value};
 
 /// Lists node names from `GET /api/v1/nodes`, a JSON array of strings.
 #[derive(Default)]
 struct Nodes {
     view: Option<View>,
+    edits: Vec<EntryIntent>,
 }
 
 fn route(text: &str) -> Route {
@@ -102,6 +103,10 @@ impl Engine for Nodes {
     fn on_intent(&mut self, intent: AppIntent) -> Vec<Effect> {
         match intent {
             AppIntent::Navigate(route) => vec![Effect::Navigate(route)],
+            AppIntent::Entry(entry) => {
+                self.edits.push(entry);
+                vec![Effect::Redraw]
+            }
             _ => Vec::new(),
         }
     }
@@ -163,6 +168,41 @@ fn a_host_opens_a_route_performs_requests_and_draws_the_view() {
     assert!(streamed["view"].is_object());
     let again = call(&mut engine, &json!({"call": "view"}));
     assert_eq!(again["view"], streamed["view"]);
+}
+
+#[test]
+fn an_entry_edit_reaches_the_engine() {
+    // The engine is the host of its entries (MUI-048): a filter typed in
+    // a console reaches it, never the page.
+    let mut engine = Nodes::default();
+    let edited = call(
+        &mut engine,
+        &json!({"call": "intent", "intent": {
+            "type": "entry", "version": "manyui-intent/1", "screen_id": "nodes",
+            "revision": 3, "widget": "filter", "edit": {"insert": "n1"},
+        }}),
+    );
+    assert_eq!(edited["ok"], json!(true));
+    assert_eq!(edited["effects"], json!([{"type": "redraw"}]));
+    assert_eq!(
+        engine.edits,
+        vec![EntryIntent {
+            screen_id: "nodes".into(),
+            revision: Some(3),
+            widget: "filter".into(),
+            edit: TextEdit::Insert("n1".into()),
+        }]
+    );
+    // An edit the protocol refuses never reaches it.
+    let refused = call(
+        &mut engine,
+        &json!({"call": "intent", "intent": {
+            "type": "entry", "version": "manyui-intent/1", "screen_id": "nodes",
+            "widget": "filter", "edit": "paste",
+        }}),
+    );
+    assert_eq!(refused["ok"], json!(false));
+    assert_eq!(engine.edits.len(), 1);
 }
 
 #[test]

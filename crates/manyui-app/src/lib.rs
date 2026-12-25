@@ -34,7 +34,7 @@ mod wasm;
 pub use path::{resolve, ApiPath, PathError};
 pub use view::{NavEntry, Route, RouteError, View, ViewError};
 
-use manyui_core::{ItemIntent, Select};
+use manyui_core::{EntryIntent, ItemIntent, Select};
 
 /// An HTTP method an engine may ask for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,7 +185,8 @@ pub enum Effect {
 
 /// What the person did, as the adapter reported it, for the engine to turn
 /// into requests. The engine checks item intents against the view shown
-/// (`Document::check_item_intent`) before anything else.
+/// (`Document::check_item_intent`) and entry intents with
+/// `Document::check_entry_intent` before anything else.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppIntent {
     /// A choice of the shown view's document.
@@ -194,6 +195,10 @@ pub enum AppIntent {
     Item(ItemIntent),
     /// A navigation entry or a link inside the product.
     Navigate(Route),
+    /// An edit of a text entry of the shown view's document (MUI-048): the
+    /// engine is the host, owns the value and answers each edit with one
+    /// new revision of the same screen, even when the value is unchanged.
+    Entry(EntryIntent),
 }
 
 /// A product's console engine. Every method returns at once, with the
