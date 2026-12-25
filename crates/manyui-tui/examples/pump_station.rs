@@ -122,13 +122,13 @@ impl Station {
                 self.setpoint = f64::from(value);
                 self.error = None;
             }
-            _ => self.error = Some("Une consigne entre 0 et 100 %.".to_owned()),
+            _ => self.error = Some("Une consigne entre 0 et 100 %.".to_owned()),
         }
         self.revision += 1;
     }
 
     fn document(&self) -> Document {
-        let state = if self.pump_on { "en marche" } else { "à l'arrêt" };
+        let state = if self.pump_on { "en marche" } else { "à l’arrêt" };
         let alarm = if self.pressure >= 8.0 {
             ", en alarme"
         } else {
@@ -138,14 +138,14 @@ impl Station {
         let children = vec![
             Widget::Text {
                 id: "intro".into(),
-                text: "Station de pompage, simulation. Tab : changer de zone.".into(),
+                text: "Station de pompage, simulation. Tab : changer de zone.".into(),
             },
             Widget::Instrument {
                 id: "level".into(),
                 kind: InstrumentKind::Tank,
                 name: "Niveau du réservoir".into(),
                 text: format!(
-                    "{} %, consigne {} %",
+                    "{} %, consigne {} %",
                     french(self.level, 0),
                     french(self.setpoint, 0)
                 ),
@@ -259,7 +259,7 @@ fn main() -> ExitCode {
             if let Err(error) = controller.render(frame, area, &document, &LABELS) {
                 // A visible refusal instead of a partial document.
                 frame.render_widget(
-                    Paragraph::new(format!("Affichage impossible : {error:?}"))
+                    Paragraph::new(format!("Affichage impossible : {error:?}"))
                         .wrap(Wrap { trim: false }),
                     area,
                 );
