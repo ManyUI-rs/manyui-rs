@@ -6,6 +6,7 @@ mod collections;
 mod document;
 mod drawing;
 mod focus;
+mod instrument;
 mod intent;
 mod layout;
 mod on_screen;
@@ -27,6 +28,12 @@ pub use drawing::{
     drawing_text, DrawingProblem, Stroke, StrokePoint, MAX_DRAWING_POINTS, MAX_STROKES,
 };
 pub use focus::{ListFocus, ListKey, TileFocus, TileKey, NEED_BLOCK};
+pub use instrument::{
+    instrument_text, InstrumentKind, InstrumentProblem, NonFinite, Range, RangeRole, TraitValue,
+    INSTRUMENT_CONTRACT_NOTICE, INSTRUMENT_CONTRACT_VERSION, MAX_INSTRUMENT_ITEMS,
+    MAX_INSTRUMENT_NUMBERS, MAX_INSTRUMENT_RANGES, MAX_INSTRUMENT_STRING,
+    MAX_INSTRUMENT_STRING_BYTES, MAX_INSTRUMENT_TRAITS,
+};
 pub use intent::{IntentError, ItemAction, ItemIntent};
 pub use layout::{
     collection_lines, CollectionLayout, CollectionLine, Fit, CUT_MARKER, TREE_INDENT_LEVELS,

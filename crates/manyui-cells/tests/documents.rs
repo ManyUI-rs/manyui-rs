@@ -424,3 +424,47 @@ fn a_drawing_draws_exactly_as_its_text_equivalent() {
         );
     }
 }
+
+/// MUI-056: cells show an instrument's text equivalent, exactly as a text
+/// holding it, and nothing of its traits or ranges.
+#[test]
+fn an_instrument_draws_exactly_as_its_text_equivalent() {
+    use manyui_core::{instrument_text, InstrumentKind, Range, RangeRole, TraitValue};
+    let as_text = document(vec![Widget::Text {
+        id: "p".into(),
+        text: instrument_text(&FRENCH, "Pression d’entrée", "4,2 bar, normal"),
+    }]);
+    let as_instrument = document(vec![Widget::Instrument {
+        id: "p".into(),
+        kind: InstrumentKind::Gauge,
+        name: "Pression d’entrée".into(),
+        text: "4,2 bar, normal".into(),
+        display: None,
+        ranges: vec![Range {
+            from: 8.0,
+            to: 10.0,
+            role: RangeRole::Alarm,
+        }],
+        traits: vec![
+            ("value".into(), TraitValue::Number(4.2)),
+            ("max".into(), TraitValue::Number(10.0)),
+            ("unit".into(), TraitValue::Text("bar".into())),
+        ],
+    }]);
+    for presentation in presentations() {
+        let pixels = |doc: Document| {
+            let mut gate = ControllerGate::new(doc).unwrap();
+            let mut target = image();
+            drop(
+                renderer()
+                    .draw(&mut gate, &presentation, &mut target)
+                    .unwrap(),
+            );
+            target.pixels().to_vec()
+        };
+        assert!(
+            pixels(as_instrument.clone()) == pixels(as_text.clone()),
+            "pixels differ"
+        );
+    }
+}

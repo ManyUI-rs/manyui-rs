@@ -575,12 +575,14 @@ impl Builder<'_, '_> {
                 });
                 self.y += slot.h + self.m.unit;
             }
-            // This copy draws no collection and no drawing area; the
-            // manyui-raster repository does (MUI-053, MUI-055).
+            // This copy draws no collection, no drawing area and no
+            // instrument; the manyui-raster repository does (MUI-053,
+            // MUI-055, MUI-056).
             Widget::Tree { .. }
             | Widget::Table { .. }
             | Widget::Tiles { .. }
-            | Widget::Drawing { .. } => return Err(DrawError::Unsupported),
+            | Widget::Drawing { .. }
+            | Widget::Instrument { .. } => return Err(DrawError::Unsupported),
         }
         Ok(())
     }

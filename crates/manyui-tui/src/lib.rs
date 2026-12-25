@@ -757,3 +757,54 @@ mod drawing_tests {
         assert_eq!(shown, rows(&text));
     }
 }
+
+#[cfg(test)]
+mod instrument_tests {
+    use super::*;
+    use manyui_core::{instrument_text, InstrumentKind, TraitValue, Widget};
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn screen(widget: Widget) -> Document {
+        Document::new("plant".into(), "Plant".into(), widget).unwrap()
+    }
+
+    fn rows(doc: &Document) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_document_with_labels(frame, frame.area(), doc, None, &Labels::english())
+                    .unwrap()
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..8)
+            .map(|y| (0..40).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// MUI-056: the TUI shows the text equivalent, exactly as a text
+    /// holding it, and nothing of the traits.
+    #[test]
+    fn an_instrument_shows_its_text_equivalent_only() {
+        let tank = screen(Widget::Instrument {
+            id: "tank".into(),
+            kind: InstrumentKind::Tank,
+            name: "Tank 1".into(),
+            text: "62 %, filling".into(),
+            display: None,
+            ranges: Vec::new(),
+            traits: vec![
+                ("value".into(), TraitValue::Number(62.0)),
+                ("unit".into(), TraitValue::Text("%".into())),
+            ],
+        });
+        let text = screen(Widget::Text {
+            id: "tank".into(),
+            text: instrument_text(&Labels::english(), "Tank 1", "62 %, filling"),
+        });
+        let shown = rows(&tank);
+        assert!(shown.contains("Tank 1: 62 %, filling"), "{shown}");
+        assert_eq!(shown, rows(&text));
+    }
+}
