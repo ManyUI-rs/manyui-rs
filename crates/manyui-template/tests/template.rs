@@ -871,7 +871,7 @@ fn parameters_inside_a_written_value() {
         refused(&element),
         TemplateError::NestedParameter {
             place: widget("t"),
-            key: "ancestors".to_owned(),
+            key: "ancestors[0]".to_owned(),
         }
     );
     let malformed = minimal(&format!(
@@ -1222,5 +1222,445 @@ fn a_file_over_the_bounds_is_refused() {
         TemplateError::TooDeep {
             place: widget("too-deep")
         }
+    );
+}
+
+// After ClusterConsole's review.
+
+fn in_main(table: &str) -> String {
+    minimal(&format!("{}\n[[widget]]\nin = \"main\"\n{table}", root()))
+}
+
+#[test]
+fn a_link_target_is_never_assembled_from_parts() {
+    for key in ["route", "external"] {
+        let source = in_main(&format!(
+            "type = \"link\"\nid = \"l\"\nlabel = \"Docs\"\ntarget = {{ {key} = {{ param = \"r\" }} }}\n"
+        ));
+        assert_eq!(
+            refused(&source),
+            TemplateError::NestedParameter {
+                place: widget("l"),
+                key: format!("target.{key}"),
+            }
+        );
+    }
+    // The whole target stays a parameter.
+    let whole = in_main("type = \"link\"\nid = \"l\"\nlabel = \"Docs\"\ntarget = { param = \"target\" }\n");
+    let template = Template::load(&whole).unwrap();
+    let parameters: Vec<(&str, ParamType)> = template.parameters().collect();
+    assert_eq!(
+        parameters,
+        vec![(
+            "target",
+            ParamType::Structured {
+                member: "link.target"
+            }
+        )]
+    );
+    let document = template
+        .fill(&Values::new().json("target", json!({ "route": "/docs" })))
+        .unwrap();
+    assert!(matches!(
+        &children(&document)[0],
+        Widget::Link { target: manyui_core::LinkTarget::Route(route), .. } if route == "/docs"
+    ));
+}
+
+#[test]
+fn nested_parameters_depend_on_the_member_path() {
+    let cases = [
+        // A label, but in an instrument's traits.
+        (
+            "type = \"instrument\"\nid = \"w\"\nkind = \"gauge\"\nname = \"Level\"\ntext = \"50 %\"\ntraits = { label = { param = \"x\" } }\n",
+            "traits.label",
+        ),
+        // A label, but in a tile.
+        (
+            "type = \"tiles\"\nid = \"w\"\nequivalent = \"t\"\ntiles = [{ id = \"a\", x = 0, y = 0, w = 10, h = 10, tone = \"neutral\", depth = 0, frame = false, label = { param = \"x\" } }]\n",
+            "tiles[0].label",
+        ),
+        // A total, but in a tile.
+        (
+            "type = \"tiles\"\nid = \"w\"\nequivalent = \"t\"\ntiles = [{ id = \"a\", x = 0, y = 0, w = 10, h = 10, tone = \"neutral\", depth = 0, frame = false, total = { param = \"x\" } }]\n",
+            "tiles[0].total",
+        ),
+        // A width, in a stroke's point: an element of a list.
+        (
+            "type = \"drawing\"\nid = \"w\"\nname = \"Sketch\"\ntext = \"\"\nstrokes = [{ points = [[0.5, 0.5, { param = \"x\" }]] }]\n",
+            "strokes[0].points[0][2]",
+        ),
+        // An offset, but in a column.
+        (
+            "type = \"table\"\nid = \"w\"\ncolumns = [{ header = \"Name\", align = \"start\", offset = { param = \"x\" } }]\nrows = []\n",
+            "columns[0].offset",
+        ),
+        // A header, but in a window.
+        (
+            "type = \"table\"\nid = \"w\"\ncolumns = []\nrows = []\nwindow = { offset = 0, header = { param = \"x\" } }\n",
+            "window.header",
+        ),
+    ];
+    for (table, key) in cases {
+        assert_eq!(
+            refused(&in_main(table)),
+            TemplateError::NestedParameter {
+                place: widget("w"),
+                key: key.to_owned(),
+            },
+            "{key}"
+        );
+    }
+    // The places listed take their parameter, with its type.
+    let listed = in_main(
+        "type = \"table\"\nid = \"w\"\ncolumns = [{ header = { param = \"header\" }, align = { param = \"align\" } }]\nsort = { column = { param = \"column\" }, direction = { param = \"direction\" } }\nrows = []\nwindow = { offset = { param = \"offset\" }, total = { param = \"total\" } }\n",
+    );
+    let template = Template::load(&listed).unwrap();
+    let parameters: Vec<(&str, ParamType)> = template.parameters().collect();
+    assert_eq!(
+        parameters,
+        vec![
+            ("align", ParamType::Text),
+            ("column", ParamType::Integer),
+            ("direction", ParamType::Text),
+            ("header", ParamType::Text),
+            ("offset", ParamType::Integer),
+            ("total", ParamType::Integer),
+        ]
+    );
+    let document = template
+        .fill(
+            &Values::new()
+                .text("align", "end")
+                .integer("column", 0)
+                .text("direction", "descending")
+                .text("header", "Size")
+                .integer("offset", 0)
+                .integer("total", 0),
+        )
+        .unwrap();
+    assert!(matches!(
+        &children(&document)[0],
+        Widget::Table { columns, sort: Some(sort), .. }
+            if columns[0].align == Align::End
+                && sort.direction == manyui_core::SortDirection::Descending
+    ));
+}
+
+#[test]
+fn a_widget_parameter_goes_at_one_place() {
+    let twice = minimal(&format!(
+        "{}\n[[widget]]\nin = \"main\"\nparam = \"w\"\n\n[[widget]]\nin = \"main\"\nparam = \"w\"\n",
+        root()
+    ));
+    assert_eq!(
+        refused(&twice),
+        TemplateError::WidgetParameterTwice {
+            name: "w".to_owned()
+        }
+    );
+    let lists = minimal(&format!(
+        "{}{}{}",
+        root(),
+        "\n[[widget]]\nin = \"main\"\ntype = \"group\"\nid = \"a\"\nlabel = \"\"\nchildren = { param = \"more\" }\n",
+        "\n[[widget]]\nin = \"main\"\ntype = \"group\"\nid = \"b\"\nlabel = \"\"\nchildren = { param = \"more\" }\n"
+    ));
+    assert_eq!(
+        refused(&lists),
+        TemplateError::WidgetParameterTwice {
+            name: "more".to_owned()
+        }
+    );
+    // A widget and a list of widgets are two types.
+    let mixed = minimal(&format!(
+        "{}\n[[widget]]\nin = \"main\"\nparam = \"more\"\n\n[[widget]]\nin = \"main\"\ntype = \"group\"\nid = \"b\"\nlabel = \"\"\nchildren = {{ param = \"more\" }}\n",
+        root()
+    ));
+    assert_eq!(
+        refused(&mixed),
+        TemplateError::ParameterTypes {
+            name: "more".to_owned()
+        }
+    );
+}
+
+#[test]
+fn a_whole_widget_never_goes_in_a_group_of_parameter_children() {
+    let source = minimal(&format!(
+        "{}\n[[widget]]\nin = \"main\"\ntype = \"group\"\nid = \"g\"\nlabel = \"\"\nchildren = {{ param = \"c\" }}\n\n[[widget]]\nin = \"g\"\nparam = \"w\"\n",
+        root()
+    ));
+    assert_eq!(
+        refused(&source),
+        TemplateError::ChildrenFromParameter {
+            place: Place::WidgetTable(3),
+            group: "g".to_owned(),
+        }
+    );
+}
+
+const BOUNDED: &str = r#"format = "manyui-template/1"
+screen_id = "s"
+title = "T"
+dir = { param = "dir" }
+lang = { param = "lang" }
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "status"
+id = "st"
+label = "Network"
+value = "Up"
+tone = { param = "tone" }
+
+[[widget]]
+in = "main"
+type = "table"
+id = "t"
+columns = [{ header = "Name", align = { param = "align" } }]
+rows = []
+
+[[widget]]
+in = "main"
+type = "progress"
+id = "p"
+label = "Copying"
+done = { param = "done" }
+
+[[widget]]
+in = "main"
+type = "elapsed"
+id = "e"
+label = "Time"
+seconds = 0
+running = false
+frame = { param = "frame" }
+
+[[widget]]
+in = "main"
+type = "text_entry"
+id = "te"
+label = "Name"
+value = { param = "value" }
+caret = { param = "caret" }
+max_length = 64
+enabled = true
+"#;
+
+fn bounded_but(skip: &str) -> Values {
+    let mut values = Values::new();
+    for name in ["dir", "lang", "tone", "align", "value"] {
+        if name != skip {
+            let text = match name {
+                "dir" => "rtl",
+                "lang" => "fr-CA",
+                "tone" => "positive",
+                "align" => "end",
+                _ => "Ada",
+            };
+            values = values.text(name, text);
+        }
+    }
+    for (name, number) in [("done", 5), ("frame", 3), ("caret", 3)] {
+        if name != skip {
+            values = values.integer(name, number);
+        }
+    }
+    values
+}
+
+#[test]
+fn values_outside_what_a_key_takes_are_refused_by_name() {
+    let template = Template::load(BOUNDED).unwrap();
+    let document = template.fill(&bounded_but("")).unwrap();
+    assert_eq!(document.lang(), Some("fr-CA"));
+    let safe = manyui_json::MAX_SAFE_INTEGER;
+    let cases = [
+        (bounded_but("dir").text("dir", "up"), "dir", "dir"),
+        (bounded_but("lang").text("lang", "fr_CA"), "lang", "lang"),
+        (bounded_but("tone").text("tone", "loud"), "tone", "tone"),
+        (
+            bounded_but("align").text("align", "middle"),
+            "align",
+            "columns[0].align",
+        ),
+        (bounded_but("done").integer("done", safe + 1), "done", "done"),
+        (bounded_but("frame").integer("frame", 256), "frame", "frame"),
+        (
+            bounded_but("caret").integer("caret", u64::from(u32::MAX) + 1),
+            "caret",
+            "caret",
+        ),
+    ];
+    for (values, name, key) in cases {
+        let error = template.fill(&values).unwrap_err();
+        assert_eq!(
+            error,
+            TemplateError::ParameterValue {
+                name: name.to_owned(),
+                key: key.to_owned(),
+            }
+        );
+        for quoted in ["up", "fr_CA", "loud", "middle", "256", "4294967296"] {
+            assert!(!error.to_string().contains(quoted), "{error}");
+        }
+    }
+    // At the bounds, the values pass.
+    assert!(template
+        .fill(&bounded_but("done").integer("done", safe))
+        .is_ok());
+    assert!(template
+        .fill(&bounded_but("frame").integer("frame", 255))
+        .is_ok());
+}
+
+#[test]
+fn written_values_are_checked_at_load() {
+    let cases = [
+        (
+            "type = \"text_entry\"\nid = \"w\"\nlabel = \"Name\"\nvalue = { param = \"v\" }\ncaret = { param = \"c\" }\nmax_length = 4294967296\nenabled = true\n",
+            "max_length",
+        ),
+        (
+            "type = \"status\"\nid = \"w\"\nlabel = \"Network\"\nvalue = \"Up\"\ntone = \"loud\"\n",
+            "tone",
+        ),
+        (
+            "type = \"elapsed\"\nid = \"w\"\nlabel = \"Time\"\nseconds = 0\nrunning = false\nframe = 256\n",
+            "frame",
+        ),
+        (
+            "type = \"progress\"\nid = \"w\"\nlabel = \"Copying\"\ndone = 9007199254740992\n",
+            "done",
+        ),
+        (
+            "type = \"table\"\nid = \"w\"\ncolumns = [{ header = \"Name\", align = \"middle\" }]\nrows = []\n",
+            "columns[0].align",
+        ),
+        (
+            "type = \"table\"\nid = \"w\"\ncolumns = []\nrows = []\nwindow = { offset = 0, total = 9007199254740992 }\n",
+            "window.total",
+        ),
+        (
+            "type = \"table\"\nid = \"w\"\ncolumns = []\nrows = []\nsort = { column = 4294967296, direction = \"ascending\" }\n",
+            "sort.column",
+        ),
+        (
+            "type = \"table\"\nid = \"w\"\ncolumns = []\nrows = []\nwindow = { offset = 0.5, total = 1 }\n",
+            "window.offset",
+        ),
+    ];
+    for (table, key) in cases {
+        assert_eq!(
+            refused(&in_main(table)),
+            TemplateError::WrongType {
+                place: widget("w"),
+                key: key.to_owned(),
+            },
+            "{key}"
+        );
+    }
+    assert_eq!(
+        refused(&minimal(&format!("dir = \"up\"\n{}", root()))),
+        TemplateError::WrongType {
+            place: Place::Document,
+            key: "dir".to_owned(),
+        }
+    );
+    assert!(Template::load(&in_main(
+        "type = \"elapsed\"\nid = \"w\"\nlabel = \"Time\"\nseconds = 9007199254740991\nrunning = false\nframe = 255\n"
+    ))
+    .is_ok());
+}
+
+#[test]
+fn column_marks_are_never_on_the_footer() {
+    let table = minimal(&format!(
+        "{}\n[[footer]]\ntype = \"table\"\nid = \"t\"\ncolumns = []\nrows = []\nliteral_columns = [0]\n",
+        root()
+    ));
+    assert_eq!(
+        refused(&table),
+        TemplateError::NotInFooter {
+            place: widget("t"),
+            name: "table".to_owned(),
+        }
+    );
+    let text = minimal(&format!(
+        "{}\n[[footer]]\ntype = \"warning\"\nid = \"f\"\ntext = \"\"\nuntrusted_columns = [0]\n",
+        root()
+    ));
+    assert_eq!(
+        refused(&text),
+        TemplateError::UnknownKey {
+            place: widget("f"),
+            key: "untrusted_columns".to_owned(),
+        }
+    );
+    let choice = minimal(&format!(
+        "{}\n[[footer]]\ntype = \"choice\"\nid = \"c\"\nlabel = \"Go\"\nenabled = true\n",
+        root()
+    ));
+    assert_eq!(
+        refused(&choice),
+        TemplateError::NotInFooter {
+            place: widget("c"),
+            name: "choice".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn actions_are_written_in_the_template() {
+    let source = minimal(&format!("actions = {{ param = \"a\" }}\n{}", root()));
+    assert_eq!(
+        refused(&source),
+        TemplateError::MarkParameter {
+            place: Place::Document,
+            key: "actions".to_owned(),
+        }
+    );
+    let element = minimal(&format!("actions = [{{ param = \"a\" }}]\n{}", root()));
+    assert_eq!(
+        refused(&element),
+        TemplateError::WrongType {
+            place: Place::Document,
+            key: "actions".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn the_format_comes_first() {
+    let later = format!(
+        "screen_id = \"s\"\nformat = \"manyui-template/1\"\ntitle = \"T\"\n{}",
+        root()
+    );
+    assert_eq!(refused(&later), TemplateError::Format);
+    let after_comments = format!(
+        "# SPDX-License-Identifier: MIT\n\n   # A comment.\n\tformat=\"manyui-template/1\"\nscreen_id = \"s\"\ntitle = \"T\"\n{}",
+        root()
+    );
+    assert!(Template::load(&after_comments).is_ok());
+    let lookalike = format!(
+        "formats = 1\nformat = \"manyui-template/1\"\nscreen_id = \"s\"\ntitle = \"T\"\n{}",
+        root()
+    );
+    assert_eq!(refused(&lookalike), TemplateError::Format);
+}
+
+#[test]
+fn the_revision_is_given_once() {
+    let template = Template::load(&minimal(&root())).unwrap();
+    assert_eq!(
+        template
+            .fill(&Values::new().revision(1).revision(2))
+            .unwrap_err(),
+        TemplateError::RepeatedRevision
     );
 }

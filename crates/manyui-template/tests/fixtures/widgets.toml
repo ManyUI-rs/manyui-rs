@@ -1,0 +1,133 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+# One widget of each common type, some keys written and some parameters,
+# for MUI-066 section 4: filled, it is the same document as built in code.
+
+format = "manyui-template/1"
+screen_id = "widgets"
+title = "Widgets"
+dir = "ltr"
+lang = { param = "lang" }
+literal = ["model"]
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "text"
+id = "intro"
+text = { param = "intro" }
+
+[[widget]]
+in = "main"
+type = "muted"
+id = "hint"
+text = "Tab moves between fields."
+
+[[widget]]
+in = "main"
+type = "group"
+id = "facts"
+label = "Facts"
+
+[[widget]]
+in = "facts"
+type = "field"
+id = "model"
+label = "Model"
+value = { known = { param = "model" } }
+
+[[widget]]
+in = "facts"
+type = "field"
+id = "serial"
+label = "Serial"
+value = "unknown"
+
+[[widget]]
+in = "facts"
+type = "check"
+id = "smart"
+label = "SMART"
+state = { param = "smart" }
+
+[[widget]]
+in = "facts"
+type = "status"
+id = "network"
+label = "Network"
+value = { param = "network" }
+tone = "positive"
+
+[[widget]]
+in = "main"
+type = "step"
+id = "partition"
+label = "Partitioning"
+state = "done"
+
+[[widget]]
+in = "main"
+type = "progress"
+id = "copy"
+label = "Copying"
+done = { param = "done" }
+total = 10
+unit = "files"
+
+[[widget]]
+in = "main"
+type = "table"
+id = "disks"
+columns = [
+  { header = "Model", align = "start" },
+  { header = "Size", align = "end" },
+]
+sort = { column = 1, direction = { param = "direction" } }
+rows = { param = "disks" }
+focused = { param = "focused" }
+literal_columns = [0]
+
+[[widget]]
+in = "main"
+type = "tree"
+id = "files"
+columns = [{ header = "Name", align = "start" }]
+rows = { param = "files" }
+untrusted_columns = [0]
+
+[[widget]]
+in = "main"
+type = "text_entry"
+id = "host"
+label = "Host name"
+value = { param = "host" }
+caret = { param = "caret" }
+max_length = 64
+enabled = true
+error = { param = "host_error" }
+
+[[widget]]
+in = "main"
+type = "secret_entry"
+id = "passphrase"
+label = "Passphrase"
+repeat = "first"
+length = { param = "length" }
+cursor = true
+
+[[widget]]
+in = "main"
+type = "choice"
+id = "continue"
+label = "Continue"
+enabled = { param = "can_continue" }
+
+[[footer]]
+type = "warning"
+id = "erase"
+text = "Everything on the disk will be erased."
