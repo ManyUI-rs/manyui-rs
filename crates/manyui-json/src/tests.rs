@@ -1422,7 +1422,11 @@ mod unicode_text {
             plain.clone().with_dir(Direction::Rtl),
             plain.clone().with_dir(Direction::Ltr),
             plain.clone().with_lang("he-IL").unwrap(),
-            plain.clone().with_dir(Direction::Rtl).with_lang("ar").unwrap(),
+            plain
+                .clone()
+                .with_dir(Direction::Rtl)
+                .with_lang("ar")
+                .unwrap(),
         ] {
             let json = encode(&document).unwrap();
             assert_eq!(decode(&json).unwrap(), document, "{json}");
@@ -1458,15 +1462,17 @@ mod unicode_text {
     }
 
     fn disks() -> Value {
-        document_with(json!({"type": "group", "id": "g", "label": "", "children": [
-            {"type": "field", "id": "model", "label": "Model",
-             "value": {"known": "Disk\u{202E}txt.exe"}},
-            {"type": "table", "id": "disks",
-             "columns": [{"header": "Serial", "align": "start"},
-                         {"header": "Size", "align": "end"}],
-             "rows": [{"id": "sda", "cells": ["S\u{2066}N1", "1 TB"]}]},
-            {"type": "choice", "id": "erase", "label": "Erase", "enabled": true}
-        ]}))
+        document_with(
+            json!({"type": "group", "id": "g", "label": "", "children": [
+                {"type": "field", "id": "model", "label": "Model",
+                 "value": {"known": "Disk\u{202E}txt.exe"}},
+                {"type": "table", "id": "disks",
+                 "columns": [{"header": "Serial", "align": "start"},
+                             {"header": "Size", "align": "end"}],
+                 "rows": [{"id": "sda", "cells": ["S\u{2066}N1", "1 TB"]}]},
+                {"type": "choice", "id": "erase", "label": "Erase", "enabled": true}
+            ]}),
+        )
     }
 
     #[test]

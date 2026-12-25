@@ -19,8 +19,9 @@
 use manyui_core::{
     Align, CheckState, Choice, Column, ControlProblem, Direction, Document, DocumentError,
     DrawingProblem, EntryProblem, FieldValue, FilterOption, InstrumentKind, InstrumentProblem,
-    LinkTarget, NonFinite, Range, RangeRole, SecretRepeat, Shading, Sort, SortDirection, StatusTone,
-    StepState, Stroke, StrokePoint, TableRow, Tile, Tone, TraitValue, TreeRow, Widget, Window,
+    LinkTarget, NonFinite, Range, RangeRole, SecretRepeat, Shading, Sort, SortDirection,
+    StatusTone, StepState, Stroke, StrokePoint, TableRow, Tile, Tone, TraitValue, TreeRow, Widget,
+    Window,
 };
 use serde::{Deserialize, Serialize};
 

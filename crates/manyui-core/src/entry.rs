@@ -82,7 +82,10 @@ fn refused_in_insert(c: char) -> bool {
 /// Whether `c` breaks a line: LF, VT, FF, CR, NEL, U+2028 or U+2029. A text
 /// entry's value never holds one (MUI-048, Installer's review of MUI-057).
 fn is_line_break(c: char) -> bool {
-    matches!(c, '\n' | '\u{B}' | '\u{C}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
+    matches!(
+        c,
+        '\n' | '\u{B}' | '\u{C}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
 }
 
 /// A label or error: any characters (MUI-057), not empty, at most

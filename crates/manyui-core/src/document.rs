@@ -1121,8 +1121,7 @@ impl Document {
         let named = |entry: Entry<'_>| {
             entry.widget.id() == widget && !matches!(entry.widget, Widget::Slot { .. })
         };
-        if !(self.entries().into_iter().any(named)
-            || self.footer_entries().into_iter().any(named))
+        if !(self.entries().into_iter().any(named) || self.footer_entries().into_iter().any(named))
         {
             return Err(DocumentError::LiteralWidget {
                 widget: widget.to_owned(),
@@ -2677,6 +2676,7 @@ mod unicode_text_tests {
             .unwrap()
             .with_footer(vec![text("hint", "Enter")])
             .unwrap();
-        assert!(footer.with_literal("hint").is_err());
+        // A widget of the footer may be marked too (Installer's review).
+        assert!(footer.with_literal("hint").unwrap().is_literal("hint"));
     }
 }
