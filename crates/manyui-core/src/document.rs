@@ -1121,11 +1121,9 @@ impl Document {
         let named = |entry: Entry<'_>| {
             entry.widget.id() == widget && !matches!(entry.widget, Widget::Slot { .. })
         };
-        let in_footer = self
-            .footer()
-            .iter()
-            .any(|footer| footer.id() == widget && !matches!(footer, Widget::Slot { .. }));
-        if !(self.entries().into_iter().any(named) || in_footer) {
+        if !(self.entries().into_iter().any(named)
+            || self.footer_entries().into_iter().any(named))
+        {
             return Err(DocumentError::LiteralWidget {
                 widget: widget.to_owned(),
             });
