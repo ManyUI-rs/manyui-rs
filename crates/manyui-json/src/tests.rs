@@ -1011,7 +1011,7 @@ mod instrument {
         assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
         assert!(
             json.contains(
-                r#"{"type":"instrument","id":"p","kind":"gauge","name":"Inlet pressure","text":"Sensor fault","display":"Fault","ranges":[{"from":0.0,"to":8.0,"role":"normal"},{"from":8.0,"to":10.0,"role":"alarm"}],"traits":{"value":"nan","unit":"bar","max":10.0,"hihi":null,"mode":"indicator","animate":false}}"#
+                r#"{"type":"instrument","id":"p","kind":"gauge","name":"Inlet pressure","text":"Sensor fault","display":"Fault","ranges":[{"from":0,"to":8,"role":"normal"},{"from":8,"to":10,"role":"alarm"}],"traits":{"value":"nan","unit":"bar","max":10,"hihi":null,"mode":"indicator","animate":false}}"#
             ),
             "{json}"
         );
@@ -1170,4 +1170,21 @@ mod instrument {
         let expected: Vec<&str> = InstrumentKind::ALL.iter().map(|kind| kind.name()).collect();
         assert_eq!(kinds, expected);
     }
+}
+
+#[test]
+fn whole_instrument_numbers_are_written_as_integers() {
+    // 5 and 5.0 decode alike and re-encode as 5; -0.0 keeps its sign.
+    let read = |number: &str| {
+        let json = format!(
+            r#"{{"version":"manyui-document/1","screen_id":"s","title":"T","root":{{"type":"instrument","id":"p","kind":"gauge","name":"P","text":"x","ranges":[{{"from":{number},"to":9.5,"role":"warning"}}],"traits":{{"max":{number}}}}}}}"#
+        );
+        encode(&decode(&json).unwrap()).unwrap()
+    };
+    assert_eq!(read("5"), read("5.0"));
+    assert!(read("5").contains(r#""from":5,"to":9.5"#), "{}", read("5"));
+    assert!(read("5").contains(r#""max":5}"#), "{}", read("5"));
+    assert!(read("-0.0").contains(r#""max":-0.0}"#), "{}", read("-0.0"));
+    let big = read("9007199254740993");
+    assert!(big.contains(r#""max":9007199254740992.0}"#), "{big}");
 }

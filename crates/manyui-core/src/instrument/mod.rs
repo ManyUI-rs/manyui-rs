@@ -394,8 +394,11 @@ fn check_value(
             Ok(())
         }
         (Ty::Enum(values), TraitValue::Text(text)) => {
+            if !values.contains(&text.as_str()) {
+                return Err(false);
+            }
             totals.string_bytes += text.len();
-            values.contains(&text.as_str()).then_some(()).ok_or(false)
+            Ok(())
         }
         (Ty::Bool, TraitValue::Bool(_)) => Ok(()),
         (

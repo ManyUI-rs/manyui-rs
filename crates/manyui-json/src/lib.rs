@@ -502,9 +502,25 @@ enum WidgetJson {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RangeJson {
+    #[serde(serialize_with = "number")]
     from: f64,
+    #[serde(serialize_with = "number")]
     to: f64,
     role: RangeRoleJson,
+}
+
+/// A number as JSON: a whole one within [`MAX_SAFE_INTEGER`] as an
+/// integer (`5`, not `5.0`), so that an instrument read back re-encodes
+/// to the same bytes whichever way a host wrote it; `-0.0` stays a float,
+/// so its sign survives (Installer's review).
+fn number<S: serde::Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    let value = *value;
+    let whole = value.fract() == 0.0 && value.abs() <= MAX_SAFE_INTEGER as f64;
+    if whole && !(value == 0.0 && value.is_sign_negative()) {
+        serializer.serialize_i64(value as i64)
+    } else {
+        serializer.serialize_f64(value)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -546,7 +562,7 @@ impl Serialize for TraitsJson {
 impl Serialize for TraitJson {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            Self::Number(value) => serializer.serialize_f64(*value),
+            Self::Number(value) => number(value, serializer),
             Self::Text(text) => serializer.serialize_str(text),
             Self::Bool(value) => serializer.serialize_bool(*value),
             Self::Null | Self::Object => serializer.serialize_unit(),
