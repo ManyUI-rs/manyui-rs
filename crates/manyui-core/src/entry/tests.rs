@@ -267,7 +267,7 @@ fn edits_apply_by_grapheme_cluster() {
     assert_eq!(apply(TextEdit::Backspace, "ab", 0), ("ab".into(), 0, false));
     assert_eq!(apply(TextEdit::Delete, "ab", 2), ("ab".into(), 2, false));
     // Caret moves by cluster.
-    let caret = |motion| TextEdit::Caret(motion);
+    let caret = TextEdit::Caret;
     assert_eq!(apply(caret(CaretMove::Left), accented, 5).1, 3);
     assert_eq!(apply(caret(CaretMove::Right), accented, 3).1, 5);
     assert_eq!(apply(caret(CaretMove::Left), accented, 0).1, 0);
