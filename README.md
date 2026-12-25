@@ -1,12 +1,20 @@
 # ManyUI-rs
 
-An experimental MIT Rust prototype for presenting the same interaction through several interfaces. The independent [specification](../specification) is a draft; this repository implements only its first read-only choice example.
+An experimental MIT Rust toolkit for presenting the same interaction through several interfaces. An application builds a validated document; renderers draw it; what the person does comes back as an intent, and the application decides. The independent [specification](https://github.com/ManyUI-rs/specification) is a draft. Website: <https://manyui-rs.github.io>.
 
-- `manyui-core`: validated trees of groups, public text, warnings, fields, check states and choices, plus choice events and intent; no I/O or toolkit.
-- `manyui-cli`: tree and text rendering (optionally with numbered choices), explicit choice-ID parsing, a direct writer for on-screen-only content, and read-only demonstrations. Text with control characters is refused.
-- `manyui-tui`: Ratatui tree rendering, focus navigation and a paged-document key controller; optional crossterm key decoding.
+Crates of this workspace:
+- `manyui-core`: validated documents (groups, text, warnings, fields, choices, progress, trees and tables with windowing, tiles, links, statuses, filters, pagers, untrusted text, secret and text entries, drawing areas, instruments), revisions, intents and the checks applications run on them; no I/O or toolkit.
+- `manyui-json`: the `manyui-document/1` and `manyui-intent/1` JSON formats.
+- `manyui-cli`: line-mode rendering with numbered choices and explicit choice IDs. Text with control characters is refused.
+- `manyui-tui`: Ratatui rendering, focus zones, a paged-document key controller and text entry; optional crossterm key decoding.
+- `manyui-app`: product console engines (routes, live views, actions), run natively or in WebAssembly.
+- `manyui-cells`: documents drawn as bitmap console cells.
+- `manyui-gate`: the presentation gate shared by pixel renderers.
+- `manyui-raster`: the copy of the pixel renderer kept in this workspace; the maintained renderer is the [manyui-raster](https://github.com/ManyUI-rs/manyui-raster) repository.
 
-A choice produces an intent, not an executed operation. There is no backend, networking, installer, secret input, authorization, GUI or web adapter. Names, API and format are not stable. This prototype does not integrate with KmsConsole or Installer.
+Other renderers live in their own repositories: [web](https://github.com/ManyUI-rs/web) and [webterminal](https://github.com/ManyUI-rs/webterminal) for pages, [manyui-raster](https://github.com/ManyUI-rs/manyui-raster) and [manyui-kms](https://github.com/ManyUI-rs/manyui-kms) for Linux KMS, and [gui-desktop](https://github.com/ManyUI-rs/gui-desktop) for desktop windows.
+
+A choice produces an intent, not an executed operation: renderers execute nothing, and the application owns every value. There is no networking, authorization or secret storage here. Names, API and formats are not stable, and nothing is released on crates.io yet.
 
 ```sh
 cargo run -p manyui-cli --example read_only
