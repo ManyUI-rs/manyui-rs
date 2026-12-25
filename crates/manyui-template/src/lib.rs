@@ -189,6 +189,12 @@ impl Template {
     /// Load and check a template embedded at build time, with
     /// `include_str!`: the entry point for screens on the trust path, which
     /// takes only `&'static str` (TP-22).
+    ///
+    /// The type guards against mistakes, not against a determined caller:
+    /// `String::leak` or `Box::leak` turns run-time data into
+    /// `&'static str`. A review rule backs it: nothing leaked is ever given
+    /// to `embedded`, and [`Template::is_embedded`] alone is no proof that
+    /// a screen was embedded.
     pub fn embedded(source: &'static str) -> Result<Self, TemplateError> {
         Ok(Self {
             loaded: load::load(source)?,
