@@ -1106,20 +1106,26 @@ impl Document {
         self.lang.as_deref()
     }
 
-    /// Mark the widget `widget` of the body as literal (MUI-057, UT-13):
+    /// Mark the widget `widget` of the body or the footer as literal
+    /// (MUI-057, UT-13):
     /// every renderer shows the bidirectional formatting characters and
     /// controls of its text visibly, as [`crate::escape_untrusted`] writes
     /// them, and never applies them. A host marks the text that names the
     /// object of a destructive or irreversible confirmation, such as a
     /// disk's model and serial given by the device, so that an override
-    /// cannot disguise it. Any widget of the body but a slot; for a tree or
-    /// table, every header and cell. Marking a widget twice changes nothing.
+    /// cannot disguise it. Any widget of the body or the footer but a slot,
+    /// such as a warning pinned in the footer; for a tree or table, every
+    /// header and cell. Marking a widget twice changes nothing.
     /// A renderer never guesses which text is literal.
     pub fn with_literal(mut self, widget: &str) -> Result<Self, DocumentError> {
         let named = |entry: Entry<'_>| {
             entry.widget.id() == widget && !matches!(entry.widget, Widget::Slot { .. })
         };
-        if !self.entries().into_iter().any(named) {
+        let in_footer = self
+            .footer()
+            .iter()
+            .any(|footer| footer.id() == widget && !matches!(footer, Widget::Slot { .. }));
+        if !(self.entries().into_iter().any(named) || in_footer) {
             return Err(DocumentError::LiteralWidget {
                 widget: widget.to_owned(),
             });

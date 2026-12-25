@@ -38,10 +38,10 @@ pub const MAX_INSERT_BYTES: usize = 1024;
 pub enum EntryProblem {
     /// The label is empty or longer than [`MAX_ENTRY_TEXT_BYTES`].
     Label,
-    /// No longer produced since MUI-057: a value may hold any character,
-    /// controls included, which renderers draw escaped
-    /// ([`crate::escape_controls`]). Kept so that matches on it still
-    /// build.
+    /// The value holds a line break: LF, VT, FF, CR, NEL, U+2028 or
+    /// U+2029. A text entry is one line (MUI-048). Since MUI-057 any other
+    /// character is accepted, other controls included, which renderers
+    /// draw escaped ([`crate::escape_controls`]).
     Value,
     /// No longer produced since MUI-057: a value may hold right-to-left
     /// text (UT-06). Kept so that matches on it still build.
@@ -77,6 +77,12 @@ pub fn is_right_to_left(c: char) -> bool {
 /// such as the marks of a right-to-left keyboard, are typed.
 fn refused_in_insert(c: char) -> bool {
     crate::is_escaped_control(c)
+}
+
+/// Whether `c` breaks a line: LF, VT, FF, CR, NEL, U+2028 or U+2029. A text
+/// entry's value never holds one (MUI-048, Installer's review of MUI-057).
+fn is_line_break(c: char) -> bool {
+    matches!(c, '\n' | '\u{B}' | '\u{C}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}')
 }
 
 /// A label or error: any characters (MUI-057), not empty, at most
@@ -118,6 +124,9 @@ pub(crate) fn check_entry(
     }
     if value.len() > MAX_ENTRY_BYTES || length(value) > max_length {
         return Err(EntryProblem::TooLong);
+    }
+    if value.chars().any(is_line_break) {
+        return Err(EntryProblem::Value);
     }
     if !entry_boundaries(value).contains(&caret) {
         return Err(EntryProblem::Caret);

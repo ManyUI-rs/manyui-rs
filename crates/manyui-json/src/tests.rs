@@ -1487,6 +1487,19 @@ mod unicode_text {
     }
 
     #[test]
+    fn a_warning_pinned_in_the_footer_may_be_marked_literal() {
+        let mut value = disks();
+        value["footer"] = json!([
+            {"type": "warning", "id": "pinned", "text": "Erasing Disk\u{202E}txt.exe"}
+        ]);
+        value["literal"] = json!(["pinned"]);
+        let document = decode(&value.to_string()).unwrap();
+        assert!(document.is_literal("pinned"));
+        let json = encode(&document).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), value);
+    }
+
+    #[test]
     fn invalid_literal_marks_are_refused_with_their_code() {
         for (member, marks, code, widget) in [
             ("literal", json!(["nothing"]), "literal", "nothing"),

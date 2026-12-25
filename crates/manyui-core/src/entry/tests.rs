@@ -84,6 +84,8 @@ fn each_problem_is_named() {
                 "value-line" => *value = "no\nde".into(),
                 "value-bidi" => *value = "no\u{202E}de".into(),
                 "value-separator" => *value = "no\u{2028}de".into(),
+                "value-return" => *value = "no\rde".into(),
+                "value-bell" => *value = "no\u{7}de".into(),
                 "value-rtl" => *value = "\u{5D0}\u{5D1}\u{5D2}\u{5D3}".into(),
                 "too-long" => *max_length = 3,
                 "max-zero" => *max_length = 0,
@@ -99,17 +101,20 @@ fn each_problem_is_named() {
             }
         }
     };
-    // Since MUI-057 an entry's texts hold any character: controls, line
-    // breaks, bidirectional formatting characters and right-to-left
-    // letters are accepted, and renderers draw controls escaped.
+    // Since MUI-057 an entry's texts hold any character: controls,
+    // bidirectional formatting characters and right-to-left letters are
+    // accepted, and renderers draw controls escaped. A value never holds a
+    // line break: an entry is one line (MUI-048).
     use EntryProblem as P;
     for (field, expected) in [
         ("label-empty", Some(P::Label)),
         ("label-line", None),
         ("label-long", Some(P::Label)),
-        ("value-line", None),
+        ("value-line", Some(P::Value)),
         ("value-bidi", None),
-        ("value-separator", None),
+        ("value-separator", Some(P::Value)),
+        ("value-return", Some(P::Value)),
+        ("value-bell", None),
         ("value-rtl", None),
         ("too-long", Some(P::TooLong)),
         ("max-zero", Some(P::MaxLength)),
