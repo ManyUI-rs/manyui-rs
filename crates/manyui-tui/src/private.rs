@@ -55,8 +55,8 @@ impl<B: Backend> Drop for PrivateTerminal<'_, B> {
 mod tests {
     use super::*;
     use crate::{
-        render_document_complete, render_document_paged, render_private_view, Presentation,
-        RenderError, Theme,
+        render_document_complete, render_document_paged, render_document_paged_with,
+        render_private_view, Presentation, RenderError, Theme,
     };
     use manyui_core::{Choice, Document, Labels, OnScreen, PrivateView, Widget};
     use ratatui::{backend::TestBackend, buffer::Buffer, style::Modifier};
@@ -300,6 +300,73 @@ mod tests {
         let drawn = rows(terminal.backend().buffer()).concat();
         assert!(drawn.contains("Write<U+0007>this"), "{drawn}");
         assert!(!drawn.contains(KEY));
+    }
+
+    /// UT-15, Installer's review: in a private view, a character the
+    /// console font cannot draw refuses the frame even when the
+    /// presentation replaces it elsewhere, and no script placeholder is
+    /// drawn; a public document still replaces it.
+    #[test]
+    fn a_private_view_refuses_what_the_console_font_cannot_draw() {
+        let notice = |intro: &str| {
+            let document = Document::new(
+                "notice".into(),
+                "Recovery key".into(),
+                Widget::Group {
+                    id: "body".into(),
+                    label: String::new(),
+                    children: vec![
+                        Widget::Text {
+                            id: "intro".into(),
+                            text: intro.into(),
+                        },
+                        Widget::Slot { id: "key".into() },
+                    ],
+                },
+            )
+            .unwrap();
+            PrivateView::new(document, vec![("key".into(), OnScreen::text(KEY.into()))]).unwrap()
+        };
+        let english = Labels::english();
+        // The console replaces by default (MissingGlyphs::Replace).
+        let console = Presentation::console(english, Theme::plain());
+        let public = Document::new(
+            "public".into(),
+            "Notice".into(),
+            Widget::Text {
+                id: "intro".into(),
+                text: "Keep it \u{2603} safe".into(),
+            },
+        )
+        .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                for intro in ["Keep it \u{2603} safe", "Keep it \u{5D0}\u{5D1} safe"] {
+                    assert_eq!(
+                        render_private_view(frame, area, &notice(intro), None, &console),
+                        Err(RenderError::MissingGlyph),
+                        "{intro:?}"
+                    );
+                }
+                // Text the font draws is drawn as before.
+                assert!(
+                    render_private_view(frame, area, &notice("Keep it safe"), None, &console)
+                        .is_ok()
+                );
+            })
+            .unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let page = render_document_paged_with(frame, area, &public, None, 0, &console);
+                assert!(page.is_ok());
+            })
+            .unwrap();
+        let drawn = rows(terminal.backend().buffer()).concat();
+        assert!(drawn.contains("Keep it ? safe"), "{drawn}");
+        assert!(!drawn.contains('\u{FFFD}'), "{drawn}");
     }
 
     #[test]

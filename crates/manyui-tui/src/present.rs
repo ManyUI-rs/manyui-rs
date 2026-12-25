@@ -269,14 +269,31 @@ impl<'d> Shown<'d> {
         presentation: &Presentation<'_>,
         breaks: bool,
     ) -> Self {
-        Self {
-            document: if view.is_none() { Some(document) } else { None },
-            ..Self::private(presentation, breaks)
+        match view {
+            Some(_) => Self::private(presentation, breaks),
+            None => Self {
+                document: Some(document),
+                ..Self::as_presented(presentation, breaks)
+            },
         }
     }
 
-    /// Text drawn as before MUI-057.
+    /// A private view's text, drawn as before MUI-057; a character the
+    /// console font cannot draw refuses the frame whatever the presentation
+    /// asks, and is never replaced or shown as a placeholder (UT-15,
+    /// Installer's review): a recovery key with one character replaced is a
+    /// wrong key that looks right.
     pub(crate) fn private(presentation: &Presentation<'_>, breaks: bool) -> Self {
+        Self {
+            missing: MISSING,
+            missing_glyphs: MissingGlyphs::Refuse,
+            ..Self::as_presented(presentation, breaks)
+        }
+    }
+
+    /// Text drawn as before MUI-057, a missing glyph as the presentation
+    /// asks.
+    fn as_presented(presentation: &Presentation<'_>, breaks: bool) -> Self {
         Self {
             document: None,
             breaks,
@@ -325,7 +342,9 @@ impl<'d> Shown<'d> {
     }
 
     /// The text of a row through the console font, when the presentation
-    /// has it; a private view's exactly as [`console_safe`] gives it.
+    /// has it; a private view's as [`console_safe`] gives it, except that a
+    /// character the font cannot draw is left for [`Shown::check`] to
+    /// refuse.
     pub(crate) fn console(&self, text: &str) -> String {
         if self.console {
             console_map(text, self.public(), self.missing)
@@ -651,7 +670,7 @@ pub(crate) fn rows<'a>(
     columns: usize,
     untrusted: &[(String, usize)],
 ) -> Result<Vec<Row<'a>>, RenderError> {
-    let shown = Shown::private(presentation, true);
+    let shown = Shown::as_presented(presentation, true);
     shown_rows(
         entries,
         presentation,
