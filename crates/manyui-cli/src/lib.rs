@@ -264,6 +264,7 @@ impl Printer {
             literal,
             breaks: false,
             placeholders: false,
+            escapes: false,
         };
         Ok(match bidi::prepare(text, field) {
             prepared if self.terminal_bidi => prepared,
@@ -297,6 +298,7 @@ impl Printer {
             literal,
             breaks: true,
             placeholders: false,
+            escapes: false,
         };
         bidi::field_direction(text, field)
     }

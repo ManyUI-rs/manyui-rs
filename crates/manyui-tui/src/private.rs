@@ -56,7 +56,7 @@ mod tests {
     use super::*;
     use crate::{
         render_document_complete, render_document_paged, render_document_paged_with,
-        render_private_view, Presentation, RenderError, Theme,
+        render_private_view, MissingGlyphs, Presentation, RenderError, Theme,
     };
     use manyui_core::{Choice, Document, Labels, OnScreen, PrivateView, Widget};
     use ratatui::{backend::TestBackend, buffer::Buffer, style::Modifier};
@@ -343,12 +343,19 @@ mod tests {
         terminal
             .draw(|frame| {
                 let area = frame.area();
-                for intro in ["Keep it \u{2603} safe", "Keep it \u{5D0}\u{5D1} safe"] {
-                    assert_eq!(
-                        render_private_view(frame, area, &notice(intro), None, &console),
-                        Err(RenderError::MissingGlyph),
-                        "{intro:?}"
-                    );
+                // Nor escapes it (UT-14b).
+                let escape = Presentation {
+                    missing_glyphs: MissingGlyphs::Escape,
+                    ..console
+                };
+                for presentation in [&console, &escape] {
+                    for intro in ["Keep it \u{2603} safe", "Keep it \u{5D0}\u{5D1} safe"] {
+                        assert_eq!(
+                            render_private_view(frame, area, &notice(intro), None, presentation),
+                            Err(RenderError::MissingGlyph),
+                            "{intro:?}"
+                        );
+                    }
                 }
                 // Text the font draws is drawn as before.
                 assert!(

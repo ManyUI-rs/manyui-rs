@@ -1655,6 +1655,108 @@ mod bidi_tests {
         assert_eq!(drawn(&plain, &refuse).unwrap()[0], "caf\u{E9} - '1'");
     }
 
+    /// Whether every `<` and `>` of `row` belongs to a whole escape
+    /// `<U+XXXX>`.
+    fn whole_escapes_only(row: &str) -> bool {
+        let mut rest = row;
+        while let Some(start) = rest.find('<') {
+            if rest[..start].contains('>') {
+                return false;
+            }
+            let tail = &rest[start + 1..];
+            let Some(end) = tail.find('>') else {
+                return false;
+            };
+            let name = &tail[..end];
+            let hex = name.strip_prefix("U+").unwrap_or_default();
+            if hex.len() < 4 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                return false;
+            }
+            rest = &tail[end + 1..];
+        }
+        !rest.contains('>')
+    }
+
+    #[test]
+    fn the_console_can_escape_what_its_font_cannot_draw() {
+        let replace = Presentation::console(Labels::english(), Theme::plain());
+        let escape = Presentation {
+            missing_glyphs: MissingGlyphs::Escape,
+            ..replace
+        };
+        // Two names that differ only in CJK characters stay apart.
+        let photos = drawn(&text("\u{7167}\u{7247}"), &escape).unwrap();
+        let documents = drawn(&text("\u{6587}\u{6863}"), &escape).unwrap();
+        assert_eq!(photos[0], "<U+7167><U+7247>");
+        assert_eq!(documents[0], "<U+6587><U+6863>");
+        // Right-to-left names: escapes in logical order, no placeholder.
+        let hebrew = "<U+05E9><U+05DC><U+05D5><U+05DD>";
+        let arabic = "<U+0645><U+0631><U+062D><U+0628><U+0627>";
+        let rows = drawn(&files(), &escape).unwrap();
+        assert!(
+            rows[1].starts_with(&format!("  1)     {hebrew} ")),
+            "{rows:#?}"
+        );
+        assert!(
+            rows[2].starts_with(&format!("  2)     {arabic} ")),
+            "{rows:#?}"
+        );
+        assert!(
+            rows[3].starts_with(&format!("  3)     report-{hebrew}-2.pdf ")),
+            "{rows:#?}"
+        );
+        assert!(rows[5].starts_with("  5)     bell<U+0007> "), "{rows:#?}");
+        assert!(rows.iter().all(|row| !row.contains('[')), "{rows:#?}");
+        // On a right-to-left screen too.
+        let rtl = drawn(&text(ARABIC).with_dir(Direction::Rtl), &escape).unwrap();
+        assert_eq!(rtl[0], arabic);
+        // A base and its mark are escaped one by one.
+        assert_eq!(drawn(&text("e\u{301}"), &escape).unwrap()[0], "e<U+0301>");
+        // What the font draws, or transliterates, is drawn as when
+        // replacing.
+        let plain = text("caf\u{E9} \u{2013} \u{2018}1\u{2019}");
+        assert_eq!(drawn(&plain, &escape), drawn(&plain, &replace));
+    }
+
+    #[test]
+    fn a_cut_never_falls_inside_an_escape() {
+        let escape = Presentation {
+            missing_glyphs: MissingGlyphs::Escape,
+            ..Presentation::console(Labels::english(), Theme::plain())
+        };
+        let name = "\u{7167}\u{7247}\u{6587}\u{6863}\u{7167}\u{7247}";
+        let document = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Table {
+                id: "t".into(),
+                columns: vec![column("Name", Align::Start), column("Size", Align::End)],
+                sort: None,
+                rows: vec![TableRow {
+                    id: "a".into(),
+                    cells: vec![name.into(), "1 KiB".into()],
+                }],
+                window: None,
+                focused: None,
+            },
+        )
+        .unwrap();
+        for columns in 24..40 {
+            let mut terminal = Terminal::new(TestBackend::new(columns, 6)).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_document_paged_focus(frame, frame.area(), &document, None, 0, &escape)
+                        .unwrap();
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let row: String = (1..columns - 1).map(|x| buffer[(x, 2)].symbol()).collect();
+            assert!(row.contains("<U+7167>"), "{columns}: {row}");
+            assert!(row.contains('~'), "{columns}: {row}");
+            assert!(whole_escapes_only(&row), "{columns}: {row}");
+        }
+    }
+
     #[test]
     fn a_terminal_that_reorders_gets_logical_order() {
         let presentation = Presentation {
