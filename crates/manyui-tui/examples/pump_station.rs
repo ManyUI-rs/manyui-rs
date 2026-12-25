@@ -34,6 +34,11 @@ const LABELS: Labels<'static> = Labels {
     ..Labels::english()
 };
 
+/// How to use the screen, since the choices are one zone: Tab reaches
+/// it, the arrows move within it.
+const INTRO: &str = "Station de pompage, simulation. Tab\u{202F}: changer de zone\u{202F}; \
+                     flèches\u{202F}: choisir\u{202F}; Échap\u{202F}: quitter.";
+
 /// The set point's longest text: "100".
 const SETPOINT_DIGITS: u32 = 3;
 
@@ -128,7 +133,11 @@ impl Station {
     }
 
     fn document(&self) -> Document {
-        let state = if self.pump_on { "en marche" } else { "à l’arrêt" };
+        let state = if self.pump_on {
+            "en marche"
+        } else {
+            "à l’arrêt"
+        };
         let alarm = if self.pressure >= 8.0 {
             ", en alarme"
         } else {
@@ -138,7 +147,7 @@ impl Station {
         let children = vec![
             Widget::Text {
                 id: "intro".into(),
-                text: "Station de pompage, simulation. Tab : changer de zone.".into(),
+                text: INTRO.into(),
             },
             Widget::Instrument {
                 id: "level".into(),
