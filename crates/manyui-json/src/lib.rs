@@ -17,10 +17,11 @@
 //! ([`MAX_SAFE_INTEGER`]), and groups nest at most [`GROUP_DEPTH`] deep, so
 //! that every document [`encode`] writes, [`decode`] reads back.
 use manyui_core::{
-    Align, CheckState, Choice, Column, ControlProblem, Document, DocumentError, DrawingProblem,
-    EntryProblem, FieldValue, FilterOption, InstrumentKind, InstrumentProblem, LinkTarget,
-    NonFinite, Range, RangeRole, SecretRepeat, Shading, Sort, SortDirection, StatusTone, StepState,
-    Stroke, StrokePoint, TableRow, Tile, Tone, TraitValue, TreeRow, Widget, Window,
+    Align, CheckState, Choice, Column, ControlProblem, Direction, Document, DocumentError,
+    DrawingProblem, EntryProblem, FieldValue, FilterOption, InstrumentKind, InstrumentProblem,
+    LinkTarget, NonFinite, Range, RangeRole, SecretRepeat, Shading, Sort, SortDirection,
+    StatusTone, StepState, Stroke, StrokePoint, TableRow, Tile, Tone, TraitValue, TreeRow, Widget,
+    Window,
 };
 use serde::{Deserialize, Serialize};
 
@@ -131,6 +132,9 @@ impl From<DocumentError> for JsonError {
                 Self::widget("untrusted-column", &widget)
             }
             DocumentError::ActionNotChoice { widget } => Self::widget("action", &widget),
+            DocumentError::InvalidLang => Self::new("lang"),
+            DocumentError::LiteralWidget { widget } => Self::widget("literal", &widget),
+            DocumentError::LiteralColumn { widget, .. } => Self::widget("literal-column", &widget),
             DocumentError::DrawingInFooter => Self::new("drawing-in-footer"),
             DocumentError::InvalidDrawing { widget, problem } => Self::widget(
                 match problem {
@@ -276,6 +280,33 @@ pub fn decode(json: &str) -> Result<Document, JsonError> {
     if document.back == Some(true) {
         built = built.with_back();
     }
+    match document.dir.as_deref() {
+        None => {}
+        Some("ltr") => built = built.with_dir(Direction::Ltr),
+        Some("rtl") => built = built.with_dir(Direction::Rtl),
+        Some(_) => return Err(JsonError::new("dir")),
+    }
+    if let Some(lang) = &document.lang {
+        built = built.with_lang(lang)?;
+    }
+    // A repeated literal mark is refused, as a repeated action is.
+    for widget in document.literal {
+        if built.is_literal(&widget) {
+            return Err(JsonError::widget("literal", &widget));
+        }
+        built = built.with_literal(&widget)?;
+    }
+    for mark in document.literal_columns {
+        let column = count(mark.column, &mark.widget)?;
+        let repeated = built
+            .literal_columns()
+            .iter()
+            .any(|(widget, marked)| *widget == mark.widget && *marked == column);
+        if repeated {
+            return Err(JsonError::widget("literal-column", &mark.widget));
+        }
+        built = built.with_literal_column(&mark.widget, column)?;
+    }
     Ok(built)
 }
 
@@ -309,8 +340,29 @@ pub fn encode(document: &Document) -> Result<String, JsonError> {
         actions: document.actions().to_vec(),
         ok: document.has_ok().then_some(true),
         back: document.has_back().then_some(true),
+        dir: document.dir().map(|dir| dir_name(dir).to_owned()),
+        lang: document.lang().map(str::to_owned),
+        literal: document.literals().to_vec(),
+        literal_columns: document
+            .literal_columns()
+            .iter()
+            .map(|(widget, column)| {
+                Ok(UntrustedColumnJson {
+                    column: narrow(*column, widget)?,
+                    widget: widget.clone(),
+                })
+            })
+            .collect::<Result<_, JsonError>>()?,
     };
     serde_json::to_string(&json).map_err(json_error)
+}
+
+/// A base direction as `manyui-document/1` names it.
+fn dir_name(dir: Direction) -> &'static str {
+    match dir {
+        Direction::Ltr => "ltr",
+        Direction::Rtl => "rtl",
+    }
 }
 
 fn safe(value: u64, widget: Option<&str>) -> Result<u64, JsonError> {
@@ -350,6 +402,19 @@ struct DocumentJson {
     /// Escape goes back on this screen (MUI-052): `true`, absent when not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     back: Option<bool>,
+    /// The base direction (MUI-057), `ltr` or `rtl`, absent when not set.
+    /// Read as a string, so that another value has its own code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dir: Option<String>,
+    /// The language, a BCP 47 tag (MUI-057), absent when not set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lang: Option<String>,
+    /// Widgets whose text is literal (MUI-057), absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    literal: Vec<String>,
+    /// Literal columns (MUI-057), absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    literal_columns: Vec<UntrustedColumnJson>,
 }
 
 #[derive(Serialize, Deserialize)]

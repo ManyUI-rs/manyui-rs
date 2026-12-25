@@ -2,6 +2,8 @@
 //! record, such as a run log or a note, escaped totally and visibly, the
 //! same way in every adapter.
 
+use std::borrow::Cow;
+
 /// The Unicode version of the Cf, Zl and Zp ranges that untrusted text
 /// escapes.
 pub const UNTRUSTED_UNICODE_VERSION: &str = "15.0.0";
@@ -51,24 +53,65 @@ pub fn is_escaped_in_untrusted(c: char) -> bool {
 /// `<U+XXXX>`. A literal `<` is written `<<`, so that every `<NAME>` shown
 /// comes from the escape.
 pub fn escape_untrusted(text: &str) -> String {
-    use std::fmt::Write;
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
             '<' => out.push_str("<<"),
-            '\0' => out.push_str("<NUL>"),
-            '\t' => out.push_str("<TAB>"),
-            '\n' => out.push_str("<LF>"),
-            '\r' => out.push_str("<CR>"),
-            '\u{1B}' => out.push_str("<ESC>"),
-            '\u{7F}' => out.push_str("<DEL>"),
-            c if is_escaped_in_untrusted(c) => {
-                let _ = write!(out, "<U+{:04X}>", u32::from(c));
-            }
+            c if is_escaped_in_untrusted(c) => push_escape(&mut out, c),
             c => out.push(c),
         }
     }
     out
+}
+
+/// `c` written visibly, as untrusted text writes it: `<NUL>`, `<TAB>`,
+/// `<LF>`, `<CR>`, `<ESC>`, `<DEL>`, or `<U+XXXX>`.
+fn push_escape(out: &mut String, c: char) {
+    use std::fmt::Write;
+    match c {
+        '\0' => out.push_str("<NUL>"),
+        '\t' => out.push_str("<TAB>"),
+        '\n' => out.push_str("<LF>"),
+        '\r' => out.push_str("<CR>"),
+        '\u{1B}' => out.push_str("<ESC>"),
+        '\u{7F}' => out.push_str("<DEL>"),
+        c => {
+            let _ = write!(out, "<U+{:04X}>", u32::from(c));
+        }
+    }
+}
+
+/// Whether public text shows `c` escaped (MUI-057, UT-02): a control (C0,
+/// DEL, C1) or the line or paragraph separator (U+2028, U+2029). Public
+/// text holds them, but no renderer passes them on raw to a terminal, a
+/// DOM text node or a shaper.
+pub fn is_escaped_control(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+/// Public text with every character [`is_escaped_control`] written
+/// visibly, in the notation of [`escape_untrusted`] (`<NUL>`, `<TAB>`,
+/// `<LF>`, `<CR>`, `<ESC>`, `<DEL>`, `<U+XXXX>`), for renderers to draw
+/// (MUI-057, UT-02). Nothing else changes: bidirectional formatting
+/// characters are left to the field's isolate (UT-10), and a literal `<`
+/// stays as it is, so that text without a control is returned borrowed,
+/// unchanged. Untrusted text, and text the host marks literal
+/// ([`crate::Document::with_literal`]), uses [`escape_untrusted`] instead,
+/// which also escapes format characters and doubles `<`.
+pub fn escape_controls(text: &str) -> Cow<'_, str> {
+    let Some(first) = text.find(is_escaped_control) else {
+        return Cow::Borrowed(text);
+    };
+    let mut out = String::with_capacity(text.len() + 8);
+    out.push_str(&text[..first]);
+    for c in text[first..].chars() {
+        if is_escaped_control(c) {
+            push_escape(&mut out, c);
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
 }
 
 /// `prefix`, a prefix of `escaped` (text from [`escape_untrusted`]),
@@ -222,6 +265,55 @@ mod tests {
             "<U+200B><U+200D><U+2060><U+FEFF><U+2028><U+2029><U+E0041><U+00AD>"
         );
         assert_eq!(escape_untrusted("Ready, éàü 日本 🙂"), "Ready, éàü 日本 🙂");
+    }
+
+    #[test]
+    fn controls_in_public_text_are_escaped_as_untrusted_text_writes_them() {
+        assert_eq!(escape_controls("bell\u{7}"), "bell<U+0007>");
+        assert_eq!(
+            escape_controls("\0\t\n\r\u{1B}\u{7F}\u{85}\u{9F}\u{2028}\u{2029}"),
+            "<NUL><TAB><LF><CR><ESC><DEL><U+0085><U+009F><U+2028><U+2029>"
+        );
+        // The same notation as untrusted text, character by character.
+        for code in (0..=0xA0_u32).chain([0x2028, 0x2029]) {
+            let c = char::from_u32(code).unwrap();
+            if is_escaped_control(c) {
+                assert_eq!(
+                    escape_controls(&c.to_string()),
+                    escape_untrusted(&c.to_string()),
+                    "U+{code:04X}"
+                );
+            }
+        }
+        // Text without a control is borrowed, unchanged: bidirectional
+        // formatting characters, zero-width characters, right-to-left
+        // letters and `<` stay as they are.
+        for text in [
+            "",
+            "Ready, éàü 日本 🙂",
+            "a\u{202E}b\u{2066}c\u{2069}\u{200F}\u{61C}",
+            "\u{200B}\u{FEFF}\u{AD}",
+            "\u{5E9}\u{5DC}\u{5D5}\u{5DD} \u{627}\u{644}\u{642}\u{631}\u{635}",
+            "a < b <ESC>",
+        ] {
+            assert!(
+                matches!(escape_controls(text), Cow::Borrowed(same) if same == text),
+                "{text:?}"
+            );
+        }
+        assert_eq!(escape_controls("é\u{202E}\u{7}<x"), "é\u{202E}<U+0007><x");
+    }
+
+    #[test]
+    fn every_escaped_control_is_escaped_in_untrusted_text() {
+        for code in 0..=0x10FFFF_u32 {
+            let Some(c) = char::from_u32(code) else {
+                continue;
+            };
+            if is_escaped_control(c) {
+                assert!(is_escaped_in_untrusted(c), "U+{code:04X}");
+            }
+        }
     }
 
     #[test]

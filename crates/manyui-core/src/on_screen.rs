@@ -17,6 +17,10 @@ use zeroize::Zeroizing;
 use crate::{Document, Widget};
 
 /// Text or a QR module matrix to draw on screen and nowhere else.
+///
+/// Its text stays strict (MUI-057, UT-15): renderers refuse on-screen text
+/// holding a control or a bidirectional formatting character, whatever
+/// public text may hold.
 pub struct OnScreen(Content);
 
 enum Content {
@@ -109,8 +113,13 @@ impl OnScreen {
 }
 
 /// Bidirectional formatting characters, which can reorder what a terminal
-/// shows (U+202A–U+202E, U+2066–U+2069, U+200E, U+200F, U+061C). Renderers
-/// refuse them like control characters.
+/// shows (U+202A–U+202E, U+2066–U+2069, U+200E, U+200F, U+061C).
+///
+/// Public text may hold them since MUI-057: renderers apply them within
+/// the field's isolate, or show them escaped where the host marks the text
+/// literal ([`crate::Document::with_literal`]). On-screen content
+/// ([`OnScreen`]) never holds them: renderers refuse it, as they refuse a
+/// control there (UT-15).
 pub fn is_bidi_control(c: char) -> bool {
     matches!(
         c,

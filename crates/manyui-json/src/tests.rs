@@ -1263,8 +1263,6 @@ mod entry {
                           "value": "node", "caret": 4, "max_length": 63, "enabled": true});
         for (field, value, code) in [
             ("label", json!(""), "entry.label"),
-            ("value", json!("no\nde"), "entry.value"),
-            ("value", json!("\u{5D0}"), "entry.direction"),
             ("max_length", json!(2), "entry.too-long"),
             ("max_length", json!(0), "entry.max-length"),
             ("caret", json!(5), "entry.caret"),
@@ -1275,6 +1273,33 @@ mod entry {
             let error = refused(&document_with(widget));
             assert_eq!(error.code(), code, "{field}");
             assert_eq!(error.widget_id(), Some("host"), "{field}");
+        }
+        // A value is one line: every line break is refused (Installer's
+        // review of MUI-057), one of each class.
+        for value in [
+            "no\nde",
+            "no\rde",
+            "no\u{85}de",
+            "no\u{2028}de",
+            "no\u{2029}de",
+        ] {
+            let mut widget = base.clone();
+            widget["value"] = json!(value);
+            widget["caret"] = json!(0);
+            let error = refused(&document_with(widget));
+            assert_eq!(error.code(), "entry.value", "{value:?}");
+            assert_eq!(error.widget_id(), Some("host"), "{value:?}");
+        }
+        // Since MUI-057 a value holds any other character: controls and
+        // right-to-left text are accepted, and drawn escaped and isolated.
+        for value in ["no\u{7}de", "\u{5D0}\u{5D1}", "\u{627}\u{644}\u{635}"] {
+            let mut widget = base.clone();
+            widget["value"] = json!(value);
+            widget["caret"] = json!(0);
+            assert!(
+                decode(&document_with(widget).to_string()).is_ok(),
+                "{value:?}"
+            );
         }
         let secret = json!({"type": "secret_entry", "id": "pass", "label": "Passphrase",
                             "length": 0, "cursor": true});
@@ -1346,5 +1371,202 @@ mod entry {
         }
         let unknown = r#"{"type":"entry","version":"manyui-intent/1","screen_id":"name","widget":"host","edit":"select_all"}"#;
         assert_eq!(decode_event(unknown).unwrap_err().code(), "json.shape");
+    }
+}
+
+mod unicode_text {
+    use super::*;
+
+    fn text(id: &str, text: &str) -> Widget {
+        Widget::Text {
+            id: id.into(),
+            text: text.into(),
+        }
+    }
+
+    fn schema_errors(value: &Value) -> Vec<String> {
+        validator()
+            .iter_errors(value)
+            .map(|error| error.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_left_to_right_document_without_new_members_encodes_as_before() {
+        let document = Document::new("s".into(), "Disks".into(), text("t", "Ready")).unwrap();
+        assert_eq!(
+            encode(&document).unwrap(),
+            r#"{"version":"manyui-document/1","screen_id":"s","title":"Disks","root":{"type":"text","id":"t","text":"Ready"}}"#
+        );
+        let json = encode(&everything()).unwrap();
+        for member in ["\"dir\"", "\"lang\"", "\"literal\"", "\"literal_columns\""] {
+            assert!(!json.contains(member), "{json}");
+        }
+    }
+
+    #[test]
+    fn right_to_left_entries_and_controls_are_public_text() {
+        let entry = json!({"type": "text_entry", "id": "name", "label": "\u{5E9}\u{5DD}",
+                           "value": "\u{645}\u{64E}\u{631}\u{62D}\u{628}\u{627}", "caret": 2,
+                           "max_length": 63, "enabled": true});
+        let document = decode(&document_with(entry).to_string()).unwrap();
+        assert!(document.has_entry());
+        let hebrew = document_with(json!({"type": "text_entry", "id": "name",
+            "label": "Name", "value": "\u{5E9}\u{5DC}\u{5D5}\u{5DD}", "caret": 4,
+            "max_length": 63, "enabled": true}));
+        assert!(decode(&hebrew.to_string()).is_ok());
+        // A text holding controls, an override and a paragraph separator.
+        let value = document_with(json!({"type": "text", "id": "t",
+            "text": "bell\u{7} \u{1B}[2J a\u{202E}b \u{85}\u{2029}"}));
+        assert!(schema_errors(&value).is_empty());
+        let document = decode(&value.to_string()).unwrap();
+        let Widget::Text { text, .. } = document.root() else {
+            panic!("a text");
+        };
+        assert_eq!(
+            manyui_core::escape_controls(text),
+            "bell<U+0007> <ESC>[2J a\u{202E}b <U+0085><U+2029>"
+        );
+        // Written back exactly.
+        assert_eq!(decode(&encode(&document).unwrap()).unwrap(), document);
+    }
+
+    #[test]
+    fn dir_and_lang_round_trip_and_match_the_schema() {
+        let plain = Document::new("s".into(), "T".into(), text("t", "\u{5E9}\u{5DC}")).unwrap();
+        for document in [
+            plain.clone().with_dir(Direction::Rtl),
+            plain.clone().with_dir(Direction::Ltr),
+            plain.clone().with_lang("he-IL").unwrap(),
+            plain
+                .clone()
+                .with_dir(Direction::Rtl)
+                .with_lang("ar")
+                .unwrap(),
+        ] {
+            let json = encode(&document).unwrap();
+            assert_eq!(decode(&json).unwrap(), document, "{json}");
+            assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+            let value: Value = serde_json::from_str(&json).unwrap();
+            assert!(schema_errors(&value).is_empty(), "{json}");
+        }
+        let arabic = plain.with_dir(Direction::Rtl).with_lang("ar-EG").unwrap();
+        let json = encode(&arabic).unwrap();
+        assert!(json.ends_with(r#","dir":"rtl","lang":"ar-EG"}"#), "{json}");
+    }
+
+    #[test]
+    fn an_invalid_dir_or_lang_is_refused_with_its_code() {
+        for (member, given, code) in [
+            ("dir", json!("auto"), "dir"),
+            ("dir", json!("RTL"), "dir"),
+            ("dir", json!(""), "dir"),
+            ("dir", json!(1), "json.shape"),
+            ("lang", json!(""), "lang"),
+            ("lang", json!("ar_EG"), "lang"),
+            ("lang", json!("a\u{202E}r"), "lang"),
+            ("lang", json!("toolongsub"), "lang"),
+            ("lang", json!(format!("en{}", "-ab".repeat(12))), "lang"),
+            ("lang", json!(true), "json.shape"),
+        ] {
+            let mut value = document_with(json!({"type": "text", "id": "t", "text": "x"}));
+            value[member] = given;
+            let error = refused(&value);
+            assert_eq!(error.code(), code, "{member}: {value}");
+            assert!(!schema_errors(&value).is_empty(), "{member}: {value}");
+        }
+    }
+
+    fn disks() -> Value {
+        document_with(
+            json!({"type": "group", "id": "g", "label": "", "children": [
+                {"type": "field", "id": "model", "label": "Model",
+                 "value": {"known": "Disk\u{202E}txt.exe"}},
+                {"type": "table", "id": "disks",
+                 "columns": [{"header": "Serial", "align": "start"},
+                             {"header": "Size", "align": "end"}],
+                 "rows": [{"id": "sda", "cells": ["S\u{2066}N1", "1 TB"]}]},
+                {"type": "choice", "id": "erase", "label": "Erase", "enabled": true}
+            ]}),
+        )
+    }
+
+    #[test]
+    fn literal_marks_round_trip_and_are_absent_when_there_are_none() {
+        let mut value = disks();
+        value["literal"] = json!(["model"]);
+        value["literal_columns"] = json!([{"widget": "disks", "column": 0}]);
+        assert!(schema_errors(&value).is_empty());
+        let document = decode(&value.to_string()).unwrap();
+        assert!(document.is_literal("model"));
+        assert!(document.is_literal_column("disks", 0));
+        assert!(!document.is_literal_column("disks", 1));
+        let json = encode(&document).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), value);
+        assert_eq!(decode(&json).unwrap(), document);
+        let plain = decode(&disks().to_string()).unwrap();
+        assert!(!encode(&plain).unwrap().contains("literal"));
+    }
+
+    #[test]
+    fn a_warning_pinned_in_the_footer_may_be_marked_literal() {
+        let mut value = disks();
+        value["footer"] = json!([
+            {"type": "warning", "id": "pinned", "text": "Erasing Disk\u{202E}txt.exe"}
+        ]);
+        value["literal"] = json!(["pinned"]);
+        let document = decode(&value.to_string()).unwrap();
+        assert!(document.is_literal("pinned"));
+        let json = encode(&document).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), value);
+    }
+
+    #[test]
+    fn invalid_literal_marks_are_refused_with_their_code() {
+        for (member, marks, code, widget) in [
+            ("literal", json!(["nothing"]), "literal", "nothing"),
+            ("literal", json!(["model", "model"]), "literal", "model"),
+            (
+                "literal_columns",
+                json!([{"widget": "disks", "column": 2}]),
+                "literal-column",
+                "disks",
+            ),
+            (
+                "literal_columns",
+                json!([{"widget": "model", "column": 0}]),
+                "literal-column",
+                "model",
+            ),
+            (
+                "literal_columns",
+                json!([{"widget": "disks", "column": 1}, {"widget": "disks", "column": 1}]),
+                "literal-column",
+                "disks",
+            ),
+        ] {
+            let mut value = disks();
+            value[member] = marks;
+            let error = refused(&value);
+            assert_eq!(
+                (error.code(), error.widget_id()),
+                (code, Some(widget)),
+                "{value}"
+            );
+        }
+        let mut value = disks();
+        value["literal"] = json!([""]);
+        assert!(!schema_errors(&value).is_empty());
+        value["literal"] = json!(["model", "model"]);
+        assert!(!schema_errors(&value).is_empty());
+    }
+
+    #[test]
+    fn the_schema_follows_the_language_limit() {
+        let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+        assert_eq!(
+            schema["properties"]["lang"]["maxLength"],
+            json!(manyui_core::MAX_LANG_BYTES)
+        );
     }
 }

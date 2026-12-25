@@ -1420,6 +1420,9 @@ mod tests {
         assert_eq!(c.focused_item(), None);
         for (key, edit) in [
             (insert("c"), TextEdit::Insert("c".into())),
+            // Accepted by the document since MUI-057; `decode_key` still
+            // gives no right-to-left key in this stage.
+            (insert("\u{5D0}"), TextEdit::Insert("\u{5D0}".into())),
             (DocumentKey::Edit(TextEdit::Backspace), TextEdit::Backspace),
             (DocumentKey::Edit(TextEdit::Delete), TextEdit::Delete),
             (DocumentKey::Left, TextEdit::Caret(CaretMove::Left)),
@@ -1437,7 +1440,6 @@ mod tests {
         // do nothing in an entry.
         for key in [
             insert(""),
-            insert("\u{5D0}"),
             insert("a\nb"),
             DocumentKey::Edit(TextEdit::Caret(CaretMove::To(9))),
             DocumentKey::Previous,

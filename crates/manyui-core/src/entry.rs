@@ -9,12 +9,13 @@
 //!
 //! The caret counts Unicode scalar values and falls on an extended
 //! grapheme-cluster boundary, so that no renderer draws it inside a
-//! combining sequence or an emoji. There is no selection in this stage,
-//! and no right-to-left text, which `manyui-raster` cannot draw.
+//! combining sequence or an emoji. It is a logical position, also in
+//! right-to-left text, which an entry holds since MUI-057 (UT-06). There
+//! is no selection in this stage.
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{is_bidi_control, Document, IntentError, Widget};
+use crate::{Document, IntentError, Widget};
 
 /// The most scalar values a [`crate::Widget::TextEntry`] value holds, and
 /// the largest `max_length`.
@@ -35,13 +36,15 @@ pub const MAX_INSERT_BYTES: usize = 1024;
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryProblem {
-    /// The label is empty, longer than [`MAX_ENTRY_TEXT_BYTES`], or holds a
-    /// control or bidirectional control character.
+    /// The label is empty or longer than [`MAX_ENTRY_TEXT_BYTES`].
     Label,
-    /// The value holds a control character, a line break or a
-    /// bidirectional control.
+    /// The value holds a line break: LF, VT, FF, CR, NEL, U+2028 or
+    /// U+2029. A text entry is one line (MUI-048). Since MUI-057 any other
+    /// character is accepted, other controls included, which renderers
+    /// draw escaped ([`crate::escape_controls`]).
     Value,
-    /// The value holds a right-to-left character.
+    /// No longer produced since MUI-057: a value may hold right-to-left
+    /// text (UT-06). Kept so that matches on it still build.
     Direction,
     /// The value holds more than `max_length` scalar values or more than
     /// [`MAX_ENTRY_BYTES`] bytes.
@@ -50,16 +53,17 @@ pub enum EntryProblem {
     MaxLength,
     /// The caret is beyond the value or inside a grapheme cluster.
     Caret,
-    /// The error is empty, longer than [`MAX_ENTRY_TEXT_BYTES`], or holds a
-    /// control or bidirectional control character.
+    /// The error is empty or longer than [`MAX_ENTRY_TEXT_BYTES`].
     Error,
 }
 
 /// Whether `c` is right-to-left: a character of a block of right-to-left
 /// scripts (Hebrew, Arabic, Syriac, Thaana, N'Ko, Samaritan, Mandaic, their
 /// presentation forms, and the right-to-left blocks of the supplementary
-/// planes). Wider than the bidirectional classes R, AL and AN, so that
-/// nothing `manyui-raster` refuses as right-to-left is accepted here.
+/// planes). Wider than the bidirectional classes R, AL and AN.
+///
+/// No entry refuses these characters since MUI-057 (UT-06); renderers that
+/// cannot draw right-to-left text yet may still use it.
 pub fn is_right_to_left(c: char) -> bool {
     matches!(
         u32::from(c),
@@ -67,15 +71,27 @@ pub fn is_right_to_left(c: char) -> bool {
     )
 }
 
-/// Whether `c` cannot be in an entry's value, label or error: a control
-/// character (C0, C1, including every line break) or a bidirectional
-/// control. Line and paragraph separators count as line breaks.
-fn refused(c: char) -> bool {
-    c.is_control() || is_bidi_control(c) || matches!(c, '\u{2028}' | '\u{2029}')
+/// Whether an insert cannot hold `c`: a control character (C0, C1,
+/// including every line break) or a line or paragraph separator, which no
+/// key types into a one-line field. Bidirectional formatting characters,
+/// such as the marks of a right-to-left keyboard, are typed.
+fn refused_in_insert(c: char) -> bool {
+    crate::is_escaped_control(c)
 }
 
+/// Whether `c` breaks a line: LF, VT, FF, CR, NEL, U+2028 or U+2029. A text
+/// entry's value never holds one (MUI-048, Installer's review of MUI-057).
+fn is_line_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\u{B}' | '\u{C}' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// A label or error: any characters (MUI-057), not empty, at most
+/// [`MAX_ENTRY_TEXT_BYTES`].
 fn valid_text(text: &str) -> bool {
-    !text.is_empty() && text.len() <= MAX_ENTRY_TEXT_BYTES && !text.chars().any(refused)
+    !text.is_empty() && text.len() <= MAX_ENTRY_TEXT_BYTES
 }
 
 /// The caret positions of `value`, in scalar values: 0, every grapheme
@@ -112,11 +128,8 @@ pub(crate) fn check_entry(
     if value.len() > MAX_ENTRY_BYTES || length(value) > max_length {
         return Err(EntryProblem::TooLong);
     }
-    if value.chars().any(refused) {
+    if value.chars().any(is_line_break) {
         return Err(EntryProblem::Value);
-    }
-    if value.chars().any(is_right_to_left) {
-        return Err(EntryProblem::Direction);
     }
     if !entry_boundaries(value).contains(&caret) {
         return Err(EntryProblem::Caret);
@@ -151,7 +164,9 @@ pub struct EntryIntent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextEdit {
     /// Text typed, committed by an input method, or pasted: not empty, at
-    /// most [`MAX_INSERT_BYTES`], no control or right-to-left character.
+    /// most [`MAX_INSERT_BYTES`], no control, line or paragraph separator.
+    /// Right-to-left text and bidirectional formatting characters are
+    /// accepted (MUI-057).
     Insert(String),
     /// Remove the grapheme cluster before the caret.
     Backspace,
@@ -315,11 +330,11 @@ impl Document {
         }
         match &intent.edit {
             TextEdit::Insert(text) => {
-                if text.is_empty() || text.len() > MAX_INSERT_BYTES || text.chars().any(refused) {
+                if text.is_empty()
+                    || text.len() > MAX_INSERT_BYTES
+                    || text.chars().any(refused_in_insert)
+                {
                     return Err(IntentError::InvalidText);
-                }
-                if text.chars().any(is_right_to_left) {
-                    return Err(IntentError::Direction);
                 }
             }
             TextEdit::Caret(CaretMove::To(position)) => {
