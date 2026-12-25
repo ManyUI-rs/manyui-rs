@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:manyui:manyui-intent:1",
   "title": "manyui-intent/1",
-  "description": "An event a ManyUI adapter gives its host: a choice made, or an action on an item of a tree, table or tiles (MUI-027). It executes nothing. The host checks it against the document it showed (same screen_id, same revision, an item that document holds) and rejects it otherwise, never applying it to another screen, revision or item (MUI-003).",
+  "description": "An event a ManyUI adapter gives its host: a choice made, an action on an item of a tree, table or tiles (MUI-027), or an edit of a text entry (MUI-048). It executes nothing. The host checks it against the document it showed (same screen_id, same revision, an item that document holds) and rejects it otherwise, never applying it to another screen, revision or item (MUI-003).",
   "oneOf": [
     {
       "type": "object",
@@ -250,6 +250,101 @@
       ],
       "additionalProperties": false,
       "description": "An action on an item."
+    },
+    {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": "manyui-intent/1"
+        },
+        "type": {
+          "const": "entry"
+        },
+        "screen_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "The revision shown when the edit was made; absent for a document without revisions. Only a caret move to a position must match it: other edits are relative and compose on the host's echo."
+        },
+        "widget": {
+          "type": "string",
+          "minLength": 1
+        },
+        "edit": {
+          "oneOf": [
+            {
+              "enum": [
+                "backspace",
+                "delete"
+              ],
+              "description": "Remove the grapheme cluster before or after the caret."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "insert": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "insert"
+              ],
+              "additionalProperties": false,
+              "description": "Text typed, committed by an input method, or pasted: at most 1,024 bytes of UTF-8, no control or right-to-left character."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "caret": {
+                  "oneOf": [
+                    {
+                      "enum": [
+                        "left",
+                        "right",
+                        "home",
+                        "end"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "to": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 1024
+                        }
+                      },
+                      "required": [
+                        "to"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "caret"
+              ],
+              "additionalProperties": false,
+              "description": "Move the caret by grapheme cluster, or to a position in Unicode scalar values (a pointer press)."
+            }
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "type",
+        "screen_id",
+        "widget",
+        "edit"
+      ],
+      "additionalProperties": false,
+      "description": "An edit of a text entry (MUI-048)."
     }
   ],
   "$defs": {

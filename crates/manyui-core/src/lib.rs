@@ -5,6 +5,7 @@
 mod collections;
 mod document;
 mod drawing;
+mod entry;
 mod focus;
 mod instrument;
 mod intent;
@@ -26,6 +27,11 @@ pub use document::{
 };
 pub use drawing::{
     drawing_text, DrawingProblem, Stroke, StrokePoint, MAX_DRAWING_POINTS, MAX_STROKES,
+};
+pub use entry::{
+    entry_boundaries, is_right_to_left, text_entry_text, Applied, CaretMove, EntryIntent,
+    EntryProblem, TextEdit, MAX_ENTRY_BYTES, MAX_ENTRY_LENGTH, MAX_ENTRY_TEXT_BYTES,
+    MAX_INSERT_BYTES,
 };
 pub use focus::{ListFocus, ListKey, TileFocus, TileKey, NEED_BLOCK};
 pub use instrument::{

@@ -1204,3 +1204,147 @@ fn whole_instrument_numbers_are_written_as_integers() {
     let big = max("9007199254740993");
     assert!(big.contains(r#""max":9007199254740992.0}"#), "{big}");
 }
+
+mod entry {
+    use super::*;
+    use manyui_core::{CaretMove, EntryIntent, TextEdit};
+
+    fn entry(error: Option<&str>) -> Widget {
+        Widget::TextEntry {
+            id: "host".into(),
+            label: "Host name".into(),
+            value: "node-1".into(),
+            caret: 6,
+            max_length: 63,
+            enabled: true,
+            error: error.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_text_entry_round_trips_and_matches_the_schema() {
+        let intro = Widget::Text {
+            id: "t".into(),
+            text: "Name this machine".into(),
+        };
+        let body = Document::new("name".into(), "Name".into(), entry(Some("Too long")))
+            .unwrap()
+            .with_revision(2);
+        let footer = Document::new("name".into(), "Name".into(), intro)
+            .unwrap()
+            .with_footer(vec![entry(None)])
+            .unwrap();
+        let validator = validator();
+        for document in [body, footer] {
+            let json = encode(&document).unwrap();
+            assert_eq!(decode(&json).unwrap(), document, "{json}");
+            let value: Value = serde_json::from_str(&json).unwrap();
+            let errors: Vec<String> = validator
+                .iter_errors(&value)
+                .map(|error| error.to_string())
+                .collect();
+            assert!(errors.is_empty(), "{json}: {errors:#?}");
+        }
+    }
+
+    #[test]
+    fn the_wire_form_is_stable() {
+        let document = Document::new("name".into(), "Name".into(), entry(None)).unwrap();
+        let json = encode(&document).unwrap();
+        assert!(
+            json.contains(r#"{"type":"text_entry","id":"host","label":"Host name","value":"node-1","caret":6,"max_length":63,"enabled":true}"#),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn invalid_entries_are_refused_with_their_code() {
+        let base = json!({"type": "text_entry", "id": "host", "label": "Host name",
+                          "value": "node", "caret": 4, "max_length": 63, "enabled": true});
+        for (field, value, code) in [
+            ("label", json!(""), "entry.label"),
+            ("value", json!("no\nde"), "entry.value"),
+            ("value", json!("\u{5D0}"), "entry.direction"),
+            ("max_length", json!(2), "entry.too-long"),
+            ("max_length", json!(0), "entry.max-length"),
+            ("caret", json!(5), "entry.caret"),
+            ("error", json!(""), "entry.error"),
+        ] {
+            let mut widget = base.clone();
+            widget[field] = value;
+            let error = refused(&document_with(widget));
+            assert_eq!(error.code(), code, "{field}");
+            assert_eq!(error.widget_id(), Some("host"), "{field}");
+        }
+        let secret = json!({"type": "secret_entry", "id": "pass", "label": "Passphrase",
+                            "length": 0, "cursor": true});
+        let two = json!({"version": "manyui-document/1", "screen_id": "s", "title": "T",
+                         "root": {"type": "text", "id": "t", "text": "Name"},
+                         "footer": [base, secret]});
+        assert_eq!(refused(&two).code(), "entries-in-footer");
+    }
+
+    fn event(revision: Option<u64>, edit: TextEdit) -> Event {
+        Event::Entry(EntryIntent {
+            screen_id: "name".into(),
+            revision,
+            widget: "host".into(),
+            edit,
+        })
+    }
+
+    #[test]
+    fn every_edit_round_trips_and_matches_the_schema() {
+        let schema: Value = serde_json::from_str(INTENT_SCHEMA).unwrap();
+        let validator = jsonschema::draft202012::new(&schema).unwrap();
+        for edit in [
+            TextEdit::Insert("a".into()),
+            TextEdit::Backspace,
+            TextEdit::Delete,
+            TextEdit::Caret(CaretMove::Left),
+            TextEdit::Caret(CaretMove::Right),
+            TextEdit::Caret(CaretMove::Home),
+            TextEdit::Caret(CaretMove::End),
+            TextEdit::Caret(CaretMove::To(3)),
+        ] {
+            for revision in [Some(4), None] {
+                let event = event(revision, edit.clone());
+                let json = encode_event(&event).unwrap();
+                assert_eq!(decode_event(&json).unwrap(), event, "{json}");
+                let value: Value = serde_json::from_str(&json).unwrap();
+                let errors: Vec<String> = validator
+                    .iter_errors(&value)
+                    .map(|e| e.to_string())
+                    .collect();
+                assert!(errors.is_empty(), "{json}: {errors:#?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_edit_wire_form_is_stable() {
+        let forms = [
+            (
+                TextEdit::Insert("a".into()),
+                r#"{"type":"entry","version":"manyui-intent/1","screen_id":"name","revision":4,"widget":"host","edit":{"insert":"a"}}"#,
+            ),
+            (
+                TextEdit::Backspace,
+                r#"{"type":"entry","version":"manyui-intent/1","screen_id":"name","revision":4,"widget":"host","edit":"backspace"}"#,
+            ),
+            (
+                TextEdit::Caret(CaretMove::Left),
+                r#"{"type":"entry","version":"manyui-intent/1","screen_id":"name","revision":4,"widget":"host","edit":{"caret":"left"}}"#,
+            ),
+            (
+                TextEdit::Caret(CaretMove::To(3)),
+                r#"{"type":"entry","version":"manyui-intent/1","screen_id":"name","revision":4,"widget":"host","edit":{"caret":{"to":3}}}"#,
+            ),
+        ];
+        for (edit, json) in forms {
+            assert_eq!(encode_event(&event(Some(4), edit)).unwrap(), json);
+        }
+        let unknown = r#"{"type":"entry","version":"manyui-intent/1","screen_id":"name","widget":"host","edit":"select_all"}"#;
+        assert_eq!(decode_event(unknown).unwrap_err().code(), "json.shape");
+    }
+}

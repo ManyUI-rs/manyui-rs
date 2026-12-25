@@ -311,6 +311,26 @@ fn lay_out<'v>(
                 };
                 paragraph(&indent, &prefix, text, footer, &mut lines)?
             }
+            // Exactly as a text holding `{label}{separator}{value}`, then
+            // the error as a warning on the next line (MUI-048). Line mode
+            // cannot edit.
+            Widget::TextEntry {
+                label,
+                value,
+                error,
+                ..
+            } => {
+                let text = manyui_core::text_entry_text(labels.separator, label, value);
+                paragraph(&indent, "", &text, footer, &mut lines)?;
+                if let Some(error) = error {
+                    let prefix = if labels.warning.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}{}", single(labels.warning)?, single(labels.separator)?)
+                    };
+                    paragraph(&indent, &prefix, error, footer, &mut lines)?
+                }
+            }
             Widget::Field { label, value, .. } => push(
                 format!(
                     "{indent}{}{}{}",
@@ -1883,5 +1903,62 @@ mod instrument_tests {
                 expected
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+    use manyui_core::{text_entry_text, Labels};
+
+    fn screen(fields: Vec<Widget>) -> Document {
+        Document::new(
+            "name".into(),
+            "Name".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: String::new(),
+                children: fields,
+            },
+        )
+        .unwrap()
+    }
+
+    /// MUI-048: line mode prints a text entry exactly as a text holding
+    /// `{label}{separator}{value}`, then its error exactly as a warning.
+    #[test]
+    fn a_text_entry_prints_as_text_then_its_error_as_a_warning() {
+        let labels = Labels {
+            separator: " => ",
+            ..Labels::english()
+        };
+        let entry = |error: Option<&str>| Widget::TextEntry {
+            id: "host".into(),
+            label: "Host name".into(),
+            value: "node_1".into(),
+            caret: 6,
+            max_length: 63,
+            enabled: true,
+            error: error.map(str::to_owned),
+        };
+        let text = Widget::Text {
+            id: "host".into(),
+            text: text_entry_text(labels.separator, "Host name", "node_1"),
+        };
+        let warning = Widget::Warning {
+            id: "error".into(),
+            text: "Letters, digits and hyphens only".into(),
+        };
+        assert_eq!(
+            render_document_with_labels(&screen(vec![entry(None)]), &labels).unwrap(),
+            render_document_with_labels(&screen(vec![text.clone()]), &labels).unwrap()
+        );
+        let with_error = screen(vec![entry(Some("Letters, digits and hyphens only"))]);
+        let expected = render_document_with_labels(&screen(vec![text, warning]), &labels).unwrap();
+        assert!(expected.contains("Host name => node_1\n"), "{expected}");
+        assert_eq!(
+            render_document_with_labels(&with_error, &labels).unwrap(),
+            expected
+        );
     }
 }
