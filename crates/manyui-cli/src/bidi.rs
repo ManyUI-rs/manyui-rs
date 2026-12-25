@@ -31,6 +31,11 @@
 //!
 //! [`units`] keeps escapes and console placeholders whole, for cuts and
 //! wrapping (UT-21), and [`cut`] cuts between them in logical order.
+//!
+//! With [`Field::escapes`], the console profile's other choice (UT-14b),
+//! each character the Linux console font cannot draw is written as its
+//! escape, `<U+7167>`, one scalar value after another and in logical
+//! order, instead of a placeholder.
 
 use std::borrow::Cow;
 use std::fmt::Write;
@@ -72,6 +77,52 @@ pub struct Field {
     /// the grapheme clusters it holds, such as `[Arabic, 12]`. Spaces
     /// between two words of the same script belong to the run.
     pub placeholders: bool,
+    /// The console profile's escapes (UT-14b), which take precedence over
+    /// `placeholders`: each scalar value the Linux console font cannot draw
+    /// (neither [`console_draws`] nor a bidirectional formatting character,
+    /// which is applied or escaped as the field has it) is written as its
+    /// escape, `<U+7167>`, one by one, so that a base and its marks stay
+    /// apart and two different texts never look alike. An escape reads as
+    /// left to right: a field of Arabic or Hebrew only is then a field of
+    /// escapes in logical order, with nothing left to reorder.
+    pub escapes: bool,
+}
+
+/// Whether the Linux console font draws `c`, directly or through the
+/// console profile's transliteration (`manyui_tui::console_safe`, MUI-023):
+/// Latin-1, typographic quotes, dashes, the ellipsis and no-break or thin
+/// spaces. Kept in step with that transliteration, which `manyui-tui`
+/// tests.
+pub fn console_draws(c: char) -> bool {
+    u32::from(c) < 0x100
+        || matches!(
+            c,
+            '\u{2018}'
+                | '\u{2019}'
+                | '\u{201A}'
+                | '\u{2032}'
+                | '\u{201C}'
+                | '\u{201D}'
+                | '\u{201E}'
+                | '\u{2033}'
+                | '\u{2010}'..='\u{2015}'
+                | '\u{2212}'
+                | '\u{2026}'
+                | '\u{202F}'
+                | '\u{2009}'
+        )
+}
+
+/// Whether `field` writes `c` as an escape because the console font cannot
+/// draw it ([`Field::escapes`]).
+fn console_escaped(c: char, field: &Field) -> bool {
+    field.escapes && !console_draws(c) && !is_bidi_control(c)
+}
+
+/// Whether `field` shows runs of a script the console cannot draw as
+/// placeholders: not when it escapes them.
+fn placeholders(field: &Field) -> bool {
+    field.placeholders && !field.escapes
 }
 
 /// Scripts the Linux console's fonts do not draw, by block: all are
@@ -119,25 +170,42 @@ fn escaped(c: char, field: &Field) -> bool {
         return false;
     }
     if field.literal {
-        c == '<' || manyui_core::is_escaped_in_untrusted(c)
+        c == '<' || manyui_core::is_escaped_in_untrusted(c) || console_escaped(c, field)
     } else {
-        manyui_core::is_escaped_control(c)
+        manyui_core::is_escaped_control(c) || console_escaped(c, field)
     }
 }
 
 /// `c` in the notation of `escape_untrusted`, which `escape_controls`
-/// shares: `<ESC>`, `<U+0007>`, or `<<` for `<`.
+/// shares: `<ESC>`, `<U+0007>`, or `<<` for `<`; a character the console
+/// cannot draw ([`Field::escapes`]) as `<U+XXXX>` in the same notation.
 fn push_escape(out: &mut String, c: char) {
-    let mut buffer = [0; 4];
-    out.push_str(&manyui_core::escape_untrusted(c.encode_utf8(&mut buffer)));
+    if c == '<' || manyui_core::is_escaped_in_untrusted(c) {
+        let mut buffer = [0; 4];
+        out.push_str(&manyui_core::escape_untrusted(c.encode_utf8(&mut buffer)));
+    } else {
+        let _ = write!(out, "<U+{:04X}>", u32::from(c));
+    }
 }
 
 /// The direction of one paragraph of a field: by its first strong
 /// character, else `base`. Literal text is read without the characters it
-/// shows escaped, since they are not applied.
+/// shows escaped, since they are not applied; a character the console
+/// escapes ([`Field::escapes`]) reads as its escape does, left to right.
 fn direction(text: &str, field: &Field, base: Direction) -> Direction {
-    if field.literal {
-        let applied: String = text.chars().filter(|c| !escaped(*c, field)).collect();
+    if field.literal || field.escapes {
+        let applied: String = text
+            .chars()
+            .filter_map(|c| {
+                if console_escaped(c, field) {
+                    Some('U')
+                } else if field.literal && escaped(c, field) {
+                    None
+                } else {
+                    Some(c)
+                }
+            })
+            .collect();
         manyui_core::text_direction(&applied, base)
     } else {
         manyui_core::text_direction(text, base)
@@ -179,8 +247,8 @@ pub fn prepare(text: &str, field: Field) -> Cow<'_, str> {
 /// nothing is. A text entry's caret is drawn there.
 pub fn prepare_marked(text: &str, field: Field, mark: usize) -> (Cow<'_, str>, usize) {
     let isolated = text.chars().any(|c| {
-        right_to_left(c)
-            || (field.placeholders && console_script(c).is_some())
+        (right_to_left(c) && !console_escaped(c, &field))
+            || (placeholders(&field) && console_script(c).is_some())
             || (!field.literal && is_bidi_control(c))
     });
     let dirs = directions(text, &field);
@@ -258,7 +326,7 @@ pub fn prepare_marked(text: &str, field: Field, mark: usize) -> (Cow<'_, str>, u
         let script = cluster
             .chars()
             .next()
-            .filter(|_| field.placeholders)
+            .filter(|_| placeholders(&field))
             .and_then(console_script);
         if let Some(script) = script {
             let same = builder.run.as_ref().is_some_and(|run| run.script == script);
@@ -947,6 +1015,49 @@ mod tests {
             drawn(&text, literal()),
             format!("1<U+202E>{}", reversed(HEBREW))
         );
+    }
+
+    #[test]
+    fn console_escapes_write_each_scalar_value_in_logical_order() {
+        let escapes = Field {
+            escapes: true,
+            // Escapes take precedence over placeholders.
+            placeholders: true,
+            ..public()
+        };
+        // Two names differing only in CJK characters stay apart.
+        assert_eq!(drawn("\u{7167}\u{7247}", escapes), "<U+7167><U+7247>");
+        assert_eq!(drawn("\u{6587}\u{6863}", escapes), "<U+6587><U+6863>");
+        // Right to left: escaped in logical order, never reversed, even on
+        // a right-to-left screen.
+        let arabic = "<U+0645><U+0631><U+062D><U+0628><U+0627>";
+        assert_eq!(drawn(ARABIC, escapes), arabic);
+        let rtl = Field {
+            base: Direction::Rtl,
+            ..escapes
+        };
+        assert_eq!(drawn(ARABIC, rtl), arabic);
+        assert_eq!(
+            drawn(&format!("Disk {HEBREW} 2"), escapes),
+            "Disk <U+05E9><U+05DC><U+05D5><U+05DD> 2"
+        );
+        // A base and its mark are escaped one by one.
+        assert_eq!(drawn("e\u{301}", escapes), "e<U+0301>");
+        assert_eq!(drawn("\u{1F600}", escapes), "<U+1F600>");
+        // What the console draws, or transliterates later, is left as is.
+        let drawable = "caf\u{E9} \u{2013} \u{2018}1\u{2019}\u{2026}";
+        assert_eq!(prepare(drawable, escapes), drawable);
+        // A literal field doubles `<`, so its text never reads as an
+        // escape of the console's.
+        let literal = Field {
+            literal: true,
+            ..escapes
+        };
+        assert_eq!(drawn("<U+7167>", literal), "<<U+7167>");
+        assert_eq!(drawn("\u{7167}", literal), "<U+7167>");
+        // Cuts keep each escape whole.
+        let prepared = prepare("\u{7167}\u{7247}\u{7167}", escapes);
+        assert_eq!(cut(&prepared, 12, str::len), "<U+7167>");
     }
 
     #[test]

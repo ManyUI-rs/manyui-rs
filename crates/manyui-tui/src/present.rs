@@ -7,6 +7,7 @@
 //! out once applied. A private view keeps its text as before and refuses
 //! controls and bidirectional formatting characters (UT-15).
 use std::borrow::Cow;
+use std::fmt::Write;
 use std::ops::Range;
 
 use crate::RenderError;
@@ -20,17 +21,26 @@ use unicode_width::UnicodeWidthStr;
 /// ellipsis and no-break or thin spaces become ASCII; any other character
 /// from U+0100 upward becomes `?`.
 pub fn console_safe(text: &str) -> String {
-    console_map(text, false, '?')
+    console_map(text, false, Missing::Char('?'))
 }
 
 /// What [`MissingGlyphs::Refuse`] puts in place of a character the console
 /// font cannot draw, before the frame is refused.
 const MISSING: char = '\u{FFFD}';
 
+/// What becomes of a character the console font cannot draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Missing {
+    /// This character instead.
+    Char(char),
+    /// Its escape, `<U+XXXX>` ([`MissingGlyphs::Escape`]).
+    Escape,
+}
+
 /// [`console_safe`], except that each bidirectional formatting character is
 /// kept when `keep_bidi`, to be applied and never drawn (MUI-057), and that
 /// a character the font cannot draw becomes `missing`.
-fn console_map(text: &str, keep_bidi: bool, missing: char) -> String {
+fn console_map(text: &str, keep_bidi: bool, missing: Missing) -> String {
     let mut safe = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -41,7 +51,12 @@ fn console_map(text: &str, keep_bidi: bool, missing: char) -> String {
             '\u{00A0}' | '\u{202F}' | '\u{2009}' => safe.push(' '),
             c if u32::from(c) < 0x100 => safe.push(c),
             c if keep_bidi && manyui_core::is_bidi_control(c) => safe.push(c),
-            _ => safe.push(missing),
+            c => match missing {
+                Missing::Char(missing) => safe.push(missing),
+                Missing::Escape => {
+                    let _ = write!(safe, "<U+{:04X}>", u32::from(c));
+                }
+            },
         }
     }
     safe
@@ -146,6 +161,16 @@ pub enum MissingGlyphs {
     /// is drawn, so that two different names never look alike: for a
     /// destructive confirmation, which a host then shows otherwise.
     Refuse,
+    /// Write each scalar value the font cannot draw as its visible escape,
+    /// in the notation of `escape_controls`: `<U+7167>`, ASCII and always
+    /// drawable (UT-14b). Scalar values are escaped one by one, never by
+    /// cluster, and a right-to-left run in logical order, instead of a
+    /// placeholder, so that two different names never look alike and the
+    /// screen is still shown: for a destructive confirmation where no
+    /// other interface remains. Widths and cuts count the escapes, and a
+    /// cut never falls inside one. The transliterations of
+    /// [`console_safe`] are kept. A private view still refuses (UT-15).
+    Escape,
 }
 
 /// How a document is drawn. `Presentation::new` keeps choice IDs visible for
@@ -237,10 +262,11 @@ impl<'a> Presentation<'a> {
     }
 
     /// What replaces a character the console font cannot draw.
-    fn missing(&self) -> char {
+    fn missing(&self) -> Missing {
         match self.missing_glyphs {
-            MissingGlyphs::Replace => '?',
-            MissingGlyphs::Refuse => MISSING,
+            MissingGlyphs::Replace => Missing::Char('?'),
+            MissingGlyphs::Refuse => Missing::Char(MISSING),
+            MissingGlyphs::Escape => Missing::Escape,
         }
     }
 }
@@ -256,7 +282,7 @@ pub(crate) struct Shown<'d> {
     /// A line feed breaks the row (paged views); otherwise it is escaped.
     breaks: bool,
     console: bool,
-    missing: char,
+    missing: Missing,
     missing_glyphs: MissingGlyphs,
     terminal_bidi: bool,
 }
@@ -285,7 +311,7 @@ impl<'d> Shown<'d> {
     /// wrong key that looks right.
     pub(crate) fn private(presentation: &Presentation<'_>, breaks: bool) -> Self {
         Self {
-            missing: MISSING,
+            missing: Missing::Char(MISSING),
             missing_glyphs: MissingGlyphs::Refuse,
             ..Self::as_presented(presentation, breaks)
         }
@@ -321,6 +347,7 @@ impl<'d> Shown<'d> {
             literal,
             breaks: self.breaks,
             placeholders: self.console && self.missing_glyphs == MissingGlyphs::Replace,
+            escapes: self.console && self.missing_glyphs == MissingGlyphs::Escape,
         })
     }
 
@@ -1658,6 +1685,28 @@ mod tests {
             t.border = Style::default();
             t
         });
+    }
+
+    /// `manyui-cli` decides which characters the console escapes
+    /// (UT-14b) by the same rule as the transliteration.
+    #[test]
+    fn the_console_escapes_exactly_what_it_cannot_draw() {
+        for code in (0..0x3000).chain(0xFE00..0xFF00) {
+            let Some(c) = char::from_u32(code) else {
+                continue;
+            };
+            if manyui_core::is_bidi_control(c) {
+                continue;
+            }
+            let replaced = console_safe(&c.to_string()) == "?" && c != '?';
+            assert_eq!(
+                manyui_cli::bidi::console_draws(c),
+                !replaced,
+                "U+{code:04X}"
+            );
+        }
+        let escaped = console_map("\u{7167}\u{2013}\u{1F600}", true, Missing::Escape);
+        assert_eq!(escaped, "<U+7167>-<U+1F600>");
     }
 
     #[test]

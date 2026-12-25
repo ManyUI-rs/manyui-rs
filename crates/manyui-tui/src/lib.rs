@@ -8,7 +8,9 @@
 //! are never sent to the terminal ([`Presentation::terminal_bidi`] leaves
 //! the ordering to a terminal that reorders). The console profile shows
 //! each run of a right-to-left script as a placeholder such as
-//! `[Arabic, 12]`, or refuses it ([`MissingGlyphs::Refuse`]). Text shown on
+//! `[Arabic, 12]`, writes each character its font cannot draw as an
+//! escape such as `<U+7167>` ([`MissingGlyphs::Escape`]), or refuses it
+//! ([`MissingGlyphs::Refuse`]). Text shown on
 //! screen only, and every text of a private view, are still refused when
 //! they hold a control or a bidirectional formatting character (UT-15).
 mod input;
