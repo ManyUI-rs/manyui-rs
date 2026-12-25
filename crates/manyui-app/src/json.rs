@@ -159,9 +159,9 @@ fn intent(value: &Value) -> Result<AppIntent, &'static str> {
     match manyui_json::decode_event(&value.to_string()) {
         Ok(manyui_json::Event::Choice(select)) => Ok(AppIntent::Choice(select)),
         Ok(manyui_json::Event::Item(item)) => Ok(AppIntent::Item(item)),
-        // Product consoles hold no text entry yet (MUI-048): an edit is
-        // refused, never dropped silently.
-        Ok(manyui_json::Event::Entry(_)) => Err("entry"),
+        // The engine is the host of its entries (MUI-048): it answers each
+        // edit with a new revision of the view.
+        Ok(manyui_json::Event::Entry(entry)) => Ok(AppIntent::Entry(entry)),
         Err(error) => Err(error.code()),
     }
 }
