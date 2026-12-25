@@ -17,6 +17,9 @@ members = [
     # The graphical renderer for Linux KMS; never a dependency of
     # manyui-core, manyui-cli or manyui-tui.
     "crates/manyui-raster",
+    # Document templates in TOML (MUI-066); never a dependency of
+    # manyui-core, manyui-cli or manyui-tui.
+    "crates/manyui-template",
 ]
 
 [workspace.package]

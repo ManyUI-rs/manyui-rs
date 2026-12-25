@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+[package]
+name = "manyui-template"
+description = "Document templates in TOML (MUI-066): a screen's structure loaded and checked once, filled into manyui-document/1 documents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# Never a dependency of manyui-core, manyui-cli or manyui-tui (TP-30).
+# Every filled template goes through manyui-json's decode, so that
+# manyui-core stays the only checker of a document (TP-20).
+
+[dependencies]
+manyui-core.workspace = true
+manyui-json = { path = "../manyui-json" }
+# MIT OR Apache-2.0.
+serde_json = "1"
+# MIT OR Apache-2.0, with what it brings: toml_parser, toml_datetime,
+# toml_writer and serde_spanned (MIT OR Apache-2.0) and winnow (MIT), all
+# permissive (TP-35, MUI-054). Default features only; key order does not
+# depend on `preserve_order` (load.rs sorts).
+toml = "0.9"

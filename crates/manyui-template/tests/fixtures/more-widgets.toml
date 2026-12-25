@@ -1,0 +1,95 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+# The widget types widgets.toml leaves out, around one table they act on,
+# for MUI-066 section 4: filled, it is the same document as built in code.
+
+format = "manyui-template/1"
+screen_id = "more"
+title = "More widgets"
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "table"
+id = "items"
+columns = [{ header = "Name", align = "start" }]
+rows = { param = "items" }
+
+[[widget]]
+in = "main"
+type = "elapsed"
+id = "clock"
+label = "Elapsed"
+seconds = { param = "seconds" }
+running = true
+frame = { param = "frame" }
+
+[[widget]]
+in = "main"
+type = "tiles"
+id = "map"
+equivalent = "items"
+tiles = { param = "tiles" }
+shading = "cushion"
+fallback = "Use the list."
+
+[[widget]]
+in = "main"
+type = "link"
+id = "help"
+label = "Help"
+target = { param = "help" }
+
+[[widget]]
+in = "main"
+type = "filter"
+id = "bus"
+applies_to = "items"
+label = "Bus"
+options = [
+  { id = "all", label = "All" },
+  { id = "usb", label = { param = "usb" } },
+]
+selected = { param = "bus" }
+
+[[widget]]
+in = "main"
+type = "pager"
+id = "pages"
+applies_to = "items"
+label = "Items"
+previous = false
+next = { param = "next" }
+
+[[widget]]
+in = "main"
+type = "untrusted"
+id = "message"
+label = "Agent message"
+lines = { param = "lines" }
+
+[[widget]]
+in = "main"
+type = "drawing"
+id = "signature"
+name = "Signature"
+text = { param = "signature" }
+strokes = [{ points = [[0.25, 0.25, 0.5], [0.75, 0.5, 0.5]] }]
+
+[[widget]]
+in = "main"
+type = "instrument"
+id = "level"
+kind = "gauge"
+name = "Tank level"
+text = { param = "level" }
+ranges = [
+  { from = 0, to = 80, role = "normal" },
+  { from = 80, to = 100, role = "alarm" },
+]
+traits = { max = 100 }
