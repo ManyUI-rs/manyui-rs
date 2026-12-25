@@ -295,7 +295,7 @@
                 "insert"
               ],
               "additionalProperties": false,
-              "description": "Text typed, committed by an input method, or pasted: at most 1,024 bytes of UTF-8, no control or right-to-left character."
+              "description": "Text typed, committed by an input method, or pasted: at most 1,024 bytes of UTF-8, no control, line or paragraph separator. Right-to-left text and bidirectional formatting characters are accepted (MUI-057)."
             },
             {
               "type": "object",

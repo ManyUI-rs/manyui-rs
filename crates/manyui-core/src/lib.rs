@@ -3,6 +3,7 @@
 //! This prototype does not execute the chosen intent or handle secrets.
 
 mod collections;
+mod direction;
 mod document;
 mod drawing;
 mod entry;
@@ -18,6 +19,7 @@ pub use collections::{
     Window, ITEM_ID_BYTES, MAX_TILES, TILE_GRID, TONE_CATEGORIES, WINDOW_ROWS,
 };
 
+pub use direction::{text_direction, Direction, MAX_LANG_BYTES};
 pub use document::{
     elapsed_text, elapsed_text_with, filter_text, filter_text_with, link_text, pager_text,
     progress_amount, secret_entry_spoken, secret_entry_text, secret_entry_text_with, status_text,
@@ -49,7 +51,8 @@ pub use on_screen::{
     PrivateView, QR_QUIET_ZONE,
 };
 pub use untrusted::{
-    escape_untrusted, is_escaped_in_untrusted, whole_escapes, UNTRUSTED_UNICODE_VERSION,
+    escape_controls, escape_untrusted, is_escaped_control, is_escaped_in_untrusted, whole_escapes,
+    UNTRUSTED_UNICODE_VERSION,
 };
 
 use std::collections::HashSet;

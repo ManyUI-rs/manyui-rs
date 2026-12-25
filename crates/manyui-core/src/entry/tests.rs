@@ -99,24 +99,68 @@ fn each_problem_is_named() {
             }
         }
     };
+    // Since MUI-057 an entry's texts hold any character: controls, line
+    // breaks, bidirectional formatting characters and right-to-left
+    // letters are accepted, and renderers draw controls escaped.
+    use EntryProblem as P;
     for (field, expected) in [
-        ("label-empty", EntryProblem::Label),
-        ("label-line", EntryProblem::Label),
-        ("label-long", EntryProblem::Label),
-        ("value-line", EntryProblem::Value),
-        ("value-bidi", EntryProblem::Value),
-        ("value-separator", EntryProblem::Value),
-        ("value-rtl", EntryProblem::Direction),
-        ("too-long", EntryProblem::TooLong),
-        ("max-zero", EntryProblem::MaxLength),
-        ("max-high", EntryProblem::MaxLength),
-        ("caret-beyond", EntryProblem::Caret),
-        ("caret-inside", EntryProblem::Caret),
-        ("error-empty", EntryProblem::Error),
-        ("error-line", EntryProblem::Error),
+        ("label-empty", Some(P::Label)),
+        ("label-line", None),
+        ("label-long", Some(P::Label)),
+        ("value-line", None),
+        ("value-bidi", None),
+        ("value-separator", None),
+        ("value-rtl", None),
+        ("too-long", Some(P::TooLong)),
+        ("max-zero", Some(P::MaxLength)),
+        ("max-high", Some(P::MaxLength)),
+        ("caret-beyond", Some(P::Caret)),
+        ("caret-inside", Some(P::Caret)),
+        ("error-empty", Some(P::Error)),
+        ("error-line", None),
     ] {
-        assert_eq!(with(&set(field)), Some(expected), "{field}");
+        assert_eq!(with(&set(field)), expected, "{field}");
     }
+}
+
+#[test]
+fn right_to_left_entries_are_accepted() {
+    // Hebrew and Arabic, with a caret on each cluster boundary (UT-06).
+    let hebrew = "\u{5E9}\u{5DC}\u{5D5}\u{5DD}";
+    for caret in 0..=4 {
+        assert_eq!(problem(entry(hebrew, caret)), None, "{caret}");
+    }
+    // Arabic with a combining mark (fatha): one cluster of two scalars.
+    let arabic = "\u{645}\u{64E}\u{631}\u{62D}\u{628}\u{627}";
+    assert_eq!(entry_boundaries(arabic), vec![0, 2, 3, 4, 5, 6]);
+    assert_eq!(problem(entry(arabic, 2)), None);
+    assert_eq!(problem(entry(arabic, 1)), Some(EntryProblem::Caret));
+    // Mixed directions, a mark and an embedding left open.
+    assert_eq!(
+        problem(entry("disk \u{5D0}\u{5D1} 2\u{200F}\u{202B}x", 3)),
+        None
+    );
+    let mut widget = entry(hebrew, 4);
+    if let Widget::TextEntry { label, error, .. } = &mut widget {
+        *label = "\u{5E9}\u{5DD}".into();
+        *error = Some("\u{627}\u{644}\u{627}".into());
+    }
+    let document = document(widget).unwrap();
+    // Typed right-to-left text and marks are accepted edits.
+    for text in ["\u{5D0}", "\u{627}\u{644}", "\u{200F}", "\u{202E}"] {
+        assert_eq!(
+            document.check_entry_intent(&intent(Some(4), TextEdit::Insert(text.into()))),
+            Ok(()),
+            "{text:?}"
+        );
+    }
+    // The caret stays logical: Left goes to the previous cluster in the
+    // value's order, whatever its direction.
+    let applied = TextEdit::Caret(CaretMove::Left).apply(hebrew, 4, 63);
+    assert_eq!(applied.caret, 3);
+    let applied = TextEdit::Insert("\u{5D0}".into()).apply(hebrew, 0, 63);
+    assert_eq!(applied.value, "\u{5D0}\u{5E9}\u{5DC}\u{5D5}\u{5DD}");
+    assert_eq!(applied.caret, 1);
 }
 
 #[test]
@@ -232,14 +276,15 @@ fn edits_are_checked() {
         (TextEdit::Insert(String::new()), IntentError::InvalidText),
         (TextEdit::Insert("a\nb".into()), IntentError::InvalidText),
         (
-            TextEdit::Insert("\u{202E}".into()),
+            TextEdit::Insert("a\u{2028}b".into()),
             IntentError::InvalidText,
         ),
+        (TextEdit::Insert("\u{7}".into()), IntentError::InvalidText),
+        (TextEdit::Insert("\u{85}".into()), IntentError::InvalidText),
         (
             TextEdit::Insert("a".repeat(MAX_INSERT_BYTES + 1)),
             IntentError::InvalidText,
         ),
-        (TextEdit::Insert("\u{627}".into()), IntentError::Direction),
         (TextEdit::Caret(CaretMove::To(1)), IntentError::InvalidCaret),
         (TextEdit::Caret(CaretMove::To(3)), IntentError::InvalidCaret),
     ] {

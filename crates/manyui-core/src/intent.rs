@@ -80,10 +80,10 @@ pub enum IntentError {
     /// An edit of a text entry that is disabled (MUI-048).
     Disabled,
     /// An insert that is empty, longer than [`crate::MAX_INSERT_BYTES`], or
-    /// holds a control or bidirectional control character.
+    /// holds a control, line or paragraph separator.
     InvalidText,
-    /// An insert holding a right-to-left character, which this stage does
-    /// not draw.
+    /// No longer produced since MUI-057: an insert may hold right-to-left
+    /// text (UT-06). Kept so that matches on it still build.
     Direction,
     /// A caret position beyond the value or inside a grapheme cluster.
     InvalidCaret,

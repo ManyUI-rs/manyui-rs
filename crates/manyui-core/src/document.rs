@@ -10,7 +10,7 @@ use crate::entry::{check_entry, EntryProblem};
 use crate::instrument::{
     check_instrument, InstrumentKind, InstrumentProblem, Parts, Range, Totals, TraitValue,
 };
-use crate::{Choice, Screen};
+use crate::{direction::valid_lang, Choice, Direction, Screen};
 
 /// A public display value. Absence and an unknown value are distinct.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -360,8 +360,9 @@ pub enum Widget {
         /// [`crate::MAX_ENTRY_TEXT_BYTES`].
         label: String,
         /// The host's public value: at most `max_length` scalar values and
-        /// [`crate::MAX_ENTRY_BYTES`] bytes, one line, no control,
-        /// bidirectional control or right-to-left character.
+        /// [`crate::MAX_ENTRY_BYTES`] bytes. Any character, right-to-left
+        /// text included (MUI-057); a control or line break in it is drawn
+        /// escaped ([`crate::escape_controls`]), so it stays one line.
         value: String,
         /// The caret, in scalar values, on a grapheme-cluster boundary of
         /// `value` ([`crate::entry_boundaries`]).
@@ -747,6 +748,20 @@ pub enum DocumentError {
     /// The footer holds a text entry beside another entry, text or secret
     /// (MUI-048). Secret entries without a text entry are not limited.
     EntriesInFooter,
+    /// A document's language is not a BCP 47 tag by syntax
+    /// ([`Document::with_lang`], MUI-057).
+    InvalidLang,
+    /// A literal mark names no widget of the body, or a slot
+    /// ([`Document::with_literal`], MUI-057).
+    LiteralWidget {
+        widget: String,
+    },
+    /// A literal column names no column of a tree or table of the body
+    /// ([`Document::with_literal_column`], MUI-057).
+    LiteralColumn {
+        widget: String,
+        column: usize,
+    },
 }
 
 /// Host IDs in an error are public (MUI-018) but up to 8 KiB: `Debug`
@@ -825,6 +840,16 @@ impl std::fmt::Debug for DocumentError {
                 .field("problem", problem)
                 .finish(),
             Self::EntriesInFooter => f.write_str("EntriesInFooter"),
+            Self::InvalidLang => f.write_str("InvalidLang"),
+            Self::LiteralWidget { widget } => f
+                .debug_struct("LiteralWidget")
+                .field("widget", &ShortId(widget))
+                .finish(),
+            Self::LiteralColumn { widget, column } => f
+                .debug_struct("LiteralColumn")
+                .field("widget", &ShortId(widget))
+                .field("column", column)
+                .finish(),
         }
     }
 }
@@ -850,11 +875,19 @@ pub struct Document {
     ok: bool,
     /// Escape goes back on this screen (MUI-052).
     back: bool,
+    /// The screen's base direction, when the document sets one (MUI-057).
+    dir: Option<Direction>,
+    /// The screen's language, a BCP 47 tag, when the document sets one.
+    lang: Option<String>,
+    /// Widgets whose text is literal (MUI-057, UT-13), in the order marked.
+    literal: Vec<String>,
+    /// Literal columns: tree or table ID and column, in the order marked.
+    literal_columns: Vec<(String, usize)>,
 }
 
-/// As derived, with the revision, the untrusted columns and the actions only
-/// when there are some, so that a document without them prints as before
-/// they existed.
+/// As derived, with the revision, the untrusted columns, the actions and
+/// every later member only when set, so that a document without them prints
+/// as before they existed.
 impl std::fmt::Debug for Document {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut out = f.debug_struct("Document");
@@ -876,6 +909,18 @@ impl std::fmt::Debug for Document {
         }
         if self.back {
             out.field("back", &self.back);
+        }
+        if let Some(dir) = &self.dir {
+            out.field("dir", dir);
+        }
+        if let Some(lang) = &self.lang {
+            out.field("lang", lang);
+        }
+        if !self.literal.is_empty() {
+            out.field("literal", &self.literal);
+        }
+        if !self.literal_columns.is_empty() {
+            out.field("literal_columns", &self.literal_columns);
         }
         out.finish()
     }
@@ -905,6 +950,10 @@ impl Document {
             actions: Vec::new(),
             ok: false,
             back: false,
+            dir: None,
+            lang: None,
+            literal: Vec::new(),
+            literal_columns: Vec::new(),
         })
     }
 
@@ -917,18 +966,7 @@ impl Document {
         widget: &str,
         column: usize,
     ) -> Result<Self, DocumentError> {
-        let columns = self
-            .entries()
-            .into_iter()
-            .find_map(|entry| match entry.widget {
-                Widget::Tree { id, columns, .. } | Widget::Table { id, columns, .. }
-                    if id == widget =>
-                {
-                    Some(columns.len())
-                }
-                _ => None,
-            });
-        if !columns.is_some_and(|count| column < count) {
+        if !self.has_column(widget, column) {
             return Err(DocumentError::UntrustedColumn {
                 widget: widget.to_owned(),
                 column,
@@ -1021,6 +1059,132 @@ impl Document {
     /// Whether Escape goes back on this screen.
     pub fn has_back(&self) -> bool {
         self.back
+    }
+
+    /// Set the screen's base direction (MUI-057, UT-03): the direction of
+    /// its layout, and of each text field without a strong character
+    /// ([`Self::text_direction`]). Without it, the base direction is
+    /// [`Direction::Ltr`].
+    pub fn with_dir(mut self, dir: Direction) -> Self {
+        self.dir = Some(dir);
+        self
+    }
+
+    /// The base direction the document sets, if any.
+    pub fn dir(&self) -> Option<Direction> {
+        self.dir
+    }
+
+    /// The screen's base direction: the one set, else [`Direction::Ltr`].
+    pub fn base_direction(&self) -> Direction {
+        self.dir.unwrap_or_default()
+    }
+
+    /// The direction of one text field of this screen, by the first-strong
+    /// rule within the field, else the base direction
+    /// ([`crate::text_direction`], UT-05).
+    pub fn text_direction(&self, text: &str) -> Direction {
+        crate::text_direction(text, self.base_direction())
+    }
+
+    /// Set the screen's language (MUI-057, UT-04), a BCP 47 tag such as
+    /// `ar`, `he-IL` or `zh-Hant-TW`, for shaping, hyphenation and speech.
+    /// Only its syntax is checked: subtags of 1 to 8 ASCII letters or
+    /// digits, the first of letters, joined by hyphens, at most
+    /// [`crate::MAX_LANG_BYTES`] in all; else [`DocumentError::InvalidLang`].
+    /// Without it, renderers use their own default.
+    pub fn with_lang(mut self, lang: &str) -> Result<Self, DocumentError> {
+        if !valid_lang(lang) {
+            return Err(DocumentError::InvalidLang);
+        }
+        self.lang = Some(lang.to_owned());
+        Ok(self)
+    }
+
+    /// The screen's language, if the document sets one.
+    pub fn lang(&self) -> Option<&str> {
+        self.lang.as_deref()
+    }
+
+    /// Mark the widget `widget` of the body as literal (MUI-057, UT-13):
+    /// every renderer shows the bidirectional formatting characters and
+    /// controls of its text visibly, as [`crate::escape_untrusted`] writes
+    /// them, and never applies them. A host marks the text that names the
+    /// object of a destructive or irreversible confirmation, such as a
+    /// disk's model and serial given by the device, so that an override
+    /// cannot disguise it. Any widget of the body but a slot; for a tree or
+    /// table, every header and cell. Marking a widget twice changes nothing.
+    /// A renderer never guesses which text is literal.
+    pub fn with_literal(mut self, widget: &str) -> Result<Self, DocumentError> {
+        let named = |entry: Entry<'_>| {
+            entry.widget.id() == widget && !matches!(entry.widget, Widget::Slot { .. })
+        };
+        if !self.entries().into_iter().any(named) {
+            return Err(DocumentError::LiteralWidget {
+                widget: widget.to_owned(),
+            });
+        }
+        if !self.literal.iter().any(|id| id == widget) {
+            self.literal.push(widget.to_owned());
+        }
+        Ok(self)
+    }
+
+    /// Whether the widget `widget` is marked literal as a whole.
+    pub fn is_literal(&self, widget: &str) -> bool {
+        self.literal.iter().any(|id| id == widget)
+    }
+
+    /// The widgets marked literal as a whole, in the order marked.
+    pub fn literals(&self) -> &[String] {
+        &self.literal
+    }
+
+    /// Mark column `column` of the tree or table `widget` of the body as
+    /// literal (MUI-057, UT-13): its cells are shown as for
+    /// [`Self::with_literal`]. Marking a column twice changes nothing.
+    pub fn with_literal_column(
+        mut self,
+        widget: &str,
+        column: usize,
+    ) -> Result<Self, DocumentError> {
+        if !self.has_column(widget, column) {
+            return Err(DocumentError::LiteralColumn {
+                widget: widget.to_owned(),
+                column,
+            });
+        }
+        if !is_marked(&self.literal_columns, widget, column) {
+            self.literal_columns.push((widget.to_owned(), column));
+        }
+        Ok(self)
+    }
+
+    /// Whether the cells of column `column` of the tree or table `widget`
+    /// are literal: the column is marked, or the whole widget is.
+    pub fn is_literal_column(&self, widget: &str, column: usize) -> bool {
+        self.is_literal(widget) || is_marked(&self.literal_columns, widget, column)
+    }
+
+    /// The columns marked literal, in the order marked; a widget marked as
+    /// a whole is in [`Self::literals`] instead.
+    pub fn literal_columns(&self) -> &[(String, usize)] {
+        &self.literal_columns
+    }
+
+    /// Whether `widget` is a tree or table of the body with column `column`.
+    fn has_column(&self, widget: &str, column: usize) -> bool {
+        self.entries()
+            .into_iter()
+            .find_map(|entry| match entry.widget {
+                Widget::Tree { id, columns, .. } | Widget::Table { id, columns, .. }
+                    if id == widget =>
+                {
+                    Some(columns.len())
+                }
+                _ => None,
+            })
+            .is_some_and(|count| column < count)
     }
 
     /// Mark this document as revision `revision` of a screen that changes
@@ -1206,6 +1370,13 @@ impl Document {
                 .collect(),
         }
     }
+}
+
+/// Whether `marks` holds column `column` of `widget`.
+fn is_marked(marks: &[(String, usize)], widget: &str, column: usize) -> bool {
+    marks
+        .iter()
+        .any(|(id, marked)| id == widget && *marked == column)
 }
 
 fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), DocumentError> {
@@ -2313,5 +2484,189 @@ mod instrument_tests {
             problem: InstrumentProblem::Mode,
         };
         assert!(format!("{error:?}").len() < 400);
+    }
+}
+
+#[cfg(test)]
+mod unicode_text_tests {
+    use super::*;
+    use crate::{escape_controls, escape_untrusted, Align};
+
+    fn text(id: &str, text: &str) -> Widget {
+        Widget::Text {
+            id: id.into(),
+            text: text.into(),
+        }
+    }
+
+    fn disks() -> Widget {
+        Widget::Table {
+            id: "disks".into(),
+            columns: vec![
+                Column {
+                    header: "Model".into(),
+                    align: Align::Start,
+                },
+                Column {
+                    header: "Size".into(),
+                    align: Align::End,
+                },
+            ],
+            sort: None,
+            rows: vec![TableRow {
+                id: "sda".into(),
+                cells: vec!["Disk\u{202E}txt.exe".into(), "1 TB".into()],
+            }],
+            window: None,
+            focused: None,
+        }
+    }
+
+    fn page() -> Document {
+        let root = Widget::Group {
+            id: "g".into(),
+            label: String::new(),
+            children: vec![
+                text("intro", "Erase this disk?"),
+                disks(),
+                Widget::Slot { id: "key".into() },
+            ],
+        };
+        Document::new("erase".into(), "Erase".into(), root).unwrap()
+    }
+
+    #[test]
+    fn every_script_control_and_bidi_character_is_public_text() {
+        // UT-01, UT-02: right-to-left letters, numbers, marks, wide and
+        // emoji characters, bidirectional formatting characters, C0 and C1
+        // controls, line and paragraph separators.
+        let all = "\u{5E9}\u{5DC}\u{5D5}\u{5DD} \u{627}\u{644}\u{633}\u{644}\u{627}\u{645} \
+                   \u{661}\u{662} 12 e\u{301} 日本 🙂 \u{61C}\u{200E}\u{200F}\u{202A}\u{202B}\
+                   \u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069} \u{0}\u{7}\u{1B}[2J\
+                   \u{7F}\u{85}\u{9F}\u{2028}\u{2029}\n";
+        let root = Widget::Group {
+            id: "g".into(),
+            label: all.into(),
+            children: vec![
+                text("t", all),
+                Widget::Field {
+                    id: "f".into(),
+                    label: all.into(),
+                    value: FieldValue::Known(all.into()),
+                },
+                Widget::Choice(Choice {
+                    id: "c".into(),
+                    label: all.into(),
+                    enabled: true,
+                }),
+            ],
+        };
+        let document = Document::new("s".into(), all.into(), root).unwrap();
+        assert_eq!(document.title(), all);
+        // Every control is drawn escaped; nothing else changes.
+        let drawn = escape_controls(all);
+        assert!(!drawn.chars().any(crate::is_escaped_control), "{drawn}");
+        assert!(drawn.contains("\u{202E}") && drawn.contains("\u{5E9}"));
+        assert!(drawn.contains("<NUL><U+0007><ESC>[2J<DEL><U+0085><U+009F><U+2028><U+2029><LF>"));
+    }
+
+    #[test]
+    fn dir_and_lang_are_absent_by_default_and_shown_only_when_set() {
+        let plain = Document::new("s".into(), "T".into(), text("t", "x")).unwrap();
+        assert_eq!(plain.dir(), None);
+        assert_eq!(plain.base_direction(), Direction::Ltr);
+        assert_eq!(plain.lang(), None);
+        let debug = format!("{plain:?}");
+        assert!(!debug.contains("dir") && !debug.contains("lang"), "{debug}");
+        let arabic = plain
+            .clone()
+            .with_dir(Direction::Rtl)
+            .with_lang("ar-EG")
+            .unwrap();
+        assert_eq!(arabic.dir(), Some(Direction::Rtl));
+        assert_eq!(arabic.base_direction(), Direction::Rtl);
+        assert_eq!(arabic.lang(), Some("ar-EG"));
+        assert_ne!(arabic, plain);
+        assert!(format!("{arabic:?}").ends_with(r#"dir: Rtl, lang: "ar-EG" }"#));
+        // Set to ltr is not the same document as unset: it encodes apart.
+        assert_ne!(plain.clone().with_dir(Direction::Ltr), plain);
+        let long = "a".repeat(36);
+        for bad in ["", "ar_EG", "a\u{202E}r", "toolongsub", long.as_str()] {
+            assert_eq!(
+                plain.clone().with_lang(bad),
+                Err(DocumentError::InvalidLang),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_field_takes_its_first_strong_direction_else_the_base_one() {
+        let ltr = Document::new("s".into(), "T".into(), text("t", "x")).unwrap();
+        let rtl = ltr.clone().with_dir(Direction::Rtl);
+        assert_eq!(ltr.text_direction("\u{5E9}\u{5DC}\u{5D5}\u{5DD}"), Direction::Rtl);
+        assert_eq!(rtl.text_direction("Disk 1"), Direction::Ltr);
+        assert_eq!(ltr.text_direction("42"), Direction::Ltr);
+        assert_eq!(rtl.text_direction("42"), Direction::Rtl);
+    }
+
+    #[test]
+    fn literal_marks_name_widgets_and_columns_of_the_body() {
+        let plain = page();
+        assert!(!format!("{plain:?}").contains("literal"));
+        assert!(!plain.is_literal("disks"));
+        assert!(!plain.is_literal_column("disks", 0));
+        let marked = plain
+            .clone()
+            .with_literal("intro")
+            .unwrap()
+            .with_literal_column("disks", 0)
+            .unwrap();
+        assert!(marked.is_literal("intro"));
+        assert!(!marked.is_literal("disks"));
+        assert!(marked.is_literal_column("disks", 0));
+        assert!(!marked.is_literal_column("disks", 1));
+        assert_eq!(marked.literals(), ["intro".to_owned()]);
+        assert_eq!(marked.literal_columns(), [("disks".to_owned(), 0)]);
+        assert_ne!(marked, plain);
+        let debug = format!("{marked:?}");
+        assert!(debug.ends_with(r#"literal: ["intro"], literal_columns: [("disks", 0)] }"#));
+        // Marking twice changes nothing.
+        let again = marked
+            .clone()
+            .with_literal("intro")
+            .unwrap()
+            .with_literal_column("disks", 0)
+            .unwrap();
+        assert_eq!(again, marked);
+        // A whole tree or table: every column is literal.
+        let whole = plain.clone().with_literal("disks").unwrap();
+        assert!(whole.is_literal_column("disks", 1));
+        assert!(whole.literal_columns().is_empty());
+        // What a renderer shows of a literal cell: the override, visibly.
+        assert_eq!(escape_untrusted("Disk\u{202E}txt.exe"), "Disk<U+202E>txt.exe");
+        // Only widgets and columns of the body, never a slot.
+        for widget in ["nothing", "key"] {
+            assert_eq!(
+                plain.clone().with_literal(widget),
+                Err(DocumentError::LiteralWidget {
+                    widget: widget.into()
+                })
+            );
+        }
+        for (widget, column) in [("disks", 2), ("intro", 0), ("nothing", 0)] {
+            assert_eq!(
+                plain.clone().with_literal_column(widget, column),
+                Err(DocumentError::LiteralColumn {
+                    widget: widget.into(),
+                    column
+                })
+            );
+        }
+        let footer = Document::new("s".into(), "T".into(), text("t", "x"))
+            .unwrap()
+            .with_footer(vec![text("hint", "Enter")])
+            .unwrap();
+        assert!(footer.with_literal("hint").is_err());
     }
 }
