@@ -648,6 +648,15 @@ pub(crate) fn rows<'a>(
                     None,
                     RowKind::Normal,
                 ),
+                // The host's text equivalent, never the traits (MUI-056).
+                Widget::Instrument { name, text, .. } => (
+                    format!(
+                        "{indent}{}",
+                        manyui_core::instrument_text(labels, name, text)
+                    ),
+                    None,
+                    RowKind::Normal,
+                ),
                 Widget::Group { label, .. } => (format!("{indent}{label}"), None, RowKind::Normal),
                 Widget::Text { text, .. } => (format!("{indent}{text}"), None, RowKind::Normal),
                 // Exactly as a text holding the same characters (MUI-047).

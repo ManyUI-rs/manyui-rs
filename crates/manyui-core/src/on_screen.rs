@@ -55,6 +55,9 @@ pub enum OnScreenError {
     /// The document holds a drawing area (MUI-055), which is never in a
     /// private view; names the area's public widget ID.
     DrawingInPrivateView { widget: String },
+    /// The document holds an instrument (MUI-056), which is never in a
+    /// private view; names the instrument's public widget ID.
+    InstrumentInPrivateView { widget: String },
 }
 
 impl OnScreen {
@@ -170,6 +173,16 @@ impl PrivateView {
             .find(|entry| matches!(entry.widget, Widget::Drawing { .. }));
         if let Some(entry) = drawing {
             return Err(OnScreenError::DrawingInPrivateView {
+                widget: entry.widget.id().to_owned(),
+            });
+        }
+        let instrument = document
+            .entries()
+            .into_iter()
+            .chain(document.footer_entries())
+            .find(|entry| matches!(entry.widget, Widget::Instrument { .. }));
+        if let Some(entry) = instrument {
+            return Err(OnScreenError::InstrumentInPrivateView {
                 widget: entry.widget.id().to_owned(),
             });
         }
@@ -364,6 +377,37 @@ mod tests {
             PrivateView::new(doc, vec![("key".into(), OnScreen::text(MARKER.into()))]).unwrap_err(),
             OnScreenError::DrawingInPrivateView {
                 widget: "area".into()
+            }
+        );
+    }
+
+    #[test]
+    fn an_instrument_is_never_in_a_private_view() {
+        let doc = Document::new(
+            "pump".into(),
+            "Pump".into(),
+            Widget::Group {
+                id: "body".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Slot { id: "key".into() },
+                    Widget::Instrument {
+                        id: "led".into(),
+                        kind: crate::InstrumentKind::Led,
+                        name: "Running".into(),
+                        text: "On".into(),
+                        display: None,
+                        ranges: Vec::new(),
+                        traits: Vec::new(),
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            PrivateView::new(doc, vec![("key".into(), OnScreen::text(MARKER.into()))]).unwrap_err(),
+            OnScreenError::InstrumentInPrivateView {
+                widget: "led".into()
             }
         );
     }

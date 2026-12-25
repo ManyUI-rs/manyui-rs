@@ -340,6 +340,15 @@ fn lay_out<'v>(
                 false,
                 &mut lines,
             ),
+            // The host's text equivalent, never the traits (MUI-056).
+            Widget::Instrument { name, text, .. } => push(
+                format!(
+                    "{indent}{}",
+                    manyui_core::instrument_text(labels, single(name)?, single(text)?)
+                ),
+                false,
+                &mut lines,
+            ),
             Widget::Progress {
                 label,
                 done,
@@ -1796,6 +1805,81 @@ mod drawing_tests {
         for strokes in [Vec::new(), vec![stroke; 3]] {
             assert_eq!(
                 render_document_with_labels(&as_drawing(strokes), &labels).unwrap(),
+                expected
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod instrument_tests {
+    use super::*;
+    use manyui_core::{
+        instrument_text, Choice, InstrumentKind, Labels, NonFinite, Range, RangeRole, TraitValue,
+    };
+
+    fn screen(widget: Widget) -> Document {
+        Document::new(
+            "plant".into(),
+            "Plant".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: String::new(),
+                children: vec![
+                    widget,
+                    Widget::Choice(Choice {
+                        id: "done".into(),
+                        label: "Done".into(),
+                        enabled: true,
+                    }),
+                ],
+            },
+        )
+        .unwrap()
+    }
+
+    /// MUI-056: line mode prints the text equivalent, exactly as a text
+    /// holding it, and nothing of the traits.
+    #[test]
+    fn an_instrument_prints_its_text_equivalent_only() {
+        let labels = Labels {
+            separator: " => ",
+            ..Labels::english()
+        };
+        let as_instrument = |traits: Vec<(String, TraitValue)>, display: Option<String>| {
+            screen(Widget::Instrument {
+                id: "p".into(),
+                kind: InstrumentKind::Gauge,
+                name: "Inlet pressure".into(),
+                text: "Sensor fault".into(),
+                display,
+                ranges: vec![Range {
+                    from: 8.0,
+                    to: 10.0,
+                    role: RangeRole::Alarm,
+                }],
+                traits,
+            })
+        };
+        let as_text = screen(Widget::Text {
+            id: "p".into(),
+            text: instrument_text(&labels, "Inlet pressure", "Sensor fault"),
+        });
+        let expected = render_document_with_labels(&as_text, &labels).unwrap();
+        assert!(
+            expected.contains("Inlet pressure => Sensor fault"),
+            "{expected}"
+        );
+        let nan = vec![
+            ("value".to_owned(), TraitValue::NonFinite(NonFinite::Nan)),
+            ("unit".to_owned(), TraitValue::Text("bar".into())),
+        ];
+        for doc in [
+            as_instrument(Vec::new(), None),
+            as_instrument(nan, Some("Fault".into())),
+        ] {
+            assert_eq!(
+                render_document_with_labels(&doc, &labels).unwrap(),
                 expected
             );
         }

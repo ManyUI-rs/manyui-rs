@@ -921,3 +921,286 @@ mod drawing {
         assert_eq!(refused(&too_many).code(), "drawing.too-many-strokes");
     }
 }
+
+mod instrument {
+    use super::*;
+    use manyui_core::{
+        InstrumentKind, NonFinite, Range, RangeRole, TraitValue, MAX_INSTRUMENT_RANGES,
+        MAX_INSTRUMENT_TRAITS,
+    };
+
+    fn plant() -> Document {
+        let gauge = Widget::Instrument {
+            id: "p".into(),
+            kind: InstrumentKind::Gauge,
+            name: "Inlet pressure".into(),
+            text: "Sensor fault".into(),
+            display: Some("Fault".into()),
+            ranges: vec![
+                Range {
+                    from: 0.0,
+                    to: 8.0,
+                    role: RangeRole::Normal,
+                },
+                Range {
+                    from: 8.0,
+                    to: 10.0,
+                    role: RangeRole::Alarm,
+                },
+            ],
+            // Not in alphabetical order: the order is kept both ways.
+            traits: vec![
+                ("value".into(), TraitValue::NonFinite(NonFinite::Nan)),
+                ("unit".into(), TraitValue::Text("bar".into())),
+                ("max".into(), TraitValue::Number(10.0)),
+                ("hihi".into(), TraitValue::Null),
+                ("mode".into(), TraitValue::Text("indicator".into())),
+                ("animate".into(), TraitValue::Bool(false)),
+            ],
+        };
+        let bars = Widget::Instrument {
+            id: "bars".into(),
+            kind: InstrumentKind::Bargraph,
+            name: "Cells".into(),
+            text: "3 cells, 1 below range".into(),
+            display: Some("Cell 3 below range".into()),
+            ranges: Vec::new(),
+            traits: vec![
+                (
+                    "value".into(),
+                    TraitValue::Array(vec![
+                        TraitValue::Number(1.5),
+                        TraitValue::Number(-0.25),
+                        TraitValue::NonFinite(NonFinite::NegInf),
+                    ]),
+                ),
+                (
+                    "bars".into(),
+                    TraitValue::Array(vec![
+                        TraitValue::Text("nan".into()),
+                        TraitValue::Text("B".into()),
+                        TraitValue::Text("C".into()),
+                    ]),
+                ),
+            ],
+        };
+        Document::new(
+            "plant".into(),
+            "Plant".into(),
+            Widget::Group {
+                id: "g".into(),
+                label: String::new(),
+                children: vec![gauge, bars],
+            },
+        )
+        .unwrap()
+    }
+
+    fn schema_errors(value: &Value) -> Vec<String> {
+        validator()
+            .iter_errors(value)
+            .map(|error| error.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn an_instrument_round_trips_in_order_and_matches_the_schema() {
+        let document = plant();
+        let json = encode(&document).unwrap();
+        assert_eq!(decode(&json).unwrap(), document);
+        assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+        assert!(
+            json.contains(
+                r#"{"type":"instrument","id":"p","kind":"gauge","name":"Inlet pressure","text":"Sensor fault","display":"Fault","ranges":[{"from":0,"to":8,"role":"normal"},{"from":8,"to":10,"role":"alarm"}],"traits":{"value":"nan","unit":"bar","max":10,"hihi":null,"mode":"indicator","animate":false}}"#
+            ),
+            "{json}"
+        );
+        // "nan" is a number only where the contract takes one: bar names
+        // stay text.
+        assert!(
+            json.contains(r#""traits":{"value":[1.5,-0.25,"-inf"],"bars":["nan","B","C"]}"#),
+            "{json}"
+        );
+        let value: Value = serde_json::from_str(&json).unwrap();
+        let errors = schema_errors(&value);
+        assert!(errors.is_empty(), "{errors:#?}");
+    }
+
+    #[test]
+    fn a_document_without_an_instrument_has_no_new_member() {
+        let json = encode(&everything()).unwrap();
+        assert!(!json.contains("instrument") && !json.contains("traits"));
+    }
+
+    fn gauge(traits: Value) -> Value {
+        document_with(json!({"type": "instrument", "id": "p", "kind": "gauge",
+                             "name": "Pressure", "text": "4.2 bar", "traits": traits}))
+    }
+
+    fn code_and_trait(value: &Value) -> (&'static str, Option<String>) {
+        let error = refused(value);
+        assert_eq!(error.widget_id(), Some("p"));
+        (error.code(), error.trait_name().map(str::to_owned))
+    }
+
+    #[test]
+    fn invalid_traits_are_refused_by_code_and_name() {
+        for (traits, code, name) in [
+            (json!({"needle": 1}), "instrument.trait", Some("needle")),
+            (
+                json!({"needle_color": "red"}),
+                "instrument.trait",
+                Some("needle_color"),
+            ),
+            (json!({"_kind": "gauge"}), "instrument.trait", Some("_kind")),
+            (json!({"label": "x"}), "instrument.trait", Some("label")),
+            (
+                json!({"alarm_level": "hi"}),
+                "instrument.writer",
+                Some("alarm_level"),
+            ),
+            (json!({"value": "4.2"}), "instrument.value", Some("value")),
+            (json!({"min": "nan"}), "instrument.value", Some("min")),
+            (json!({"ticks": 2.5}), "instrument.value", Some("ticks")),
+            (
+                json!({"value": {"x": 1}}),
+                "instrument.value",
+                Some("value"),
+            ),
+            (json!({"mode": "control"}), "instrument.mode", Some("mode")),
+            (json!({"value": "inf"}), "instrument.display", None),
+        ] {
+            let value = gauge(traits);
+            assert_eq!(
+                code_and_trait(&value),
+                (code, name.map(str::to_owned)),
+                "{value}"
+            );
+        }
+        // An object is refused by the schema too.
+        assert!(!validator().is_valid(&gauge(json!({"value": {"x": 1}}))));
+        let many: serde_json::Map<String, Value> = (0..=MAX_INSTRUMENT_TRAITS)
+            .map(|index| (format!("t{index}"), Value::Null))
+            .collect();
+        let value = gauge(Value::Object(many));
+        assert!(!validator().is_valid(&value));
+        assert_eq!(code_and_trait(&value), ("instrument.too-large", None));
+    }
+
+    #[test]
+    fn a_repeated_trait_is_refused_not_dropped() {
+        let json = r#"{"version": "manyui-document/1", "screen_id": "s", "title": "T",
+            "root": {"type": "instrument", "id": "p", "kind": "gauge", "name": "P",
+                     "text": "x", "traits": {"value": 1, "value": 2}}}"#;
+        let error = decode(json).unwrap_err();
+        assert_eq!(
+            (error.code(), error.trait_name()),
+            ("instrument.trait", Some("value"))
+        );
+    }
+
+    #[test]
+    fn kinds_ranges_and_texts_are_checked() {
+        let mut value = gauge(json!({}));
+        value["root"]["kind"] = json!("sparkline");
+        assert!(!validator().is_valid(&value));
+        assert_eq!(code_and_trait(&value), ("instrument.kind", None));
+
+        let mut value = gauge(json!({}));
+        value["root"]["ranges"] = json!([{"from": 5, "to": 1, "role": "warning"}]);
+        assert!(validator().is_valid(&value), "the order is the decoder's");
+        assert_eq!(code_and_trait(&value), ("instrument.range", None));
+
+        value["root"]["ranges"] = json!([{"from": 1, "to": 5, "role": "danger"}]);
+        assert!(!validator().is_valid(&value));
+        assert_eq!(refused(&value).code(), "json.shape");
+
+        value["root"]["ranges"] = json!(vec![
+            json!({"from": 0, "to": 1, "role": "normal"});
+            MAX_INSTRUMENT_RANGES + 1
+        ]);
+        assert!(!validator().is_valid(&value));
+        assert_eq!(code_and_trait(&value), ("instrument.too-large", None));
+
+        for (member, code) in [
+            ("name", "instrument.name"),
+            ("text", "instrument.text"),
+            ("display", "instrument.display"),
+        ] {
+            let mut value = gauge(json!({}));
+            value["root"][member] = json!("");
+            assert!(!validator().is_valid(&value), "{member}");
+            assert_eq!(code_and_trait(&value), (code, None));
+        }
+
+        let mut value = gauge(json!({}));
+        value["root"]["colour"] = json!("red");
+        assert!(!validator().is_valid(&value));
+        assert_eq!(refused(&value).code(), "json.shape");
+
+        let mut footer = document_with(json!({"type": "text", "id": "t", "text": "x"}));
+        footer["footer"] = json!([{"type": "instrument", "id": "p", "kind": "led",
+                                   "name": "P", "text": "On", "traits": {}}]);
+        assert_eq!(refused(&footer).code(), "instrument-in-footer");
+    }
+
+    #[test]
+    fn the_schema_follows_the_instrument_limits() {
+        let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+        let instrument = schema["$defs"]["widget"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|widget| widget["properties"]["type"]["const"] == "instrument")
+            .unwrap();
+        assert_eq!(
+            instrument["properties"]["traits"]["maxProperties"],
+            json!(MAX_INSTRUMENT_TRAITS)
+        );
+        assert_eq!(
+            instrument["properties"]["ranges"]["maxItems"],
+            json!(MAX_INSTRUMENT_RANGES)
+        );
+        let kinds: Vec<&str> = instrument["properties"]["kind"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|kind| kind.as_str().unwrap())
+            .collect();
+        let expected: Vec<&str> = InstrumentKind::ALL.iter().map(|kind| kind.name()).collect();
+        assert_eq!(kinds, expected);
+    }
+}
+
+#[test]
+fn whole_instrument_numbers_are_written_as_integers() {
+    // 5 and 5.0 decode alike and re-encode as 5; -0.0 keeps its sign. A
+    // range bound and a trait are checked apart, each in a valid place.
+    let encoded = |ranges: &str, traits: &str| {
+        let json = format!(
+            r#"{{"version":"manyui-document/1","screen_id":"s","title":"T","root":{{"type":"instrument","id":"p","kind":"gauge","name":"P","text":"x","ranges":[{ranges}],"traits":{{{traits}}}}}}}"#
+        );
+        encode(&decode(&json).unwrap()).unwrap()
+    };
+    let range = |from: &str| {
+        let range = format!(r#"{{"from":{from},"to":9.5,"role":"warning"}}"#);
+        encoded(&range, "")
+    };
+    let max = |number: &str| encoded("", &format!(r#""max":{number}"#));
+    assert_eq!(range("5"), range("5.0"));
+    assert!(
+        range("5").contains(r#""from":5,"to":9.5"#),
+        "{}",
+        range("5")
+    );
+    assert!(
+        range("-0.0").contains(r#""from":-0.0,"#),
+        "{}",
+        range("-0.0")
+    );
+    assert_eq!(max("5"), max("5.0"));
+    assert!(max("5").contains(r#""max":5}"#), "{}", max("5"));
+    assert!(max("-0.0").contains(r#""max":-0.0}"#), "{}", max("-0.0"));
+    let big = max("9007199254740993");
+    assert!(big.contains(r#""max":9007199254740992.0}"#), "{big}");
+}

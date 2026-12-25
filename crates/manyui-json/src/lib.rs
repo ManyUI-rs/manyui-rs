@@ -18,8 +18,9 @@
 //! that every document [`encode`] writes, [`decode`] reads back.
 use manyui_core::{
     Align, CheckState, Choice, Column, ControlProblem, Document, DocumentError, DrawingProblem,
-    FieldValue, FilterOption, LinkTarget, SecretRepeat, Shading, Sort, SortDirection, StatusTone,
-    StepState, Stroke, StrokePoint, TableRow, Tile, Tone, TreeRow, Widget, Window,
+    FieldValue, FilterOption, InstrumentKind, InstrumentProblem, LinkTarget, NonFinite, Range,
+    RangeRole, SecretRepeat, Shading, Sort, SortDirection, StatusTone, StepState, Stroke,
+    StrokePoint, TableRow, Tile, Tone, TraitValue, TreeRow, Widget, Window,
 };
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +43,7 @@ pub struct JsonError {
     code: &'static str,
     widget: Option<String>,
     item: Option<String>,
+    trait_name: Option<String>,
     position: Option<(usize, usize)>,
 }
 
@@ -51,6 +53,7 @@ impl JsonError {
             code,
             widget: None,
             item: None,
+            trait_name: None,
             position: None,
         }
     }
@@ -77,6 +80,12 @@ impl JsonError {
     /// The item concerned in a tree, table or tiles widget, when one is.
     pub fn item_id(&self) -> Option<&str> {
         self.item.as_deref()
+    }
+
+    /// The instrument trait concerned (MUI-056), when one is: a name of
+    /// the contract or the one the document gave, public as IDs are.
+    pub fn trait_name(&self) -> Option<&str> {
+        self.trait_name.as_deref()
     }
 
     /// The line and column, from 1, where malformed JSON was found.
@@ -135,6 +144,27 @@ impl From<DocumentError> for JsonError {
                 },
                 &widget,
             ),
+            DocumentError::InstrumentInFooter => Self::new("instrument-in-footer"),
+            DocumentError::InvalidInstrument { widget, problem } => {
+                let (code, trait_name) = match problem {
+                    InstrumentProblem::Kind => ("instrument.kind", None),
+                    InstrumentProblem::Name => ("instrument.name", None),
+                    InstrumentProblem::Text => ("instrument.text", None),
+                    InstrumentProblem::Display => ("instrument.display", None),
+                    InstrumentProblem::Trait { name } => ("instrument.trait", Some(name)),
+                    InstrumentProblem::Value { name } => ("instrument.value", Some(name)),
+                    InstrumentProblem::Writer { name } => ("instrument.writer", Some(name)),
+                    InstrumentProblem::Mode => ("instrument.mode", Some("mode".to_owned())),
+                    InstrumentProblem::Range => ("instrument.range", None),
+                    InstrumentProblem::TooLarge => ("instrument.too-large", None),
+                    _ => ("instrument.invalid", None),
+                };
+                Self {
+                    widget: Some(widget),
+                    trait_name,
+                    ..Self::new(code)
+                }
+            }
             DocumentError::InvalidCollection {
                 widget,
                 item,
@@ -455,6 +485,205 @@ enum WidgetJson {
         text: String,
         strokes: Vec<StrokeJson>,
     },
+    /// An instrument (MUI-056): the contract's traits, display only.
+    Instrument {
+        id: String,
+        kind: String,
+        name: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ranges: Vec<RangeJson>,
+        traits: TraitsJson,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RangeJson {
+    #[serde(serialize_with = "number")]
+    from: f64,
+    #[serde(serialize_with = "number")]
+    to: f64,
+    role: RangeRoleJson,
+}
+
+/// A number as JSON: a whole one within [`MAX_SAFE_INTEGER`] as an
+/// integer (`5`, not `5.0`), so that an instrument read back re-encodes
+/// to the same bytes whichever way a host wrote it; `-0.0` stays a float,
+/// so its sign survives (Installer's review).
+fn number<S: serde::Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+    let value = *value;
+    let whole = value.fract() == 0.0 && value.abs() <= MAX_SAFE_INTEGER as f64;
+    if whole && !(value == 0.0 && value.is_sign_negative()) {
+        serializer.serialize_i64(value as i64)
+    } else {
+        serializer.serialize_f64(value)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RangeRoleJson {
+    Normal,
+    Warning,
+    Alarm,
+}
+
+/// An instrument's traits: a JSON object read in order, each member kept,
+/// so that validation names a repeated one rather than the last silently
+/// winning.
+struct TraitsJson(Vec<(String, TraitJson)>);
+
+/// A trait's value as written: a string stays a string until the kind
+/// says whether `"nan"`, `"inf"` and `"-inf"` are numbers there. An object
+/// is read only to be refused by name (`instrument.value`).
+enum TraitJson {
+    Number(f64),
+    Text(String),
+    Bool(bool),
+    Null,
+    Array(Vec<TraitJson>),
+    Object,
+}
+
+impl Serialize for TraitsJson {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        for (name, value) in &self.0 {
+            map.serialize_entry(name, value)?;
+        }
+        map.end()
+    }
+}
+
+impl Serialize for TraitJson {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Number(value) => number(value, serializer),
+            Self::Text(text) => serializer.serialize_str(text),
+            Self::Bool(value) => serializer.serialize_bool(*value),
+            Self::Null | Self::Object => serializer.serialize_unit(),
+            Self::Array(items) => serializer.collect_seq(items),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for TraitsJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = TraitsJson;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object of traits")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<TraitsJson, A::Error> {
+                let mut traits = Vec::new();
+                while let Some(entry) = map.next_entry::<String, TraitJson>()? {
+                    traits.push(entry);
+                }
+                Ok(TraitsJson(traits))
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for TraitJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = TraitJson;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a trait value")
+            }
+            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<TraitJson, E> {
+                Ok(TraitJson::Bool(value))
+            }
+            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<TraitJson, E> {
+                Ok(TraitJson::Number(value as f64))
+            }
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<TraitJson, E> {
+                Ok(TraitJson::Number(value as f64))
+            }
+            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<TraitJson, E> {
+                Ok(TraitJson::Number(value))
+            }
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<TraitJson, E> {
+                Ok(TraitJson::Text(value.to_owned()))
+            }
+            fn visit_string<E: serde::de::Error>(self, value: String) -> Result<TraitJson, E> {
+                Ok(TraitJson::Text(value))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<TraitJson, E> {
+                Ok(TraitJson::Null)
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<TraitJson, E> {
+                Ok(TraitJson::Null)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<TraitJson, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(TraitJson::Array(items))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<TraitJson, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(TraitJson::Object)
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+/// A trait's value from JSON, for trait `name` of `kind`; `None` for an
+/// object, which no trait takes.
+fn trait_from(kind: InstrumentKind, name: &str, json: TraitJson) -> Option<TraitValue> {
+    fn convert(json: TraitJson, non_finite: bool) -> Option<TraitValue> {
+        Some(match json {
+            TraitJson::Number(value) => TraitValue::Number(value),
+            TraitJson::Text(text) => match NonFinite::from_name(&text) {
+                Some(value) if non_finite => TraitValue::NonFinite(value),
+                _ => TraitValue::Text(text),
+            },
+            TraitJson::Bool(value) => TraitValue::Bool(value),
+            TraitJson::Null => TraitValue::Null,
+            TraitJson::Array(items) => TraitValue::Array(
+                items
+                    .into_iter()
+                    .map(|item| convert(item, non_finite))
+                    .collect::<Option<_>>()?,
+            ),
+            TraitJson::Object => return None,
+        })
+    }
+    convert(json, kind.takes_non_finite(name))
+}
+
+fn trait_to(value: &TraitValue) -> TraitJson {
+    match value {
+        TraitValue::Number(value) => TraitJson::Number(*value),
+        TraitValue::NonFinite(value) => TraitJson::Text(value.name().to_owned()),
+        TraitValue::Text(text) => TraitJson::Text(text.clone()),
+        TraitValue::Bool(value) => TraitJson::Bool(*value),
+        TraitValue::Null => TraitJson::Null,
+        TraitValue::Array(items) => TraitJson::Array(items.iter().map(trait_to).collect()),
+    }
 }
 
 /// A stroke: points as `[x, y, width]`, compact since a stroke may hold
@@ -931,6 +1160,51 @@ fn widget_from(json: WidgetJson, depth: usize) -> Result<Widget, JsonError> {
                 })
                 .collect(),
         },
+        WidgetJson::Instrument {
+            id,
+            kind,
+            name,
+            text,
+            display,
+            ranges,
+            traits,
+        } => {
+            let Some(kind) = InstrumentKind::from_name(&kind) else {
+                return Err(JsonError::widget("instrument.kind", &id));
+            };
+            let traits: Vec<(String, TraitValue)> = traits
+                .0
+                .into_iter()
+                .map(|(name, json)| match trait_from(kind, &name, json) {
+                    Some(value) => Ok((name, value)),
+                    None => Err(JsonError {
+                        widget: Some(id.clone()),
+                        trait_name: Some(name),
+                        ..JsonError::new("instrument.value")
+                    }),
+                })
+                .collect::<Result<_, _>>()?;
+            Widget::Instrument {
+                id,
+                kind,
+                name,
+                text,
+                display,
+                ranges: ranges
+                    .into_iter()
+                    .map(|range| Range {
+                        from: range.from,
+                        to: range.to,
+                        role: match range.role {
+                            RangeRoleJson::Normal => RangeRole::Normal,
+                            RangeRoleJson::Warning => RangeRole::Warning,
+                            RangeRoleJson::Alarm => RangeRole::Alarm,
+                        },
+                    })
+                    .collect(),
+                traits,
+            }
+        }
     })
 }
 
@@ -1240,6 +1514,39 @@ fn widget_to(widget: &Widget, depth: usize) -> Result<WidgetJson, JsonError> {
                         .collect(),
                 })
                 .collect(),
+        },
+        Widget::Instrument {
+            id,
+            kind,
+            name,
+            text,
+            display,
+            ranges,
+            traits,
+        } => WidgetJson::Instrument {
+            id: id.clone(),
+            kind: kind.name().to_owned(),
+            name: name.clone(),
+            text: text.clone(),
+            display: display.clone(),
+            ranges: ranges
+                .iter()
+                .map(|range| RangeJson {
+                    from: range.from,
+                    to: range.to,
+                    role: match range.role {
+                        RangeRole::Normal => RangeRoleJson::Normal,
+                        RangeRole::Warning => RangeRoleJson::Warning,
+                        RangeRole::Alarm => RangeRoleJson::Alarm,
+                    },
+                })
+                .collect(),
+            traits: TraitsJson(
+                traits
+                    .iter()
+                    .map(|(name, value)| (name.clone(), trait_to(value)))
+                    .collect(),
+            ),
         },
     })
 }

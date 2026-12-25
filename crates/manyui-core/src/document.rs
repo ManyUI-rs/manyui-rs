@@ -6,6 +6,9 @@ use crate::collections::{
     TableRow, Tile, TreeRow, Window, ITEM_ID_BYTES,
 };
 use crate::drawing::{check_drawing, DrawingProblem, Stroke};
+use crate::instrument::{
+    check_instrument, InstrumentKind, InstrumentProblem, Parts, Range, Totals, TraitValue,
+};
 use crate::{Choice, Screen};
 
 /// A public display value. Absence and an unknown value are distinct.
@@ -315,6 +318,33 @@ pub enum Widget {
         /// points in all the drawing areas of a document.
         strokes: Vec<Stroke>,
     },
+    /// A widget of the anywidget-instruments industrial library, display
+    /// only (MUI-056): a gauge, a tank, a stack light, … Its traits are
+    /// checked against the library's pinned contract. Text renderers show
+    /// [`crate::instrument_text`] only; the host computes every derived
+    /// state, such as an alarm, and states it in `text`. Never in the
+    /// footer, never a choice, never in a [`crate::PrivateView`]; it takes
+    /// no key and gives no intent. A visualization, never a safety
+    /// function.
+    Instrument {
+        id: String,
+        kind: InstrumentKind,
+        /// The accessible name, such as "Inlet pressure"; not empty.
+        name: String,
+        /// Public text standing for the instrument, supplied by the host,
+        /// such as "4.2 bar, normal"; not empty.
+        text: String,
+        /// The text a graphical renderer shows in place of the value, such
+        /// as "Sensor fault"; required when `value` is or holds a
+        /// non-finite number.
+        display: Option<String>,
+        /// Ranges of the scale, by role: at most
+        /// [`crate::MAX_INSTRUMENT_RANGES`].
+        ranges: Vec<Range>,
+        /// The contract's traits, in order, each at most once: at most
+        /// [`crate::MAX_INSTRUMENT_TRAITS`].
+        traits: Vec<(String, TraitValue)>,
+    },
 }
 
 /// Which entry of a secret typed twice a [`Widget::SecretEntry`] is.
@@ -608,6 +638,7 @@ impl Widget {
             | Self::Untrusted { id, .. }
             | Self::SecretEntry { id, .. }
             | Self::Drawing { id, .. }
+            | Self::Instrument { id, .. }
             | Self::Slot { id } => id,
             Self::Choice(choice) => &choice.id,
         }
@@ -671,6 +702,13 @@ pub enum DocumentError {
     },
     /// A drawing area cannot be in the footer, which is always shown whole.
     DrawingInFooter,
+    /// An instrument is invalid (MUI-056).
+    InvalidInstrument {
+        widget: String,
+        problem: InstrumentProblem,
+    },
+    /// An instrument cannot be in the footer, which is always shown whole.
+    InstrumentInFooter,
 }
 
 /// Host IDs in an error are public (MUI-018) but up to 8 KiB: `Debug`
@@ -737,6 +775,12 @@ impl std::fmt::Debug for DocumentError {
                 .field("problem", problem)
                 .finish(),
             Self::DrawingInFooter => f.write_str("DrawingInFooter"),
+            Self::InvalidInstrument { widget, problem } => f
+                .debug_struct("InvalidInstrument")
+                .field("widget", &ShortId(widget))
+                .field("problem", problem)
+                .finish(),
+            Self::InstrumentInFooter => f.write_str("InstrumentInFooter"),
         }
     }
 }
@@ -984,6 +1028,7 @@ impl Document {
                 }
                 Widget::Untrusted { .. } => return Err(DocumentError::UntrustedInFooter),
                 Widget::Drawing { .. } => return Err(DocumentError::DrawingInFooter),
+                Widget::Instrument { .. } => return Err(DocumentError::InstrumentInFooter),
                 Widget::Group { children, .. } => pending.extend(children.iter()),
                 _ => {}
             }
@@ -1044,6 +1089,13 @@ impl Document {
             .any(|entry| matches!(entry.widget, Widget::Drawing { .. }))
     }
 
+    /// Whether the body holds a [`Widget::Instrument`] (MUI-056).
+    pub fn has_instrument(&self) -> bool {
+        self.entries()
+            .iter()
+            .any(|entry| matches!(entry.widget, Widget::Instrument { .. }))
+    }
+
     /// Visit every node in document order without depending on a UI toolkit.
     pub fn entries(&self) -> Vec<Entry<'_>> {
         let mut result = Vec::new();
@@ -1086,6 +1138,7 @@ impl Document {
                     | Widget::Untrusted { .. }
                     | Widget::SecretEntry { .. }
                     | Widget::Drawing { .. }
+                    | Widget::Instrument { .. }
                     | Widget::Slot { .. } => None,
                 })
                 .collect(),
@@ -1099,6 +1152,7 @@ fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), Docum
     let mut tiles = Vec::new();
     let mut controls = Vec::new();
     let mut points = 0;
+    let mut totals = Totals::default();
     let mut pending: Vec<&Widget> = roots.collect();
     while let Some(node) = pending.pop() {
         if node.id().is_empty() {
@@ -1199,6 +1253,30 @@ fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), Docum
                     problem,
                 }
             })?,
+            Widget::Instrument {
+                id,
+                kind,
+                name,
+                text,
+                display,
+                ranges,
+                traits,
+            } => {
+                let parts = Parts {
+                    kind: *kind,
+                    name,
+                    text,
+                    display: display.as_deref(),
+                    ranges,
+                    traits,
+                };
+                check_instrument(&parts, &mut totals).map_err(|problem| {
+                    DocumentError::InvalidInstrument {
+                        widget: id.clone(),
+                        problem,
+                    }
+                })?
+            }
             _ => {}
         }
     }
@@ -2044,5 +2122,120 @@ mod drawing_tests {
             doc.with_footer(vec![area("pad", Vec::new())]),
             Err(DocumentError::DrawingInFooter)
         );
+    }
+}
+
+#[cfg(test)]
+mod instrument_tests {
+    use super::*;
+    use crate::{NonFinite, RangeRole};
+
+    fn gauge(id: &str, traits: Vec<(String, TraitValue)>) -> Widget {
+        Widget::Instrument {
+            id: id.into(),
+            kind: InstrumentKind::Gauge,
+            name: "Inlet pressure".into(),
+            text: "4.2 bar, normal".into(),
+            display: None,
+            ranges: vec![Range {
+                from: 8.0,
+                to: 10.0,
+                role: RangeRole::Alarm,
+            }],
+            traits,
+        }
+    }
+
+    fn value(value: TraitValue) -> Vec<(String, TraitValue)> {
+        vec![("value".into(), value)]
+    }
+
+    #[test]
+    fn an_instrument_is_validated_and_never_a_choice() {
+        let ok = gauge("p", value(TraitValue::Number(4.2)));
+        let doc = Document::new("s".into(), "T".into(), ok).unwrap();
+        assert!(doc.has_instrument());
+        assert!(!doc.has_drawing());
+        assert!(doc.choice_screen().choices.is_empty());
+        let intent = crate::ItemIntent {
+            screen_id: "s".into(),
+            revision: None,
+            widget: "p".into(),
+            action: crate::ItemAction::Activate("p".into()),
+        };
+        assert_eq!(
+            doc.check_item_intent(&intent),
+            Err(crate::IntentError::UnknownWidget)
+        );
+        let nan = gauge("p", value(TraitValue::NonFinite(NonFinite::Nan)));
+        assert_eq!(
+            Document::new("s".into(), "T".into(), nan),
+            Err(DocumentError::InvalidInstrument {
+                widget: "p".into(),
+                problem: InstrumentProblem::Display
+            })
+        );
+    }
+
+    #[test]
+    fn the_number_limit_spans_the_document() {
+        let markers = |count: usize| {
+            vec![(
+                "markers".to_owned(),
+                TraitValue::Array(vec![TraitValue::Number(1.0); count]),
+            )]
+        };
+        let tank = |id: &str, count: usize| Widget::Instrument {
+            id: id.into(),
+            kind: InstrumentKind::Tank,
+            name: "Tank".into(),
+            text: "Half full".into(),
+            display: None,
+            ranges: Vec::new(),
+            traits: markers(count),
+        };
+        let root = |extra: usize| Widget::Group {
+            id: "g".into(),
+            label: String::new(),
+            children: (0..16)
+                .map(|index| tank(&format!("t{index}"), crate::MAX_INSTRUMENT_ITEMS))
+                .chain(std::iter::once(tank("last", extra)))
+                .collect(),
+        };
+        assert!(Document::new("s".into(), "T".into(), root(0)).is_ok());
+        assert!(matches!(
+            Document::new("s".into(), "T".into(), root(1)),
+            Err(DocumentError::InvalidInstrument {
+                problem: InstrumentProblem::TooLarge,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn an_instrument_is_never_in_the_footer() {
+        let doc = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Text {
+                id: "t".into(),
+                text: "x".into(),
+            },
+        )
+        .unwrap();
+        assert!(!doc.has_instrument());
+        assert_eq!(
+            doc.with_footer(vec![gauge("p", Vec::new())]),
+            Err(DocumentError::InstrumentInFooter)
+        );
+    }
+
+    #[test]
+    fn debug_shortens_the_widget_id() {
+        let error = DocumentError::InvalidInstrument {
+            widget: "w".repeat(8192),
+            problem: InstrumentProblem::Mode,
+        };
+        assert!(format!("{error:?}").len() < 400);
     }
 }
