@@ -1246,7 +1246,8 @@ fn a_link_target_is_never_assembled_from_parts() {
         );
     }
     // The whole target stays a parameter.
-    let whole = in_main("type = \"link\"\nid = \"l\"\nlabel = \"Docs\"\ntarget = { param = \"target\" }\n");
+    let whole =
+        in_main("type = \"link\"\nid = \"l\"\nlabel = \"Docs\"\ntarget = { param = \"target\" }\n");
     let template = Template::load(&whole).unwrap();
     let parameters: Vec<(&str, ParamType)> = template.parameters().collect();
     assert_eq!(
@@ -1489,7 +1490,11 @@ fn values_outside_what_a_key_takes_are_refused_by_name() {
             "align",
             "columns[0].align",
         ),
-        (bounded_but("done").integer("done", safe + 1), "done", "done"),
+        (
+            bounded_but("done").integer("done", safe + 1),
+            "done",
+            "done",
+        ),
         (bounded_but("frame").integer("frame", 256), "frame", "frame"),
         (
             bounded_but("caret").integer("caret", u64::from(u32::MAX) + 1),
@@ -1680,7 +1685,10 @@ fn the_revision_fits_a_document() {
     let template = Template::load(&minimal(&root())).unwrap();
     let safe = manyui_json::MAX_SAFE_INTEGER;
     assert_eq!(
-        template.fill(&Values::new().revision(safe)).unwrap().revision(),
+        template
+            .fill(&Values::new().revision(safe))
+            .unwrap()
+            .revision(),
         Some(safe)
     );
     assert_eq!(

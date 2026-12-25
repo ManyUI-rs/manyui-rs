@@ -263,18 +263,19 @@ impl std::fmt::Display for TemplateError {
                 write!(f, "the parameter `{name}` is given twice")
             }
             Self::RepeatedRevision => f.write_str("the revision is given twice"),
-            Self::RevisionTooLarge => write!(
-                f,
-                "the revision is over {}",
-                manyui_json::MAX_SAFE_INTEGER
-            ),
+            Self::RevisionTooLarge => {
+                write!(f, "the revision is over {}", manyui_json::MAX_SAFE_INTEGER)
+            }
             Self::UnknownParameter { name } => write!(f, "unknown parameter `{name}`"),
             Self::MissingParameter { name } => write!(f, "missing parameter `{name}`"),
             Self::ParameterType { name, expected } => {
                 write!(f, "the parameter `{name}` takes {expected}")
             }
             Self::ParameterValue { name, key } => {
-                write!(f, "the value of parameter `{name}` is not one `{key}` takes")
+                write!(
+                    f,
+                    "the value of parameter `{name}` is not one `{key}` takes"
+                )
             }
             Self::ParameterTooDeep { name } => {
                 write!(f, "the parameter `{name}` is nested too deep")
