@@ -72,6 +72,18 @@ let document = template.fill(
   trust path are embedded and loaded with `Template::embedded`, which takes
   only `&'static str`.
 
+## Known gaps
+
+Some written values are checked only by `manyui-json` and `manyui-core`
+when filling, so a wrong one loads and then makes every fill fail with
+`TemplateError::Document`, naming the widget but no parameter:
+
+- values written inside tiles, instrument traits, strokes and ranges (and
+  other written values outside the checked paths, such as a link target
+  written whole);
+- two text entries in the footer, or a text entry and a secret entry
+  there (core's footer rule, `entries-in-footer`).
+
 Not in this version: message catalogues (`{ message = "…" }` is refused),
 a compiled form, the `manyui-template check` command and the JSON Schema.
 
