@@ -1174,17 +1174,25 @@ mod instrument {
 
 #[test]
 fn whole_instrument_numbers_are_written_as_integers() {
-    // 5 and 5.0 decode alike and re-encode as 5; -0.0 keeps its sign.
-    let read = |number: &str| {
+    // 5 and 5.0 decode alike and re-encode as 5; -0.0 keeps its sign. A
+    // range bound and a trait are checked apart, each in a valid place.
+    let encoded = |ranges: &str, traits: &str| {
         let json = format!(
-            r#"{{"version":"manyui-document/1","screen_id":"s","title":"T","root":{{"type":"instrument","id":"p","kind":"gauge","name":"P","text":"x","ranges":[{{"from":{number},"to":9.5,"role":"warning"}}],"traits":{{"max":{number}}}}}}}"#
+            r#"{{"version":"manyui-document/1","screen_id":"s","title":"T","root":{{"type":"instrument","id":"p","kind":"gauge","name":"P","text":"x","ranges":[{ranges}],"traits":{{{traits}}}}}}}"#
         );
         encode(&decode(&json).unwrap()).unwrap()
     };
-    assert_eq!(read("5"), read("5.0"));
-    assert!(read("5").contains(r#""from":5,"to":9.5"#), "{}", read("5"));
-    assert!(read("5").contains(r#""max":5}"#), "{}", read("5"));
-    assert!(read("-0.0").contains(r#""max":-0.0}"#), "{}", read("-0.0"));
-    let big = read("9007199254740993");
+    let range = |from: &str| {
+        let range = format!(r#"{{"from":{from},"to":9.5,"role":"warning"}}"#);
+        encoded(&range, "")
+    };
+    let max = |number: &str| encoded("", &format!(r#""max":{number}"#));
+    assert_eq!(range("5"), range("5.0"));
+    assert!(range("5").contains(r#""from":5,"to":9.5"#), "{}", range("5"));
+    assert!(range("-0.0").contains(r#""from":-0.0,"#), "{}", range("-0.0"));
+    assert_eq!(max("5"), max("5.0"));
+    assert!(max("5").contains(r#""max":5}"#), "{}", max("5"));
+    assert!(max("-0.0").contains(r#""max":-0.0}"#), "{}", max("-0.0"));
+    let big = max("9007199254740993");
     assert!(big.contains(r#""max":9007199254740992.0}"#), "{big}");
 }
