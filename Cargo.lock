@@ -597,6 +597,8 @@ name = "manyui-cli"
 version = "0.1.0"
 dependencies = [
  "manyui-core",
+ "unicode-bidi",
+ "unicode-segmentation",
 ]
 
 [[package]]

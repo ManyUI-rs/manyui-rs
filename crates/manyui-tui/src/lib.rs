@@ -1,4 +1,16 @@
 //! Ratatui projection and toolkit-independent keyboard navigation.
+//!
+//! Public text in both directions (MUI-057): each text field is drawn as
+//! an isolate, its controls as visible escapes (`<U+0007>`) and, for
+//! literal and untrusted text, its bidirectional formatting characters too;
+//! each line is reordered to visual order with the Unicode Bidirectional
+//! Algorithm, and its bidirectional formatting characters, once applied,
+//! are never sent to the terminal ([`Presentation::terminal_bidi`] leaves
+//! the ordering to a terminal that reorders). The console profile shows
+//! each run of a right-to-left script as a placeholder such as
+//! `[Arabic, 12]`, or refuses it ([`MissingGlyphs::Refuse`]). Text shown on
+//! screen only, and every text of a private view, are still refused when
+//! they hold a control or a bidirectional formatting character (UT-15).
 mod input;
 mod paging;
 mod present;
@@ -13,7 +25,7 @@ pub use paging::{
     render_document_paged_focus, render_document_paged_with, render_private_view, tiles_size,
     PageInfo,
 };
-pub use present::{console_safe, nearest, Focus, Presentation, Theme};
+pub use present::{console_safe, nearest, Focus, MissingGlyphs, Presentation, Theme};
 pub use private::PrivateTerminal;
 
 use manyui_core::{Document, Labels, Screen, Select};
@@ -111,7 +123,9 @@ pub enum RenderError {
     FocusedChoiceTooWide,
     /// Full public document does not fit; scrolling and wrapping are not yet implemented.
     ContentDoesNotFit,
-    /// Control characters require a safe representation that is not implemented.
+    /// Control characters or bidirectional formatting characters in a
+    /// private view (UT-15), which has no safe representation for them;
+    /// public text shows them escaped or applies them (MUI-057).
     UnsupportedControl,
     /// A grapheme is wider than the available content area.
     GraphemeTooWide,
@@ -126,6 +140,9 @@ pub enum RenderError {
     /// A widget this renderer does not draw yet (a tree, table or tiles);
     /// nothing is drawn, never a partial view (MUI-010).
     UnsupportedWidget,
+    /// Text the console font cannot draw, while the presentation refuses
+    /// it rather than replacing it (`MissingGlyphs::Refuse`, UT-14a).
+    MissingGlyph,
 }
 
 /// Draw without focus. The caller owns terminal lifetime and input handling.
@@ -208,19 +225,30 @@ pub fn render_document_with_labels(
         return Err(RenderError::AreaTooSmall);
     }
     let presentation = Presentation::new(*labels);
+    // Public text, one line per row: a line feed is escaped (MUI-057).
+    let shown = present::Shown::new(document, None, &presentation, false);
     let entries = document.display_entries();
     let footer_entries = document.footer_entries();
     let focus = focused_choice.map(Focus::Choice);
     let columns = usize::from(area.width - 2);
     let untrusted = document.untrusted_columns();
-    let mut rows = present::rows(&entries, &presentation, focus, None, columns, untrusted)?;
-    rows.extend(present::rows(
+    let mut rows = present::shown_rows(
+        &entries,
+        &presentation,
+        focus,
+        None,
+        columns,
+        untrusted,
+        &shown,
+    )?;
+    rows.extend(present::shown_rows(
         &footer_entries,
         &presentation,
         focus,
         None,
         columns,
         untrusted,
+        &shown,
     )?);
     // Tiles need a paged view (`render_document_paged_focus`).
     if rows
@@ -231,29 +259,27 @@ pub fn render_document_with_labels(
     }
     let focus_index = present::focus_index(&rows, focus)?;
     if let Some(index) = focus_index {
-        if Line::from(rows[index].text.as_str()).width() > usize::from(area.width - 2) {
+        if present::drawn_width(&rows[index].text) > usize::from(area.width - 2) {
             return Err(RenderError::FocusedChoiceTooWide);
         }
     }
     let height = usize::from(area.height - 2);
     let width = usize::from(area.width - 2);
-    if document
-        .title()
-        .chars()
-        .any(|ch| ch.is_control() || manyui_core::is_bidi_control(ch))
-        || rows.iter().any(|row| {
-            row.text
-                .chars()
-                .any(|ch| ch.is_control() || manyui_core::is_bidi_control(ch))
-        })
+    let title = shown.title(document.title(), false);
+    // Escaped already: what remains is a bug, refused.
+    if title.chars().any(char::is_control)
+        || rows
+            .iter()
+            .any(|row| row.text.chars().any(char::is_control))
     {
         return Err(RenderError::UnsupportedControl);
     }
+    let title = shown.drawn(&title, 0..title.len()).into_owned();
     if rows.len() > height
-        || Line::from(document.title()).width() > width
+        || present::drawn_width(&title) > width
         || rows
             .iter()
-            .any(|row| Line::from(row.text.as_str()).width() > width)
+            .any(|row| present::drawn_width(&row.text) > width)
     {
         return Err(RenderError::ContentDoesNotFit);
     }
@@ -265,17 +291,13 @@ pub fn render_document_with_labels(
         .take(height)
         .map(|(index, row)| {
             Line::styled(
-                row.text.clone(),
+                shown.drawn(&row.text, 0..row.text.len()).into_owned(),
                 row.style(&presentation, Some(index) == focus_index),
             )
         })
         .collect();
     frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(document.title()),
-        ),
+        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(title)),
         area,
     );
     Ok(())
@@ -548,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn document_overflow_and_control_characters_are_reported() {
+    fn document_overflow_is_reported_and_controls_are_escaped() {
         let doc = Document::new(
             "screen".into(),
             "Title".into(),
@@ -588,12 +610,17 @@ mod tests {
                     render_document(frame, Rect::new(0, 0, 6, 6), &doc, None),
                     Err(RenderError::ContentDoesNotFit)
                 );
+                // One line per row here: the line feed is escaped
+                // (MUI-057).
                 assert_eq!(
                     render_document(frame, frame.area(), &unsafe_doc, None),
-                    Err(RenderError::UnsupportedControl)
+                    Ok(())
                 );
             })
             .unwrap();
+        let buffer = terminal.backend().buffer();
+        let row: String = (1..29).map(|x| buffer[(x, 1)].symbol()).collect();
+        assert_eq!(row.trim_end(), "line<LF>other");
     }
 
     #[test]
@@ -950,6 +977,26 @@ mod entry_tests {
         assert_eq!(buffer[(15, 1)].symbol(), " ");
         assert!(reversed(&buffer, 15, 1));
         assert_eq!(cursor, Position::new(15, 1));
+    }
+
+    /// MUI-057: a right-to-left value is drawn in visual order, and its
+    /// caret on its character as drawn.
+    #[test]
+    fn the_caret_stays_on_its_character_in_visual_order() {
+        let doc = screen(vec![host("\u{5E9}\u{5DC}\u{5D5}\u{5DD}", 1), ok()]);
+        let mut c = DocumentController::new(&doc);
+        let (buffer, cursor) = drawn(&doc, &mut c, 40);
+        // "Host name: " is 11 columns, then the value from right to left:
+        // its second character is the third cell.
+        assert!(
+            line(&buffer, 1).starts_with("\u{2502}Host name: \u{5DD}\u{5D5}\u{5DC}\u{5E9} "),
+            "{}",
+            line(&buffer, 1)
+        );
+        assert_eq!(buffer[(14, 1)].symbol(), "\u{5DC}");
+        assert!(reversed(&buffer, 14, 1));
+        assert!(!reversed(&buffer, 13, 1) && !reversed(&buffer, 15, 1));
+        assert_eq!(cursor, Position::new(14, 1));
     }
 
     /// A row that wraps keeps its caret on the line that holds it.

@@ -628,8 +628,9 @@ impl DocumentController {
     /// Map a crossterm key event knowing the focus (MUI-048). While a text
     /// entry has the focus, a printable character without a modifier other
     /// than Shift gives an insert (Space and letters included: they never
-    /// scroll or sort here), unless it is a control or right-to-left
-    /// character; Backspace and Delete give their edit, and Left, Right,
+    /// scroll or sort here), unless it is a control character; a
+    /// right-to-left character inserts too, since the entry is drawn in
+    /// visual order (MUI-057); Backspace and Delete give their edit, and Left, Right,
     /// Home and End move the caret. Enter, Escape, Ctrl+C, Tab and
     /// Shift+Tab, and every other key, are as [`decode_key`]. Otherwise this
     /// is [`decode_key`]. Pasting with Ctrl+V is not decoded in this stage.
@@ -646,7 +647,7 @@ impl DocumentController {
             // unmodified, so they insert; a terminal that reports AltGr as
             // Ctrl+Alt loses them here, which a later stage may relax.
             KeyCode::Char(ch) if (modifiers - KeyModifiers::SHIFT).is_empty() => {
-                if ch.is_control() || manyui_core::is_right_to_left(ch) {
+                if ch.is_control() {
                     return None;
                 }
                 TextEdit::Insert(ch.to_string())
@@ -1420,8 +1421,7 @@ mod tests {
         assert_eq!(c.focused_item(), None);
         for (key, edit) in [
             (insert("c"), TextEdit::Insert("c".into())),
-            // Accepted by the document since MUI-057; `decode_key` still
-            // gives no right-to-left key in this stage.
+            // Accepted by the document and decoded since MUI-057.
             (insert("\u{5D0}"), TextEdit::Insert("\u{5D0}".into())),
             (DocumentKey::Edit(TextEdit::Backspace), TextEdit::Backspace),
             (DocumentKey::Edit(TextEdit::Delete), TextEdit::Delete),
@@ -1636,6 +1636,9 @@ mod tests {
             ('s', KeyModifiers::NONE),
             ('G', KeyModifiers::SHIFT),
             ('\u{E9}', KeyModifiers::NONE),
+            // Right-to-left text, drawn in visual order (MUI-057).
+            ('\u{5D0}', KeyModifiers::NONE),
+            ('\u{628}', KeyModifiers::NONE),
         ] {
             assert_eq!(
                 c.decode_key(&key(KeyCode::Char(ch), modifiers)),
@@ -1665,12 +1668,8 @@ mod tests {
             c.decode_key(&key(KeyCode::Char('c'), KeyModifiers::CONTROL)),
             Some(DocumentKey::Interrupt)
         );
-        // Right-to-left text, Alt, and Ctrl+V: no paste in this stage.
-        for (ch, modifiers) in [
-            ('\u{5D0}', KeyModifiers::NONE),
-            ('j', KeyModifiers::ALT),
-            ('v', KeyModifiers::CONTROL),
-        ] {
+        // Alt, and Ctrl+V: no paste in this stage.
+        for (ch, modifiers) in [('j', KeyModifiers::ALT), ('v', KeyModifiers::CONTROL)] {
             assert_eq!(c.decode_key(&key(KeyCode::Char(ch), modifiers)), None);
         }
         // The free function is unchanged, and so is the method off the entry.
