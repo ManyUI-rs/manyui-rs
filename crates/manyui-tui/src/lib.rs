@@ -232,8 +232,15 @@ pub fn render_document_with_labels(
     let focus = focused_choice.map(Focus::Choice);
     let columns = usize::from(area.width - 2);
     let untrusted = document.untrusted_columns();
-    let mut rows =
-        present::shown_rows(&entries, &presentation, focus, None, columns, untrusted, &shown)?;
+    let mut rows = present::shown_rows(
+        &entries,
+        &presentation,
+        focus,
+        None,
+        columns,
+        untrusted,
+        &shown,
+    )?;
     rows.extend(present::shown_rows(
         &footer_entries,
         &presentation,
@@ -290,9 +297,7 @@ pub fn render_document_with_labels(
         })
         .collect();
     frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::default().borders(Borders::ALL).title(title),
-        ),
+        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(title)),
         area,
     );
     Ok(())

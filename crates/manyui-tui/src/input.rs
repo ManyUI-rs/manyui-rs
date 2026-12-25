@@ -1669,10 +1669,7 @@ mod tests {
             Some(DocumentKey::Interrupt)
         );
         // Alt, and Ctrl+V: no paste in this stage.
-        for (ch, modifiers) in [
-            ('j', KeyModifiers::ALT),
-            ('v', KeyModifiers::CONTROL),
-        ] {
+        for (ch, modifiers) in [('j', KeyModifiers::ALT), ('v', KeyModifiers::CONTROL)] {
             assert_eq!(c.decode_key(&key(KeyCode::Char(ch), modifiers)), None);
         }
         // The free function is unchanged, and so is the method off the entry.

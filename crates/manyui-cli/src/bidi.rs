@@ -217,9 +217,9 @@ pub fn prepare_marked(text: &str, field: Field, mark: usize) -> (Cow<'_, str>, u
         if at >= mark && builder.mark.is_none() {
             builder.want = true;
         }
-        let special = cluster.chars().any(|c| {
-            (c == '\n' && field.breaks) || escaped(c, &field) || is_bidi_control(c)
-        });
+        let special = cluster
+            .chars()
+            .any(|c| (c == '\n' && field.breaks) || escaped(c, &field) || is_bidi_control(c));
         if special {
             builder.flush();
             for c in cluster.chars() {
@@ -582,11 +582,8 @@ pub fn units(text: &str) -> Vec<&str> {
     let mut result = Vec::new();
     let mut rest = text;
     while !rest.is_empty() {
-        let size = atom(rest).unwrap_or_else(|| {
-            rest.graphemes(true)
-                .next()
-                .map_or(rest.len(), str::len)
-        });
+        let size =
+            atom(rest).unwrap_or_else(|| rest.graphemes(true).next().map_or(rest.len(), str::len));
         result.push(&rest[..size]);
         rest = &rest[size..];
     }
@@ -622,7 +619,10 @@ fn escape_len(text: &str) -> Option<usize> {
 
 /// Whether `inner` is a console placeholder, `[Script, n]`.
 fn is_placeholder(inner: &str) -> bool {
-    let Some(body) = inner.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) else {
+    let Some(body) = inner
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+    else {
         return false;
     };
     body.split_once(", ").is_some_and(|(script, clusters)| {
@@ -726,29 +726,8 @@ impl LabelTexts {
 
     /// The labels, borrowed.
     pub fn labels(&self) -> Labels<'_> {
-        let [
-            unknown,
-            not_provided,
-            passed,
-            failed,
-            skipped,
-            pending,
-            unavailable,
-            warning,
-            caution,
-            critical,
-            untrusted,
-            masked_field,
-            first_of_two,
-            confirmation,
-            empty,
-            character,
-            characters,
-            cleared,
-            separator,
-            ok,
-            back,
-        ] = &self.texts;
+        let [unknown, not_provided, passed, failed, skipped, pending, unavailable, warning, caution, critical, untrusted, masked_field, first_of_two, confirmation, empty, character, characters, cleared, separator, ok, back] =
+            &self.texts;
         Labels {
             unknown,
             not_provided,
@@ -873,7 +852,12 @@ mod tests {
 
     #[test]
     fn left_to_right_text_without_controls_is_borrowed_unchanged() {
-        for text in ["", "Disk 1", "Ready, \u{E9}\u{E0} \u{65E5}\u{672C} \u{1F642}", "a < b"] {
+        for text in [
+            "",
+            "Disk 1",
+            "Ready, \u{E9}\u{E0} \u{65E5}\u{672C} \u{1F642}",
+            "a < b",
+        ] {
             assert!(matches!(prepare(text, public()), Cow::Borrowed(same) if same == text));
             assert!(matches!(visual(text), Cow::Borrowed(same) if same == text));
         }
@@ -894,7 +878,10 @@ mod tests {
         assert_eq!(drawn("a\nb\r", breaks), "a\nb<CR>");
         // In a right-to-left field too, the escape reads left to right.
         let text = format!("{HEBREW}\u{7}");
-        assert_eq!(drawn(&text, public()), format!("<U+0007>{}", reversed(HEBREW)));
+        assert_eq!(
+            drawn(&text, public()),
+            format!("<U+0007>{}", reversed(HEBREW))
+        );
         for c in drawn(&text, public()).chars() {
             assert!(!c.is_control() && !is_bidi_control(c), "{c:?}");
         }
@@ -906,9 +893,15 @@ mod tests {
         // A mixed-direction file name: the Latin and the digits keep
         // their order, the Hebrew run is reversed.
         let name = format!("{HEBREW} v2.txt");
-        assert_eq!(drawn(&name, public()), format!("v2.txt {}", reversed(HEBREW)));
+        assert_eq!(
+            drawn(&name, public()),
+            format!("v2.txt {}", reversed(HEBREW))
+        );
         let name = format!("report-{ARABIC}.pdf");
-        assert_eq!(drawn(&name, public()), format!("report-{}.pdf", reversed(ARABIC)));
+        assert_eq!(
+            drawn(&name, public()),
+            format!("report-{}.pdf", reversed(ARABIC))
+        );
         // Brackets are mirrored in a right-to-left run.
         let text = format!("{HEBREW} (1)");
         assert_eq!(drawn(&text, public()), format!("(1) {}", reversed(HEBREW)));
@@ -1023,7 +1016,10 @@ mod tests {
     fn units_recognise_only_escapes_and_placeholders() {
         assert_eq!(units("a<ESC>b<<c"), ["a", "<ESC>", "b", "<<", "c"]);
         assert_eq!(units("<b> <x"), ["<", "b", ">", " ", "<", "x"]);
-        assert_eq!(units("\u{2066}[Arabic, 3]\u{2069}"), ["\u{2066}[Arabic, 3]\u{2069}"]);
+        assert_eq!(
+            units("\u{2066}[Arabic, 3]\u{2069}"),
+            ["\u{2066}[Arabic, 3]\u{2069}"]
+        );
         assert_eq!(units("\u{2066}[a b]\u{2069}").len(), 7);
     }
 }

@@ -294,7 +294,8 @@ impl<'d> Shown<'d> {
 
     /// Whether the host marks widget `id` literal (UT-13).
     pub(crate) fn literal(&self, id: &str) -> bool {
-        self.document.is_some_and(|document| document.is_literal(id))
+        self.document
+            .is_some_and(|document| document.is_literal(id))
     }
 
     fn field_of(&self, literal: bool) -> Option<bidi::Field> {
@@ -371,7 +372,10 @@ impl<'d> Shown<'d> {
     ) -> (Cow<'t, str>, Option<usize>) {
         let inside = (range.start..range.end).contains(&at);
         if !self.public() {
-            return (Cow::Borrowed(&text[range.clone()]), inside.then(|| at - range.start));
+            return (
+                Cow::Borrowed(&text[range.clone()]),
+                inside.then(|| at - range.start),
+            );
         }
         if self.terminal_bidi {
             let mut drawn = String::with_capacity(range.len());
@@ -648,7 +652,15 @@ pub(crate) fn rows<'a>(
     untrusted: &[(String, usize)],
 ) -> Result<Vec<Row<'a>>, RenderError> {
     let shown = Shown::private(presentation, true);
-    shown_rows(entries, presentation, focus, view, columns, untrusted, &shown)
+    shown_rows(
+        entries,
+        presentation,
+        focus,
+        view,
+        columns,
+        untrusted,
+        &shown,
+    )
 }
 
 /// Rows for displayed entries; `focus` only changes the marker.
@@ -677,8 +689,9 @@ pub(crate) fn shown_rows<'a>(
         Some(Focus::Choice(id)) => Some(id),
         _ => None,
     };
-    let label_texts =
-        bidi::LabelTexts::new(&presentation.labels, |text| shown.field(text, false).into_owned());
+    let label_texts = bidi::LabelTexts::new(&presentation.labels, |text| {
+        shown.field(text, false).into_owned()
+    });
     let labels = &label_texts.labels();
     let mut result = Vec::with_capacity(entries.len());
     for entry in entries {
@@ -1060,7 +1073,10 @@ pub(crate) fn shown_rows<'a>(
                         format!(
                             "{indent}{}",
                             manyui_core::filter_text_with(
-                                labels, &field(label), &options, selected.as_deref()
+                                labels,
+                                &field(label),
+                                &options,
+                                selected.as_deref()
                             )
                         ),
                         None,
@@ -1115,7 +1131,11 @@ pub(crate) fn shown_rows<'a>(
                     format!(
                         "{indent}{}",
                         manyui_core::secret_entry_text_with(
-                            labels, &field(label), *repeat, *length, *cursor
+                            labels,
+                            &field(label),
+                            *repeat,
+                            *length,
+                            *cursor
                         )
                     ),
                     None,
@@ -1128,7 +1148,12 @@ pub(crate) fn shown_rows<'a>(
                     let text = if labels.warning.is_empty() {
                         format!("{indent}{}", field(text))
                     } else {
-                        format!("{indent}{}{}{}", labels.warning, labels.separator, field(text))
+                        format!(
+                            "{indent}{}{}{}",
+                            labels.warning,
+                            labels.separator,
+                            field(text)
+                        )
                     };
                     (text, None, RowKind::Warning)
                 }
@@ -1173,7 +1198,11 @@ pub(crate) fn shown_rows<'a>(
                     format!(
                         "{indent}{}",
                         manyui_core::elapsed_text_with(
-                            labels, &field(label), *seconds, *running, *frame
+                            labels,
+                            &field(label),
+                            *seconds,
+                            *running,
+                            *frame
                         )
                     ),
                     None,

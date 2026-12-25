@@ -382,8 +382,7 @@ fn lay_out<'v>(
                 // As before MUI-057 (UT-15).
                 Some(hidden) if !printer.public => {
                     let line = format!("{indent}{lead}{part}");
-                    if !is_printable_line(part) || (options.numbered && looks_like_choice(&line))
-                    {
+                    if !is_printable_line(part) || (options.numbered && looks_like_choice(&line)) {
                         format!("{indent}{lead}{hidden}")
                     } else {
                         line
@@ -552,7 +551,11 @@ fn lay_out<'v>(
                 format!(
                     "{indent}{}",
                     manyui_core::elapsed_text_with(
-                        &printed, &text(label)?, *seconds, *running, *frame
+                        &printed,
+                        &text(label)?,
+                        *seconds,
+                        *running,
+                        *frame
                     )
                 ),
                 false,
@@ -657,7 +660,10 @@ fn lay_out<'v>(
                     format!(
                         "{indent}{}",
                         manyui_core::filter_text_with(
-                            &printed, &text(label)?, &shown, selected.as_deref()
+                            &printed,
+                            &text(label)?,
+                            &shown,
+                            selected.as_deref()
                         )
                     ),
                     false,
@@ -993,7 +999,10 @@ mod tests {
         ] {
             let text = printed(widget, &options);
             assert_eq!(text, expected);
-            assert!(!text.chars().any(|c| c.is_control() && c != '\n'), "{text:?}");
+            assert!(
+                !text.chars().any(|c| c.is_control() && c != '\n'),
+                "{text:?}"
+            );
         }
         assert!(!is_printable_line("Type S1\u{1b}[8m: "));
         assert!(!is_printable_line("\u{200B}2) Proceed"));
@@ -1427,9 +1436,11 @@ mod tests {
         );
         // The fallback is printed as any field, and can never read like a
         // row.
-        assert!(render_document_lines(&tiles("a\u{202E}bc"), &Labels::english(), &numbered())
-            .unwrap()
-            .starts_with("T\nacb\n"));
+        assert!(
+            render_document_lines(&tiles("a\u{202E}bc"), &Labels::english(), &numbered())
+                .unwrap()
+                .starts_with("T\nacb\n")
+        );
         assert_eq!(
             render_document_lines(&tiles("1) alpha"), &Labels::english(), &numbered()),
             Err(DocumentRenderError::AmbiguousChoice)
@@ -2015,10 +2026,7 @@ mod tests {
         let shown = format!("report-2-{}.pdf", reversed(HEBREW));
         assert_eq!(
             render_document(&document).unwrap(),
-            format!(
-                "T\n   Name{}Size v\n1) {shown}   1 KiB\n",
-                " ".repeat(15)
-            )
+            format!("T\n   Name{}Size v\n1) {shown}   1 KiB\n", " ".repeat(15))
         );
         // A right-to-left document: a field without a strong character
         // takes its direction (UT-05).
@@ -2084,9 +2092,11 @@ mod tests {
             },
         )
         .unwrap();
-        let view =
-            PrivateView::new(document, vec![("key".into(), OnScreen::text("KEY-1".into()))])
-                .unwrap();
+        let view = PrivateView::new(
+            document,
+            vec![("key".into(), OnScreen::text("KEY-1".into()))],
+        )
+        .unwrap();
         assert!(matches!(
             write_private_view(&mut out, &view, &Labels::english(), &options),
             Err(PrivateWriteError::Render(

@@ -281,7 +281,15 @@ fn render(
     let entries = document.display_entries();
     let footer_entries = document.footer_entries();
     let untrusted = document.untrusted_columns();
-    let rows = present::shown_rows(&entries, presentation, focus, view, width, untrusted, &shown)?;
+    let rows = present::shown_rows(
+        &entries,
+        presentation,
+        focus,
+        view,
+        width,
+        untrusted,
+        &shown,
+    )?;
     let footer_rows = present::shown_rows(
         &footer_entries,
         presentation,
@@ -706,7 +714,11 @@ fn caret_line(line: Cow<'_, str>, range: std::ops::Range<usize>) -> Line<'_> {
             Cow::Owned(line[range.end..].to_owned()),
         ),
     };
-    let at = if at.is_empty() { Cow::Borrowed(" ") } else { at };
+    let at = if at.is_empty() {
+        Cow::Borrowed(" ")
+    } else {
+        at
+    };
     Line::from(vec![
         Span::raw(before),
         Span::styled(at, reversed),
@@ -1571,7 +1583,10 @@ mod bidi_tests {
             format!("1)     {}{}4 KiB", reversed(HEBREW), " ".repeat(15))
         );
         assert_eq!(rows[4], format!("4)     a<U+202E>bc{}3 KiB", " ".repeat(8)));
-        assert_eq!(rows[5], format!("5)     bell<U+0007>{}5 KiB", " ".repeat(7)));
+        assert_eq!(
+            rows[5],
+            format!("5)     bell<U+0007>{}5 KiB", " ".repeat(7))
+        );
     }
 
     #[test]
