@@ -1274,9 +1274,19 @@ mod entry {
             assert_eq!(error.code(), code, "{field}");
             assert_eq!(error.widget_id(), Some("host"), "{field}");
         }
-        // Since MUI-057 a value holds any character: a line break and
+        // A value is one line: every line break is refused (Installer's
+        // review of MUI-057), one of each class.
+        for value in ["no\nde", "no\rde", "no\u{85}de", "no\u{2028}de", "no\u{2029}de"] {
+            let mut widget = base.clone();
+            widget["value"] = json!(value);
+            widget["caret"] = json!(0);
+            let error = refused(&document_with(widget));
+            assert_eq!(error.code(), "entry.value", "{value:?}");
+            assert_eq!(error.widget_id(), Some("host"), "{value:?}");
+        }
+        // Since MUI-057 a value holds any other character: controls and
         // right-to-left text are accepted, and drawn escaped and isolated.
-        for value in ["no\nde", "\u{5D0}\u{5D1}", "\u{627}\u{644}\u{635}"] {
+        for value in ["no\u{7}de", "\u{5D0}\u{5D1}", "\u{627}\u{644}\u{635}"] {
             let mut widget = base.clone();
             widget["value"] = json!(value);
             widget["caret"] = json!(0);
