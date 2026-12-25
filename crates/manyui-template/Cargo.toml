@@ -18,6 +18,8 @@ manyui-core.workspace = true
 manyui-json = { path = "../manyui-json" }
 # MIT OR Apache-2.0.
 serde_json = "1"
-# MIT OR Apache-2.0, with what it brings (toml_parser, winnow,
-# serde_spanned), all MIT OR Apache-2.0 (TP-35). Default features only.
+# MIT OR Apache-2.0, with what it brings: toml_parser, toml_datetime,
+# toml_writer and serde_spanned (MIT OR Apache-2.0) and winnow (MIT), all
+# permissive (TP-35, MUI-054). Default features only; key order does not
+# depend on `preserve_order` (load.rs sorts).
 toml = "0.9"

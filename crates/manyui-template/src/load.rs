@@ -119,7 +119,7 @@ pub(crate) fn load(source: &str) -> Result<Loaded, TemplateError> {
     );
 
     // Document-level keys.
-    for (key, value) in top.iter() {
+    for (key, value) in sorted(&top) {
         let key = key.as_str();
         if key == "revision" {
             return Err(TemplateError::Revision);
@@ -446,7 +446,7 @@ impl Loader {
         let mut placements = Vec::new();
         let mut literal_columns = Vec::new();
         let mut untrusted_columns = Vec::new();
-        for (key, value) in table.iter() {
+        for (key, value) in sorted(table) {
             let key = key.as_str();
             if STRUCTURE.contains(&key) {
                 continue;
@@ -619,7 +619,7 @@ impl Loader {
             }
             Toml::Table(table) => {
                 let mut out = Map::new();
-                for (name, item) in table.iter() {
+                for (name, item) in sorted(table) {
                     path.push(Seg::Key(name.clone()));
                     if let Some(param) = placeholder(item, place, name)? {
                         let Some(kind) = keys::nested_kind(name) else {
@@ -818,4 +818,14 @@ fn line_column(source: &str, offset: usize) -> (usize, usize) {
     let line = before.matches('\n').count() + 1;
     let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
     (line, column)
+}
+
+/// The entries of `table` in the order of their keys, whatever the `toml`
+/// crate's features: with `preserve_order`, which another crate of the same
+/// build could turn on, a table keeps the file's order instead. Errors are
+/// thus reported, and values placed, in the same order in every build.
+fn sorted(table: &toml::Table) -> Vec<(&String, &Toml)> {
+    let mut entries: Vec<_> = table.iter().collect();
+    entries.sort_unstable_by_key(|(key, _)| *key);
+    entries
 }
