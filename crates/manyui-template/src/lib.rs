@@ -13,7 +13,8 @@
 //!
 //! # Format
 //!
-//! `format = "manyui-template/1"`, then the document-level keys of
+//! `format = "manyui-template/1"`, on the first line that is neither blank
+//! nor a comment, then the document-level keys of
 //! `manyui-document/1` (`screen_id`, `title`, `ok`, `back`, `dir`, `lang`,
 //! `actions`, `literal`), with the same names and meanings. The widget tree
 //! is flat: each widget is a `[[widget]]` table naming its group with `in`,
@@ -53,12 +54,24 @@
 //! ([`ParamType`]); a name used at several places has one type and one
 //! value. A `[[widget]]` table holding only `in` and `param` is a whole
 //! widget; a group's `children = { param = "…" }` is a list of widgets,
-//! built in code. Inside a structured value written in the template, a
-//! parameter may stand at `header`, `align`, `known`, `route`, `external`,
-//! `direction` and `label` (texts) and at `offset`, `total` and `column`
-//! (integers); elsewhere the whole value is the parameter.
+//! built in code, and goes at one place only, as a whole widget does.
+//! Inside a structured value written in the template, a parameter may
+//! stand only at a column's `header` and `align` (`columns[].header`,
+//! `columns[].align`), a window's `offset` and `total`, a sort's `column`
+//! and `direction`, a field value's `known` and a filter option's `label`;
+//! elsewhere, at any depth, the whole value is the parameter. A link's
+//! target in particular is never assembled from parts, so that no text
+//! from data becomes a route or a URL on its own.
 //!
-//! `id`, `type`, `in` and the marks are never parameters. A text entry's
+//! An integer, written or given, is within the bound its key has in
+//! `manyui-document/1` (2^53 − 1, `u32` or `u8`), and an enumerated text,
+//! such as `dir`, `align`, a tone or a state, is one of its names, so that
+//! a value `manyui-json` would refuse is refused by parameter name
+//! ([`TemplateError::ParameterValue`]).
+//!
+//! `id`, `type`, `in`, the marks (`literal`, `untrusted`, `literal_columns`,
+//! `untrusted_columns`) and `actions` are never parameters: IDs from data
+//! never mark a widget or turn a choice into an action. A text entry's
 //! `value` and `caret` and a secret entry's `length` are always parameters
 //! (TP-10b, TP-21). `slot` is refused, and so is `revision`, which
 //! [`Values::revision`] sets (TP-23). `{ message = "…" }` is reserved for
@@ -98,7 +111,7 @@ mod load;
 
 pub use error::{Place, TemplateError};
 
-use keys::Shape;
+use keys::{Check, Shape};
 use load::{ParamInfo, Seg};
 
 /// The format's version, the value of its `format` key (TP-01).
@@ -146,7 +159,7 @@ pub enum ParamType {
     Widgets,
     /// Any other member, in `manyui-document/1` shape: [`Values::json`].
     /// `member` names it, such as `table.rows`, `tree.rows`, `columns`,
-    /// `window`, `sort`, `ancestors`, `tiles`, `actions` or `field.value`.
+    /// `window`, `sort`, `ancestors`, `tiles`, `traits` or `field.value`.
     /// An optional member, such as `window`, may be [`Values::absent`].
     Structured { member: &'static str },
 }
@@ -223,6 +236,9 @@ impl Template {
         if let Some(name) = &values.repeated {
             return Err(TemplateError::RepeatedParameter { name: name.clone() });
         }
+        if values.revision_repeated {
+            return Err(TemplateError::RepeatedRevision);
+        }
         if let Some(name) = values
             .given
             .keys()
@@ -247,6 +263,19 @@ impl Template {
             ) else {
                 continue;
             };
+            // Within what the key takes, so that `manyui-json` never
+            // refuses a value without naming the parameter (TP-11).
+            let fits = match (placement.check, given) {
+                (Check::Text(rule), Given::Text(text)) => rule.allows(text),
+                (Check::Max(max), Given::Integer(number)) => *number <= max,
+                _ => true,
+            };
+            if !fits {
+                return Err(TemplateError::ParameterValue {
+                    name: placement.name.clone(),
+                    key: placement.key.clone(),
+                });
+            }
             if matches!(info.ty, ParamType::Widget | ParamType::Widgets) {
                 if let Given::Json(value) = given {
                     for id in widget_ids(value) {
@@ -295,6 +324,7 @@ pub struct Values {
     given: BTreeMap<String, Given>,
     repeated: Option<String>,
     revision: Option<u64>,
+    revision_repeated: bool,
 }
 
 impl Values {
@@ -339,8 +369,12 @@ impl Values {
         self.give(name, Given::Absent)
     }
 
-    /// The document's revision; none when not called (TP-23).
+    /// The document's revision; none when not called (TP-23). Called
+    /// twice, filling refuses the values ([`TemplateError::RepeatedRevision`]).
     pub fn revision(mut self, revision: u64) -> Self {
+        if self.revision.is_some() {
+            self.revision_repeated = true;
+        }
         self.revision = Some(revision);
         self
     }

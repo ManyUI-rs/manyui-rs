@@ -48,15 +48,22 @@ let document = template.fill(
 )?;
 ```
 
-- The keys are those of `manyui-document/1`. Widgets are flat
-  `[[widget]]` tables naming their group with `in`, depth first; footer
-  widgets are `[[footer]]` tables.
-- `{ param = "name" }` stands for a value; its type is that of its key. A
-  table holding only `in` and `param` is a whole widget, and a group's
-  `children = { param = "…" }` a list of widgets built in code. `id`,
-  `type`, `in` and the marks are never parameters; a text entry's value
-  and caret, and a secret entry's length, always are. No slot, no
-  `revision`.
+- `format` comes first. The keys are those of `manyui-document/1`.
+  Widgets are flat `[[widget]]` tables naming their group with `in`,
+  depth first; footer widgets are `[[footer]]` tables, without groups,
+  collections or controls.
+- `{ param = "name" }` stands for a value; its type is that of its key,
+  and its value is within what the key takes (integer bounds, enumerated
+  names). A table holding only `in` and `param` is a whole widget, and a
+  group's `children = { param = "…" }` a list of widgets built in code;
+  either goes at one place only. Inside a written value, only a column's
+  `header` and `align`, a window's `offset` and `total`, a sort's `column`
+  and `direction`, a field's `known` value and a filter option's `label`
+  may be parameters; a link's target is a parameter whole or not at all.
+- `id`, `type`, `in`, the marks (`literal`, `untrusted`,
+  `literal_columns`, `untrusted_columns`) and `actions` are never
+  parameters; a text entry's value and caret, and a secret entry's
+  length, always are. No slot, no `revision`.
 - `Template::load` and `Template::embedded` parse and check once;
   `Template::fill` fills many times without parsing again. Every parameter
   is filled; values are data, never template; errors name parameters,

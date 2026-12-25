@@ -50,7 +50,8 @@ pub enum TemplateError {
         position: Option<(usize, usize)>,
         message: String,
     },
-    /// `format = "manyui-template/1"` is missing or has another value (TP-01).
+    /// `format = "manyui-template/1"` is missing, has another value, or is
+    /// not the first line that is neither blank nor a comment (TP-01).
     Format,
     /// A key `manyui-document/1` does not have there, such as a misspelt
     /// one, a secret entry's characters, or a document-level column mark
@@ -59,7 +60,9 @@ pub enum TemplateError {
     /// A key `manyui-document/1` requires is missing.
     MissingKey { place: Place, key: String },
     /// A value written in the template has the wrong type for its key, such
-    /// as a number where a text goes, or a date.
+    /// as a number where a text goes, or a date, or is outside what the key
+    /// takes: an integer over its bound (2^53 − 1, `u32` or `u8`, as in
+    /// `manyui-document/1`), or a name it does not have, such as a tone.
     WrongType { place: Place, key: String },
     /// A widget type `manyui-document/1` does not have.
     UnknownType { place: Place, name: String },
@@ -73,15 +76,19 @@ pub enum TemplateError {
     /// from data (TP-10).
     StructureParameter { place: Place, key: String },
     /// A mark (`literal`, `untrusted`, `literal_columns`,
-    /// `untrusted_columns`) written as a parameter: a mark is static, or
-    /// added in code after filling (TP-04, TP-10).
+    /// `untrusted_columns`) or `actions` written as a parameter: they are
+    /// written in the template, or added in code after filling, so that
+    /// IDs from data never mark a widget or turn a choice into an action
+    /// (TP-04, TP-10).
     MarkParameter { place: Place, key: String },
     /// A value the host owns written statically: a text entry's `value`
     /// and `caret`, a secret entry's `length` (TP-10b, TP-21).
     MustBeParameter { place: Place, key: String },
     /// A parameter where this version takes none: an element of a list, or
-    /// a key inside a value that is not one of those listed in the crate's
-    /// documentation. The whole value can be the parameter instead.
+    /// a place inside a value that is not one of those listed in the
+    /// crate's documentation, such as a link target's `route`. `key` is
+    /// the path as written, such as `target.route` or `ancestors[0]`. The
+    /// whole value can be the parameter instead.
     NestedParameter { place: Place, key: String },
     /// A parameter not written `{ param = "name" }`, or with a name that is
     /// empty, too long, called `slot`, or holds other than ASCII letters,
@@ -114,6 +121,11 @@ pub enum TemplateError {
     ChildrenFromParameter { place: Place, group: String },
     /// A group in the footer, which is a flat list (TP-03).
     GroupInFooter { place: Place },
+    /// A widget type the footer never holds under `manyui-core`'s rules: a
+    /// choice, tree, table, tiles, link, filter, pager, untrusted text,
+    /// drawing or instrument (TP-03). Column marks are thus never on the
+    /// footer.
+    NotInFooter { place: Place, name: String },
     /// A `[[footer]]` table with `in` (TP-03).
     FooterIn { place: Place },
     /// More than [`crate::MAX_TEMPLATE_WIDGETS`] widget and footer tables
@@ -124,16 +136,25 @@ pub enum TemplateError {
     TooDeep { place: Place },
     /// A parameter used at two places with different types (TP-10).
     ParameterTypes { name: String },
+    /// A whole-widget or list-of-widgets parameter used at two places: its
+    /// widgets' IDs would collide at every fill (TP-10a).
+    WidgetParameterTwice { name: String },
 
     // Filling (TP-10a, TP-11, TP-20).
     /// The same parameter given twice in [`crate::Values`].
     RepeatedParameter { name: String },
+    /// [`crate::Values::revision`] called twice.
+    RepeatedRevision,
     /// A parameter the template does not have.
     UnknownParameter { name: String },
     /// A parameter of the template not given: every one is filled (TP-11).
     MissingParameter { name: String },
     /// A parameter given a value of another type, or of the wrong shape.
     ParameterType { name: String, expected: ParamType },
+    /// A parameter given a value of its type that the key at `key` does not
+    /// take: an integer over its bound, a name it does not have (such as
+    /// an alignment or a tone), or a language tag of the wrong syntax.
+    ParameterValue { name: String, key: String },
     /// A structured parameter nested deeper than
     /// [`crate::MAX_PARAMETER_DEPTH`].
     ParameterTooDeep { name: String },
@@ -217,6 +238,9 @@ impl std::fmt::Display for TemplateError {
                 "{place}: the children of group `{group}` are a parameter"
             ),
             Self::GroupInFooter { place } => write!(f, "{place}: a group in the footer"),
+            Self::NotInFooter { place, name } => {
+                write!(f, "{place}: the footer never holds a `{name}`")
+            }
             Self::FooterIn { place } => write!(f, "{place}: a footer widget takes no `in`"),
             Self::TooManyWidgets => write!(
                 f,
@@ -227,13 +251,20 @@ impl std::fmt::Display for TemplateError {
             Self::ParameterTypes { name } => {
                 write!(f, "the parameter `{name}` is used with two types")
             }
+            Self::WidgetParameterTwice { name } => {
+                write!(f, "the widget parameter `{name}` is used at two places")
+            }
             Self::RepeatedParameter { name } => {
                 write!(f, "the parameter `{name}` is given twice")
             }
+            Self::RepeatedRevision => f.write_str("the revision is given twice"),
             Self::UnknownParameter { name } => write!(f, "unknown parameter `{name}`"),
             Self::MissingParameter { name } => write!(f, "missing parameter `{name}`"),
             Self::ParameterType { name, expected } => {
                 write!(f, "the parameter `{name}` takes {expected}")
+            }
+            Self::ParameterValue { name, key } => {
+                write!(f, "the value of parameter `{name}` is not one `{key}` takes")
             }
             Self::ParameterTooDeep { name } => {
                 write!(f, "the parameter `{name}` is nested too deep")

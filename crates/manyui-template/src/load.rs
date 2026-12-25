@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value as Json};
 use toml::Value as Toml;
 
-use crate::keys::{self, Key, Kind, Shape};
+use crate::keys::{self, Check, Key, Kind, Shape};
 use crate::{
     ParamType, Place, TemplateError, FORMAT, MAX_NAME_BYTES, MAX_TEMPLATE_BYTES,
     MAX_TEMPLATE_WIDGETS, MAX_VALUE_DEPTH,
@@ -31,6 +31,11 @@ pub(crate) struct Placement {
     /// A document-level `ok` or `back`, which `manyui-document/1` writes
     /// only as `true`: `false` leaves it out.
     pub(crate) omit_false: bool,
+    /// What the value is checked against, besides its type.
+    pub(crate) check: Check,
+    /// The key as written, such as `caret` or `columns[0].align`, named
+    /// when a value does not pass `check`.
+    pub(crate) key: String,
 }
 
 /// A parameter's type, the shape of its value, and whether it may be
@@ -53,17 +58,32 @@ pub(crate) struct Loaded {
 
 /// Never parameters: structure never comes from data (TP-10).
 const STRUCTURE: [&str; 3] = ["id", "type", "in"];
-/// Never parameters either (TP-04, TP-10).
-const MARKS: [&str; 4] = [
+/// Never parameters either (TP-04, TP-10): a mark, or `actions`, which
+/// turns choices into actions, is written in the template or added in code.
+const MARKS: [&str; 5] = [
     "literal",
     "untrusted",
     "literal_columns",
     "untrusted_columns",
+    "actions",
 ];
 /// On-screen-only content, never in a template (TP-21).
 const ON_SCREEN_ONLY: [&str; 3] = ["slot", "private_view", "on_screen"];
 /// Document-level keys the loader handles itself.
-const DOCUMENT_OWN: [&str; 4] = ["format", "literal", "widget", "footer"];
+const DOCUMENT_OWN: [&str; 5] = ["format", "literal", "actions", "widget", "footer"];
+/// Widget types the footer never holds, as `manyui-core` has it.
+const NOT_IN_FOOTER: [&str; 10] = [
+    "choice",
+    "tree",
+    "table",
+    "tiles",
+    "link",
+    "filter",
+    "pager",
+    "untrusted",
+    "drawing",
+    "instrument",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NodeKind {
@@ -107,7 +127,7 @@ pub(crate) fn load(source: &str) -> Result<Loaded, TemplateError> {
         position: error.span().map(|span| line_column(source, span.start)),
         message: error.message().to_owned(),
     })?;
-    if top.get("format").and_then(Toml::as_str) != Some(FORMAT) {
+    if top.get("format").and_then(Toml::as_str) != Some(FORMAT) || !format_first(source) {
         return Err(TemplateError::Format);
     }
     let mut loader = Loader::default();
@@ -147,18 +167,22 @@ pub(crate) fn load(source: &str) -> Result<Loaded, TemplateError> {
             });
         }
     }
-    if let Some(value) = top.get("literal") {
+    // Lists of widget IDs, written in the template only (TP-04).
+    for key in ["actions", "literal"] {
+        let Some(value) = top.get(key) else {
+            continue;
+        };
         if is_param_table(value) {
             return Err(TemplateError::MarkParameter {
                 place: Place::Document,
-                key: "literal".to_owned(),
+                key: key.to_owned(),
             });
         }
         let list = string_list(value).ok_or_else(|| TemplateError::WrongType {
             place: Place::Document,
-            key: "literal".to_owned(),
+            key: key.to_owned(),
         })?;
-        document.insert("literal".to_owned(), Json::Array(list));
+        document.insert(key.to_owned(), Json::Array(list));
     }
 
     let empty: Vec<Toml> = Vec::new();
@@ -273,17 +297,11 @@ pub(crate) fn load(source: &str) -> Result<Loaded, TemplateError> {
             });
         };
         let parsed = loader.widget(table, fallback, true)?;
+        // The footer holds no tree or table, so no column mark: `widget`
+        // refuses both.
         if let Some(id) = &parsed.id {
             if !ids.insert(id.clone()) {
                 return Err(TemplateError::DuplicateId { id: id.clone() });
-            }
-            // Refused by `manyui-core` when filled, as a mark on the
-            // footer is (it holds no tree or table).
-            for &column in &parsed.literal_columns {
-                literal_columns.push(column_mark(id, column));
-            }
-            for &column in &parsed.untrusted_columns {
-                untrusted_columns.push(column_mark(id, column));
             }
         }
         let nodes = [parsed.node];
@@ -376,6 +394,8 @@ impl Loader {
                         path: Vec::new(),
                         name,
                         omit_false: false,
+                        check: Check::None,
+                        key: "param".to_owned(),
                     }],
                     children: Vec::new(),
                 },
@@ -437,6 +457,12 @@ impl Loader {
         };
         if footer && type_name == "group" {
             return Err(TemplateError::GroupInFooter { place });
+        }
+        if footer && NOT_IN_FOOTER.contains(&type_name) {
+            return Err(TemplateError::NotInFooter {
+                place,
+                name: type_name.to_owned(),
+            });
         }
 
         let collection = type_name == "tree" || type_name == "table";
@@ -536,6 +562,8 @@ impl Loader {
                 path: vec![Seg::Key(spec.name.to_owned())],
                 name,
                 omit_false,
+                check: spec.kind.check(),
+                key: spec.name.to_owned(),
             });
             return Ok(Json::Null);
         }
@@ -545,42 +573,37 @@ impl Loader {
                 key: spec.name.to_owned(),
             });
         }
-        let wrong = || TemplateError::WrongType {
-            place: place.clone(),
-            key: spec.name.to_owned(),
-        };
-        Ok(match spec.kind {
-            Kind::Text => match value.as_str() {
-                Some(text) => Json::String(text.to_owned()),
-                None => return Err(wrong()),
-            },
-            Kind::Integer => match value.as_integer() {
-                Some(number) if number >= 0 => Json::from(number),
-                _ => return Err(wrong()),
-            },
-            Kind::Boolean => match value.as_bool() {
-                Some(flag) => Json::Bool(flag),
-                None => return Err(wrong()),
-            },
-            Kind::Children => {
-                return Err(TemplateError::StaticChildren {
-                    place: place.clone(),
-                })
+        match spec.kind {
+            Kind::Text(_) | Kind::Integer { .. } | Kind::Boolean => {
+                // In the bounds and among the names `manyui-json` takes, so
+                // that a written value never makes every fill fail.
+                if !spec.kind.fits(value) {
+                    return Err(TemplateError::WrongType {
+                        place: place.clone(),
+                        key: spec.name.to_owned(),
+                    });
+                }
+                Ok(scalar(value))
             }
-            Kind::Structured { .. } => {
+            Kind::Children => Err(TemplateError::StaticChildren {
+                place: place.clone(),
+            }),
+            Kind::Structured { member, .. } => {
                 let mut path = vec![Seg::Key(spec.name.to_owned())];
-                self.structured(value, place, spec.name, &mut path, placements, 1)?
+                self.structured(value, place, member, &mut path, placements, 1)
             }
-        })
+        }
     }
 
     /// A structured value written in the template, as JSON, with the
-    /// parameters it holds at the keys `keys::nested_kind` lists.
+    /// parameters it holds at the places `keys::nested_kind` lists, by
+    /// their path from `member`. A scalar written at such a place is
+    /// checked as a parameter there would be.
     fn structured(
         &mut self,
         value: &Toml,
         place: &Place,
-        key: &str,
+        member: &'static str,
         path: &mut Vec<Seg>,
         placements: &mut Vec<Placement>,
         depth: usize,
@@ -590,29 +613,38 @@ impl Loader {
                 place: place.clone(),
             });
         }
-        let wrong = || TemplateError::WrongType {
+        let wrong = |path: &[Seg]| TemplateError::WrongType {
             place: place.clone(),
-            key: key.to_owned(),
+            key: written(path),
         };
         Ok(match value {
-            Toml::String(text) => Json::String(text.clone()),
-            Toml::Integer(number) => Json::from(*number),
+            Toml::String(_) | Toml::Integer(_) | Toml::Boolean(_) => {
+                if let Some(kind) = keys::nested_kind(&pattern(member, path)) {
+                    if !kind.fits(value) {
+                        return Err(wrong(path.as_slice()));
+                    }
+                }
+                scalar(value)
+            }
+            // No place a parameter may stand takes a float.
+            Toml::Float(_) if keys::nested_kind(&pattern(member, path)).is_some() => {
+                return Err(wrong(path.as_slice()))
+            }
             Toml::Float(number) => match serde_json::Number::from_f64(*number) {
                 Some(number) => Json::Number(number),
-                None => return Err(wrong()),
+                None => return Err(wrong(path.as_slice())),
             },
-            Toml::Boolean(flag) => Json::Bool(*flag),
             Toml::Array(items) => {
                 let mut out = Vec::with_capacity(items.len());
                 for (index, item) in items.iter().enumerate() {
-                    if placeholder(item, place, key)?.is_some() {
+                    path.push(Seg::Index(index));
+                    if placeholder(item, place, last_key(path))?.is_some() {
                         return Err(TemplateError::NestedParameter {
                             place: place.clone(),
-                            key: key.to_owned(),
+                            key: written(path),
                         });
                     }
-                    path.push(Seg::Index(index));
-                    out.push(self.structured(item, place, key, path, placements, depth + 1)?);
+                    out.push(self.structured(item, place, member, path, placements, depth + 1)?);
                     path.pop();
                 }
                 Json::Array(out)
@@ -622,10 +654,10 @@ impl Loader {
                 for (name, item) in sorted(table) {
                     path.push(Seg::Key(name.clone()));
                     if let Some(param) = placeholder(item, place, name)? {
-                        let Some(kind) = keys::nested_kind(name) else {
+                        let Some(kind) = keys::nested_kind(&pattern(member, path)) else {
                             return Err(TemplateError::NestedParameter {
                                 place: place.clone(),
-                                key: name.clone(),
+                                key: written(path),
                             });
                         };
                         let (ty, shape, optional) = keys::param_info(kind, true);
@@ -641,11 +673,13 @@ impl Loader {
                             path: path.clone(),
                             name: param,
                             omit_false: false,
+                            check: kind.check(),
+                            key: written(path),
                         });
                         out.insert(name.clone(), Json::Null);
                     } else {
                         let json =
-                            self.structured(item, place, name, path, placements, depth + 1)?;
+                            self.structured(item, place, member, path, placements, depth + 1)?;
                         out.insert(name.clone(), json);
                     }
                     path.pop();
@@ -653,17 +687,23 @@ impl Loader {
                 Json::Object(out)
             }
             // A date or time: `manyui-document/1` has none.
-            _ => return Err(wrong()),
+            _ => return Err(wrong(path.as_slice())),
         })
     }
 
     /// A parameter used here with this info: the same as wherever else the
-    /// name is used (TP-10).
+    /// name is used (TP-10). A widget or list of widgets goes at one place
+    /// only: at two, its IDs would always collide (TP-10a).
     fn register(&mut self, name: &str, info: ParamInfo) -> Result<(), TemplateError> {
         match self.params.get(name) {
             Some(known) if *known != info => Err(TemplateError::ParameterTypes {
                 name: name.to_owned(),
             }),
+            Some(_) if matches!(info.ty, ParamType::Widget | ParamType::Widgets) => {
+                Err(TemplateError::WidgetParameterTwice {
+                    name: name.to_owned(),
+                })
+            }
             Some(_) => Ok(()),
             None => {
                 self.params.insert(name.to_owned(), info);
@@ -671,6 +711,64 @@ impl Loader {
             }
         }
     }
+}
+
+/// A string, integer or boolean as JSON.
+fn scalar(value: &Toml) -> Json {
+    match value {
+        Toml::String(text) => Json::String(text.clone()),
+        Toml::Integer(number) => Json::from(*number),
+        Toml::Boolean(flag) => Json::Bool(*flag),
+        _ => Json::Null,
+    }
+}
+
+/// A path as the template writes it, from the widget's key, such as
+/// `columns[0].align`.
+fn written(path: &[Seg]) -> String {
+    let mut out = String::new();
+    for seg in path {
+        match seg {
+            Seg::Key(key) if out.is_empty() => out.push_str(key),
+            Seg::Key(key) => {
+                out.push('.');
+                out.push_str(key);
+            }
+            Seg::Index(index) => {
+                out.push('[');
+                out.push_str(&index.to_string());
+                out.push(']');
+            }
+        }
+    }
+    out
+}
+
+/// A path from the member, without indices, such as `columns[].align`: the
+/// widget's key (the first step) is replaced by the member's name.
+fn pattern(member: &str, path: &[Seg]) -> String {
+    let mut out = member.to_owned();
+    for seg in path.iter().skip(1) {
+        match seg {
+            Seg::Key(key) => {
+                out.push('.');
+                out.push_str(key);
+            }
+            Seg::Index(_) => out.push_str("[]"),
+        }
+    }
+    out
+}
+
+/// The last key of a path, for the refusals that name a key.
+fn last_key(path: &[Seg]) -> &str {
+    path.iter()
+        .rev()
+        .find_map(|seg| match seg {
+            Seg::Key(key) => Some(key.as_str()),
+            Seg::Index(_) => None,
+        })
+        .unwrap_or("")
 }
 
 /// The name in `{ param = "name" }`, `None` for any other value. Refuses
@@ -789,8 +887,7 @@ fn emit(
         full.extend(placement.path.iter().cloned());
         placements.push(Placement {
             path: full,
-            name: placement.name.clone(),
-            omit_false: placement.omit_false,
+            ..placement.clone()
         });
     }
     match node.kind {
@@ -828,4 +925,20 @@ fn sorted(table: &toml::Table) -> Vec<(&String, &Toml)> {
     let mut entries: Vec<_> = table.iter().collect();
     entries.sort_unstable_by_key(|(key, _)| *key);
     entries
+}
+
+/// Whether the first line that is neither blank nor a comment sets
+/// `format` (TP-01): a reader sees the format before anything else.
+fn format_first(source: &str) -> bool {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    for line in source.lines() {
+        let line = line.trim_start();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        return line
+            .strip_prefix("format")
+            .is_some_and(|rest| rest.trim_start().starts_with('='));
+    }
+    false
 }
