@@ -1047,14 +1047,26 @@ mod instrument {
     fn invalid_traits_are_refused_by_code_and_name() {
         for (traits, code, name) in [
             (json!({"needle": 1}), "instrument.trait", Some("needle")),
-            (json!({"needle_color": "red"}), "instrument.trait", Some("needle_color")),
+            (
+                json!({"needle_color": "red"}),
+                "instrument.trait",
+                Some("needle_color"),
+            ),
             (json!({"_kind": "gauge"}), "instrument.trait", Some("_kind")),
             (json!({"label": "x"}), "instrument.trait", Some("label")),
-            (json!({"alarm_level": "hi"}), "instrument.writer", Some("alarm_level")),
+            (
+                json!({"alarm_level": "hi"}),
+                "instrument.writer",
+                Some("alarm_level"),
+            ),
             (json!({"value": "4.2"}), "instrument.value", Some("value")),
             (json!({"min": "nan"}), "instrument.value", Some("min")),
             (json!({"ticks": 2.5}), "instrument.value", Some("ticks")),
-            (json!({"value": {"x": 1}}), "instrument.value", Some("value")),
+            (
+                json!({"value": {"x": 1}}),
+                "instrument.value",
+                Some("value"),
+            ),
             (json!({"mode": "control"}), "instrument.mode", Some("mode")),
             (json!({"value": "inf"}), "instrument.display", None),
         ] {

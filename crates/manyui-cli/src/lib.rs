@@ -1878,7 +1878,10 @@ mod instrument_tests {
             as_instrument(Vec::new(), None),
             as_instrument(nan, Some("Fault".into())),
         ] {
-            assert_eq!(render_document_with_labels(&doc, &labels).unwrap(), expected);
+            assert_eq!(
+                render_document_with_labels(&doc, &labels).unwrap(),
+                expected
+            );
         }
     }
 }

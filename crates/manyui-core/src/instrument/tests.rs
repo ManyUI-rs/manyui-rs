@@ -77,7 +77,10 @@ fn a_gauge_with_contract_values_passes() {
 
 #[test]
 fn unknown_repeated_and_refused_traits_are_named() {
-    assert_eq!(gauge(&[("needle", TraitValue::Bool(true))]), trait_problem("needle"));
+    assert_eq!(
+        gauge(&[("needle", TraitValue::Bool(true))]),
+        trait_problem("needle")
+    );
     assert_eq!(
         gauge(&[
             ("value", TraitValue::Number(1.0)),
@@ -101,7 +104,11 @@ fn unknown_repeated_and_refused_traits_are_named() {
         "layout",
         "_model_name",
     ] {
-        assert_eq!(gauge(&[(refused, text("x"))]), trait_problem(refused), "{refused}");
+        assert_eq!(
+            gauge(&[(refused, text("x"))]),
+            trait_problem(refused),
+            "{refused}"
+        );
     }
 }
 
@@ -129,24 +136,51 @@ fn traits_the_host_does_not_write_are_writer_problems() {
 #[test]
 fn values_must_match_the_contract() {
     assert_eq!(gauge(&[("value", text("4.2"))]), value_problem("value"));
-    assert_eq!(gauge(&[("value", TraitValue::Null)]), value_problem("value"));
-    assert_eq!(gauge(&[("min", TraitValue::Number(f64::NAN))]), value_problem("min"));
-    assert_eq!(gauge(&[("min", TraitValue::NonFinite(NonFinite::Inf))]), value_problem("min"));
-    assert_eq!(gauge(&[("ticks", TraitValue::Number(2.5))]), value_problem("ticks"));
-    assert_eq!(gauge(&[("ticks", TraitValue::Number(0.0))]), value_problem("ticks"));
-    assert_eq!(gauge(&[("ticks", TraitValue::Number(1e300))]), value_problem("ticks"));
+    assert_eq!(
+        gauge(&[("value", TraitValue::Null)]),
+        value_problem("value")
+    );
+    assert_eq!(
+        gauge(&[("min", TraitValue::Number(f64::NAN))]),
+        value_problem("min")
+    );
+    assert_eq!(
+        gauge(&[("min", TraitValue::NonFinite(NonFinite::Inf))]),
+        value_problem("min")
+    );
+    assert_eq!(
+        gauge(&[("ticks", TraitValue::Number(2.5))]),
+        value_problem("ticks")
+    );
+    assert_eq!(
+        gauge(&[("ticks", TraitValue::Number(0.0))]),
+        value_problem("ticks")
+    );
+    assert_eq!(
+        gauge(&[("ticks", TraitValue::Number(1e300))]),
+        value_problem("ticks")
+    );
     assert_eq!(
         gauge(&[("animation_ms", TraitValue::Number(301.0))]),
         value_problem("animation_ms")
     );
-    assert_eq!(gauge(&[("variant", text("square"))]), value_problem("variant"));
-    assert_eq!(gauge(&[("animate", TraitValue::Number(1.0))]), value_problem("animate"));
+    assert_eq!(
+        gauge(&[("variant", text("square"))]),
+        value_problem("variant")
+    );
+    assert_eq!(
+        gauge(&[("animate", TraitValue::Number(1.0))]),
+        value_problem("animate")
+    );
 }
 
 #[test]
 fn only_the_indicator_mode_is_accepted() {
     assert_eq!(gauge(&[("mode", text("indicator"))]), Ok(()));
-    assert_eq!(gauge(&[("mode", text("control"))]), Err(InstrumentProblem::Mode));
+    assert_eq!(
+        gauge(&[("mode", text("control"))]),
+        Err(InstrumentProblem::Mode)
+    );
     assert_eq!(gauge(&[("mode", text("other"))]), value_problem("mode"));
 }
 
@@ -173,7 +207,12 @@ fn a_non_finite_value_needs_a_display_text() {
         Err(InstrumentProblem::Display)
     );
     assert_eq!(
-        check_with(InstrumentKind::Bargraph, Some("Bar 2 below range"), &[], &bars),
+        check_with(
+            InstrumentKind::Bargraph,
+            Some("Bar 2 below range"),
+            &[],
+            &bars
+        ),
         Ok(())
     );
     assert_eq!(
@@ -212,7 +251,10 @@ fn arrays_follow_their_items_and_bounds() {
         stacklight(&[("tiers", texts(&["red"; 6]))]),
         value_problem("tiers")
     );
-    assert_eq!(stacklight(&[("tiers", texts(&["pink"]))]), value_problem("tiers"));
+    assert_eq!(
+        stacklight(&[("tiers", texts(&["pink"]))]),
+        value_problem("tiers")
+    );
     assert_eq!(
         stacklight(&[("value", TraitValue::Array(vec![TraitValue::Null]))]),
         value_problem("value"),
@@ -220,7 +262,12 @@ fn arrays_follow_their_items_and_bounds() {
     );
     let markers = TraitValue::Array(vec![TraitValue::Number(0.0); MAX_INSTRUMENT_ITEMS + 1]);
     assert_eq!(
-        check_with(InstrumentKind::Tank, None, &[], &traits(&[("markers", markers)])),
+        check_with(
+            InstrumentKind::Tank,
+            None,
+            &[],
+            &traits(&[("markers", markers)])
+        ),
         Err(InstrumentProblem::TooLarge)
     );
 }
@@ -235,8 +282,14 @@ fn ranges_must_be_finite_and_in_order() {
     let check = |ranges: &[Range]| check_with(InstrumentKind::Gauge, None, ranges, &[]);
     assert_eq!(check(&[range(0.0, 8.0), range(8.0, 8.0)]), Ok(()));
     assert_eq!(check(&[range(8.0, 0.0)]), Err(InstrumentProblem::Range));
-    assert_eq!(check(&[range(f64::NAN, 1.0)]), Err(InstrumentProblem::Range));
-    assert_eq!(check(&[range(0.0, f64::INFINITY)]), Err(InstrumentProblem::Range));
+    assert_eq!(
+        check(&[range(f64::NAN, 1.0)]),
+        Err(InstrumentProblem::Range)
+    );
+    assert_eq!(
+        check(&[range(0.0, f64::INFINITY)]),
+        Err(InstrumentProblem::Range)
+    );
     assert_eq!(
         check(&[range(0.0, 1.0); MAX_INSTRUMENT_RANGES + 1]),
         Err(InstrumentProblem::TooLarge)
@@ -264,7 +317,10 @@ fn names_texts_and_strings_are_bounded() {
     assert_eq!(check(&long, "On"), Err(InstrumentProblem::Name));
     assert_eq!(check("Pump", ""), Err(InstrumentProblem::Text));
     assert_eq!(check("Pump", &long), Err(InstrumentProblem::Text));
-    assert_eq!(gauge(&[("unit", TraitValue::Text(long))]), Err(InstrumentProblem::TooLarge));
+    assert_eq!(
+        gauge(&[("unit", TraitValue::Text(long))]),
+        Err(InstrumentProblem::TooLarge)
+    );
     let many: Vec<_> = (0..=MAX_INSTRUMENT_TRAITS)
         .map(|index| (format!("t{index}"), TraitValue::Null))
         .collect();

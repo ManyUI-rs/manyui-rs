@@ -107,7 +107,13 @@ impl InstrumentKind {
             .and_then(|kind| kind.traits.iter().find(|t| t.name == name))
             .is_some_and(|t| match &t.ty {
                 Ty::Number { nonfinite, .. } => *nonfinite,
-                Ty::Array { item, .. } => matches!(item, Ty::Number { nonfinite: true, .. }),
+                Ty::Array { item, .. } => matches!(
+                    item,
+                    Ty::Number {
+                        nonfinite: true,
+                        ..
+                    }
+                ),
                 _ => false,
             })
     }
@@ -364,7 +370,12 @@ fn check_value(
                 .then_some(())
                 .ok_or(false)
         }
-        (Ty::Number { nonfinite: true, .. }, TraitValue::NonFinite(_)) => {
+        (
+            Ty::Number {
+                nonfinite: true, ..
+            },
+            TraitValue::NonFinite(_),
+        ) => {
             totals.numbers += 1;
             Ok(())
         }
@@ -449,7 +460,10 @@ pub(crate) fn check_instrument(
     totals.numbers += 2 * parts.ranges.len();
     for (index, (name, value)) in parts.traits.iter().enumerate() {
         let problem = |make: fn(String) -> InstrumentProblem| make(name.clone());
-        if parts.traits[..index].iter().any(|(earlier, _)| earlier == name) {
+        if parts.traits[..index]
+            .iter()
+            .any(|(earlier, _)| earlier == name)
+        {
             return Err(problem(|name| InstrumentProblem::Trait { name }));
         }
         let Some(trait_spec) = spec.traits.iter().find(|t| t.name == name) else {
@@ -471,8 +485,7 @@ pub(crate) fn check_instrument(
             return Err(InstrumentProblem::Display);
         }
     }
-    if totals.numbers > MAX_INSTRUMENT_NUMBERS
-        || totals.string_bytes > MAX_INSTRUMENT_STRING_BYTES
+    if totals.numbers > MAX_INSTRUMENT_NUMBERS || totals.string_bytes > MAX_INSTRUMENT_STRING_BYTES
     {
         return Err(InstrumentProblem::TooLarge);
     }
