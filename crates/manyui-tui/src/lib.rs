@@ -813,7 +813,9 @@ mod instrument_tests {
 mod entry_tests {
     use super::*;
     use manyui_core::{text_entry_text, Widget};
-    use ratatui::{backend::TestBackend, Terminal};
+    use ratatui::{
+        backend::TestBackend, buffer::Buffer, layout::Position, style::Modifier, Terminal,
+    };
 
     fn screen(children: Vec<Widget>) -> Document {
         Document::new(
@@ -871,5 +873,122 @@ mod entry_tests {
         assert!(shown.contains("Host name: node_1"), "{shown}");
         assert!(shown.contains("Warning: Letters"), "{shown}");
         assert_eq!(shown, rows(&as_text));
+    }
+
+    fn host(value: &str, caret: u32) -> Widget {
+        Widget::TextEntry {
+            id: "host".into(),
+            label: "Host name".into(),
+            value: value.into(),
+            caret,
+            max_length: 63,
+            enabled: true,
+            error: None,
+        }
+    }
+
+    fn ok() -> Widget {
+        Widget::Choice(manyui_core::Choice {
+            id: "ok".into(),
+            label: "OK".into(),
+            enabled: true,
+        })
+    }
+
+    /// The cells drawn by a controller `width` columns wide, and where the
+    /// terminal's cursor is: at the origin when it was never placed.
+    fn drawn(doc: &Document, c: &mut DocumentController, width: u16) -> (Buffer, Position) {
+        let mut terminal = Terminal::new(TestBackend::new(width, 6)).unwrap();
+        terminal
+            .draw(|frame| {
+                c.render(frame, frame.area(), doc, &Labels::english())
+                    .unwrap();
+            })
+            .unwrap();
+        let cursor = terminal.get_cursor_position().unwrap();
+        (terminal.backend().buffer().clone(), cursor)
+    }
+
+    fn line(buffer: &Buffer, y: u16) -> String {
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect()
+    }
+
+    fn reversed(buffer: &Buffer, x: u16, y: u16) -> bool {
+        buffer[(x, y)].modifier.contains(Modifier::REVERSED)
+    }
+
+    /// MUI-048: the focused entry is drawn as when unfocused, but for the
+    /// cell at the caret in reverse video, where the terminal's cursor is
+    /// placed; without the focus, the cursor is not placed.
+    #[test]
+    fn the_focused_entry_marks_its_caret_and_places_the_cursor() {
+        let doc = screen(vec![host("abc", 1), ok()]);
+        let mut c = DocumentController::new(&doc);
+        assert_eq!(c.focused_entry(), Some("host"));
+        let (focused, cursor) = drawn(&doc, &mut c, 40);
+        // "Host name: a" is 12 columns, after the frame's border.
+        assert_eq!(focused[(13, 1)].symbol(), "b");
+        assert!(reversed(&focused, 13, 1));
+        assert!(!reversed(&focused, 12, 1) && !reversed(&focused, 14, 1));
+        assert_eq!(cursor, Position::new(13, 1));
+        c.handle(&doc, DocumentKey::NextZone).unwrap();
+        assert_eq!(c.focused_choice(), Some("ok"));
+        let (unfocused, cursor) = drawn(&doc, &mut c, 40);
+        assert_eq!(cursor, Position::ORIGIN);
+        assert!(!reversed(&unfocused, 13, 1));
+        assert!(line(&focused, 1).contains("Host name: abc"));
+        assert_eq!(line(&focused, 1), line(&unfocused, 1));
+    }
+
+    #[test]
+    fn a_caret_at_the_end_marks_a_space_after_the_value() {
+        let doc = screen(vec![host("abc", 3), ok()]);
+        let mut c = DocumentController::new(&doc);
+        let (buffer, cursor) = drawn(&doc, &mut c, 40);
+        assert_eq!(buffer[(15, 1)].symbol(), " ");
+        assert!(reversed(&buffer, 15, 1));
+        assert_eq!(cursor, Position::new(15, 1));
+    }
+
+    /// A row that wraps keeps its caret on the line that holds it.
+    #[test]
+    fn a_wrapped_entry_marks_the_caret_on_its_line() {
+        let doc = screen(vec![host("abcdef", 2), ok()]);
+        let mut c = DocumentController::new(&doc);
+        // 14 columns inside the frame: "Host name:", then "abcdef".
+        let (buffer, cursor) = drawn(&doc, &mut c, 16);
+        assert_eq!(line(&buffer, 2), "│abcdef        │");
+        assert_eq!(buffer[(3, 2)].symbol(), "c");
+        assert!(reversed(&buffer, 3, 2));
+        assert_eq!(cursor, Position::new(3, 2));
+    }
+
+    #[test]
+    fn a_focused_entry_in_the_footer_places_the_cursor_there() {
+        let doc = screen(vec![ok()]).with_footer(vec![host("ab", 0)]).unwrap();
+        let mut c = DocumentController::new(&doc);
+        assert_eq!(c.focused_entry(), Some("host"));
+        // The footer is the frame's last inner line.
+        let (buffer, cursor) = drawn(&doc, &mut c, 40);
+        assert_eq!(buffer[(12, 4)].symbol(), "a");
+        assert!(reversed(&buffer, 12, 4));
+        assert_eq!(cursor, Position::new(12, 4));
+    }
+
+    #[test]
+    fn an_entry_focus_must_be_drawn() {
+        let doc = screen(vec![host("ab", 2), ok()]);
+        let presentation = Presentation::new(Labels::english());
+        let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+        terminal
+            .draw(|frame| {
+                let focus = Some(Focus::Entry("missing"));
+                let result =
+                    render_document_paged_focus(frame, frame.area(), &doc, focus, 0, &presentation);
+                assert_eq!(result, Err(RenderError::InvalidFocus));
+            })
+            .unwrap();
     }
 }

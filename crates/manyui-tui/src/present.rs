@@ -217,14 +217,30 @@ pub(crate) enum RowKind<'a> {
         width: usize,
         modules: &'a [bool],
     },
+    /// The focused text entry (MUI-048), drawn as `Normal` except for the
+    /// cell at its caret, in reverse video: `caret` is its byte offset in
+    /// the row's text, at the end of it when the caret is after the value.
+    Entry {
+        caret: usize,
+    },
 }
 
-/// What has focus on a screen: a choice, or a row of a tree or table.
-/// Choice IDs and item IDs never mix: a row is never selected as a choice.
+/// What has focus on a screen: a choice, a row of a tree or table, or a
+/// text entry. Choice IDs and item IDs never mix: a row is never selected
+/// as a choice.
+///
+/// More variants may come: match with a wildcard arm.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus<'a> {
     Choice(&'a str),
-    Item { widget: &'a str, item: &'a str },
+    Item {
+        widget: &'a str,
+        item: &'a str,
+    },
+    /// An enabled text entry, by widget ID (MUI-048): its caret is drawn in
+    /// reverse video, and a paged view places the terminal's cursor there.
+    Entry(&'a str),
 }
 
 /// One logical row before wrapping. Not `Clone` or `Debug`, since it may hold
@@ -258,7 +274,8 @@ impl Row<'_> {
             | RowKind::Detail
             | RowKind::Tiles { .. }
             | RowKind::Choice { enabled: true }
-            | RowKind::Matrix { .. } => Style::default(),
+            | RowKind::Matrix { .. }
+            | RowKind::Entry { .. } => Style::default(),
             RowKind::Warning => presentation.theme.warning,
             RowKind::OnScreen => Style::default().add_modifier(Modifier::BOLD),
             RowKind::Muted | RowKind::Choice { enabled: false } => {
@@ -350,6 +367,11 @@ pub(crate) fn focus_index(
     let Some(focus) = focus else {
         return Ok(None);
     };
+    // A focused text entry is not a focused row: it may wrap, and it may be
+    // in the footer. A paged view checks that it is drawn.
+    if let Focus::Entry(_) = focus {
+        return Ok(None);
+    }
     // A selected tile has no line of its own: the block is drawn whole.
     if let Focus::Item { widget, item } = focus {
         let tile = rows.iter().any(|row| {
@@ -363,6 +385,7 @@ pub(crate) fn focus_index(
         .position(|row| match focus {
             Focus::Choice(id) => row.choice == Some(id) && row.selectable(),
             Focus::Item { widget, item } => row.item == Some((widget, item)),
+            Focus::Entry(_) => false,
         })
         .map(Some)
         .ok_or(RenderError::InvalidFocus)
@@ -464,19 +487,35 @@ pub(crate) fn rows<'a>(
         };
         // A text entry (MUI-048): exactly as a text holding
         // `{label}{separator}{value}`, then its error exactly as a warning.
+        // When focused, the row also knows where its caret is drawn.
         if let Widget::TextEntry {
+            id,
             label,
             value,
+            caret,
+            enabled,
             error,
             ..
         } = entry.widget
         {
             let text = manyui_core::text_entry_text(labels.separator, label, value);
+            let kind = match focus {
+                Some(Focus::Entry(widget)) if widget == id && *enabled => {
+                    // The text is transliterated character by character, so
+                    // the drawn text before the caret is a prefix of the row.
+                    let before: String = value.chars().take(*caret as usize).collect();
+                    let lead = format!("{indent}{label}{}{before}", labels.separator);
+                    RowKind::Entry {
+                        caret: presentation.text(&lead).len(),
+                    }
+                }
+                _ => RowKind::Normal,
+            };
             result.push(Row {
                 text: presentation.text(&format!("{indent}{text}")),
                 choice: None,
                 item: None,
-                kind: RowKind::Normal,
+                kind,
             });
             if let Some(error) = error {
                 let text = if labels.warning.is_empty() {

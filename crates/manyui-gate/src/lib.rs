@@ -95,8 +95,9 @@ pub struct FocusRefused;
 
 /// The focus and scroll state of one renderer for one document.
 pub trait Controller: Clone {
-    /// The renderer's abstract keys.
-    type Key: Copy;
+    /// The renderer's abstract keys. A key is applied once, so it needs
+    /// no `Copy`: the text console's keys carry typed text (MUI-048).
+    type Key;
     /// What a key gives.
     type Outcome;
     /// What a draw laid out, such as page bounds.

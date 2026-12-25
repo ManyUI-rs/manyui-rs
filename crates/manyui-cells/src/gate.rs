@@ -48,6 +48,10 @@ impl Controller for TuiController {
         match outcome {
             Outcome::Cancel | Outcome::Interrupt => KeyKind::Exit,
             Outcome::Continue => KeyKind::Navigation,
+            // An edit is relative and composes on the host's echo of the
+            // earlier ones (MUI-048): typing fast before the next frame is
+            // shown must not be refused as an unseen focus.
+            Outcome::Entry(_) => KeyKind::Navigation,
             Outcome::Intent(intent) => match intent.action {
                 ItemAction::Select(_) | ItemAction::Need { .. } => KeyKind::Navigation,
                 _ => KeyKind::Action,
