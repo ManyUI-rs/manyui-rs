@@ -239,6 +239,12 @@ impl Template {
         if values.revision_repeated {
             return Err(TemplateError::RepeatedRevision);
         }
+        if values
+            .revision
+            .is_some_and(|revision| revision > manyui_json::MAX_SAFE_INTEGER)
+        {
+            return Err(TemplateError::RevisionTooLarge);
+        }
         if let Some(name) = values
             .given
             .keys()
@@ -370,7 +376,9 @@ impl Values {
     }
 
     /// The document's revision; none when not called (TP-23). Called
-    /// twice, filling refuses the values ([`TemplateError::RepeatedRevision`]).
+    /// twice, filling refuses the values ([`TemplateError::RepeatedRevision`]),
+    /// as it does a revision over 2^53 − 1
+    /// ([`TemplateError::RevisionTooLarge`]).
     pub fn revision(mut self, revision: u64) -> Self {
         if self.revision.is_some() {
             self.revision_repeated = true;

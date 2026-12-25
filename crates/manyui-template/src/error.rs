@@ -51,7 +51,8 @@ pub enum TemplateError {
         message: String,
     },
     /// `format = "manyui-template/1"` is missing, has another value, or is
-    /// not the first line that is neither blank nor a comment (TP-01).
+    /// not the first line that is neither blank nor a comment, written
+    /// with `format` as a bare key (not `"format"`) (TP-01).
     Format,
     /// A key `manyui-document/1` does not have there, such as a misspelt
     /// one, a secret entry's characters, or a document-level column mark
@@ -145,6 +146,9 @@ pub enum TemplateError {
     RepeatedParameter { name: String },
     /// [`crate::Values::revision`] called twice.
     RepeatedRevision,
+    /// A revision over [`manyui_json::MAX_SAFE_INTEGER`] (2^53 − 1), which
+    /// `manyui-document/1` cannot hold.
+    RevisionTooLarge,
     /// A parameter the template does not have.
     UnknownParameter { name: String },
     /// A parameter of the template not given: every one is filled (TP-11).
@@ -183,7 +187,8 @@ impl std::fmt::Display for TemplateError {
             }
             Self::Format => write!(
                 f,
-                "the template does not hold `format = \"{}\"`",
+                "the template must begin with `format = \"{}\"`, `format` a bare key, \
+                 on its first line that is neither blank nor a comment",
                 crate::FORMAT
             ),
             Self::UnknownKey { place, key } => write!(f, "{place}: unknown key `{key}`"),
@@ -258,6 +263,11 @@ impl std::fmt::Display for TemplateError {
                 write!(f, "the parameter `{name}` is given twice")
             }
             Self::RepeatedRevision => f.write_str("the revision is given twice"),
+            Self::RevisionTooLarge => write!(
+                f,
+                "the revision is over {}",
+                manyui_json::MAX_SAFE_INTEGER
+            ),
             Self::UnknownParameter { name } => write!(f, "unknown parameter `{name}`"),
             Self::MissingParameter { name } => write!(f, "missing parameter `{name}`"),
             Self::ParameterType { name, expected } => {

@@ -1652,6 +1652,16 @@ fn the_format_comes_first() {
         root()
     );
     assert_eq!(refused(&lookalike), TemplateError::Format);
+    // `format` is a bare key, which the message says.
+    for quoted in ["\"format\"", "'format'"] {
+        let source = format!(
+            "{quoted} = \"manyui-template/1\"\nscreen_id = \"s\"\ntitle = \"T\"\n{}",
+            root()
+        );
+        let error = refused(&source);
+        assert_eq!(error, TemplateError::Format);
+        assert!(error.to_string().contains("bare key"), "{error}");
+    }
 }
 
 #[test]
@@ -1662,5 +1672,21 @@ fn the_revision_is_given_once() {
             .fill(&Values::new().revision(1).revision(2))
             .unwrap_err(),
         TemplateError::RepeatedRevision
+    );
+}
+
+#[test]
+fn the_revision_fits_a_document() {
+    let template = Template::load(&minimal(&root())).unwrap();
+    let safe = manyui_json::MAX_SAFE_INTEGER;
+    assert_eq!(
+        template.fill(&Values::new().revision(safe)).unwrap().revision(),
+        Some(safe)
+    );
+    assert_eq!(
+        template
+            .fill(&Values::new().revision(safe + 1))
+            .unwrap_err(),
+        TemplateError::RevisionTooLarge
     );
 }
