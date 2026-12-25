@@ -169,7 +169,10 @@ pub enum MissingGlyphs {
     /// screen is still shown: for a destructive confirmation where no
     /// other interface remains. Widths and cuts count the escapes, and a
     /// cut never falls inside one. The transliterations of
-    /// [`console_safe`] are kept. A private view still refuses (UT-15).
+    /// [`console_safe`] are kept; they are many to one (typographic quotes
+    /// to `'` or `"`, dashes to `-`, no-break and thin spaces to a space),
+    /// so texts that differ only by those still look alike. A private view
+    /// still refuses (UT-15).
     Escape,
 }
 
