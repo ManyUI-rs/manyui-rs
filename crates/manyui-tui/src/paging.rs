@@ -1693,9 +1693,18 @@ mod bidi_tests {
         let hebrew = "<U+05E9><U+05DC><U+05D5><U+05DD>";
         let arabic = "<U+0645><U+0631><U+062D><U+0628><U+0627>";
         let rows = drawn(&files(), &escape).unwrap();
-        assert!(rows[1].starts_with(&format!("  1)     {hebrew} ")), "{rows:#?}");
-        assert!(rows[2].starts_with(&format!("  2)     {arabic} ")), "{rows:#?}");
-        assert!(rows[3].starts_with(&format!("  3)     report-{hebrew}-2.pdf ")), "{rows:#?}");
+        assert!(
+            rows[1].starts_with(&format!("  1)     {hebrew} ")),
+            "{rows:#?}"
+        );
+        assert!(
+            rows[2].starts_with(&format!("  2)     {arabic} ")),
+            "{rows:#?}"
+        );
+        assert!(
+            rows[3].starts_with(&format!("  3)     report-{hebrew}-2.pdf ")),
+            "{rows:#?}"
+        );
         assert!(rows[5].starts_with("  5)     bell<U+0007> "), "{rows:#?}");
         assert!(rows.iter().all(|row| !row.contains('[')), "{rows:#?}");
         // On a right-to-left screen too.
