@@ -1188,8 +1188,16 @@ fn whole_instrument_numbers_are_written_as_integers() {
     };
     let max = |number: &str| encoded("", &format!(r#""max":{number}"#));
     assert_eq!(range("5"), range("5.0"));
-    assert!(range("5").contains(r#""from":5,"to":9.5"#), "{}", range("5"));
-    assert!(range("-0.0").contains(r#""from":-0.0,"#), "{}", range("-0.0"));
+    assert!(
+        range("5").contains(r#""from":5,"to":9.5"#),
+        "{}",
+        range("5")
+    );
+    assert!(
+        range("-0.0").contains(r#""from":-0.0,"#),
+        "{}",
+        range("-0.0")
+    );
     assert_eq!(max("5"), max("5.0"));
     assert!(max("5").contains(r#""max":5}"#), "{}", max("5"));
     assert!(max("-0.0").contains(r#""max":-0.0}"#), "{}", max("-0.0"));
