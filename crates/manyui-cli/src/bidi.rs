@@ -695,7 +695,7 @@ pub struct LabelTexts {
 
 impl LabelTexts {
     /// Each label of `labels` as `show` gives it.
-    pub fn new(labels: &Labels<'_>, mut show: impl FnMut(&str) -> String) -> Self {
+    pub fn new(labels: &Labels<'_>, show: impl FnMut(&str) -> String) -> Self {
         let all = [
             labels.unknown,
             labels.not_provided,
@@ -720,7 +720,7 @@ impl LabelTexts {
             labels.back,
         ];
         Self {
-            texts: all.map(|text| show(text)),
+            texts: all.map(show),
         }
     }
 
@@ -986,7 +986,8 @@ mod tests {
         assert_eq!(cut(&prepared, 10, count), "ab<U+0007>");
         // The logical start of a right-to-left field is kept, and what it
         // opened is closed.
-        let prepared = prepare(&format!("{HEBREW}abc"), public());
+        let text = format!("{HEBREW}abc");
+        let prepared = prepare(&text, public());
         let kept = cut(&prepared, 2, count);
         assert!(open_stack(&kept).is_empty());
         assert_eq!(visual(&kept), "\u{5DC}\u{5E9}");
@@ -998,7 +999,8 @@ mod tests {
 
     #[test]
     fn a_wrapped_line_keeps_the_direction_of_its_field() {
-        let prepared = prepare(&format!("{HEBREW} 12 - 34"), public());
+        let text = format!("{HEBREW} 12 - 34");
+        let prepared = prepare(&text, public());
         let start = prepared.find('1').unwrap_or_default();
         let slice = visual_slice(&prepared, start..prepared.len());
         assert_eq!(slice, "34 - 12");

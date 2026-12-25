@@ -528,7 +528,7 @@ fn lay_out<'v>(
                 unit,
                 ..
             } => {
-                let unit = unit.as_deref().map(|unit| text(unit)).transpose()?;
+                let unit = unit.as_deref().map(&text).transpose()?;
                 let amount = manyui_core::progress_amount(*done, *total, unit.as_deref());
                 let line = if label.is_empty() {
                     format!("{indent}{amount}")
@@ -1377,7 +1377,7 @@ mod tests {
             columns: columns(),
             rows: vec![manyui_core::TreeRow {
                 id: "x".into(),
-                depth: 1,
+                depth: 2,
                 expandable: false,
                 expanded: false,
                 cells: vec!["x".into(), "1".into()],
