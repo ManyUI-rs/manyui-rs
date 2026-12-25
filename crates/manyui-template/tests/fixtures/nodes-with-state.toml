@@ -1,0 +1,70 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+# A node list, after ClusterConsole's draft: node names literal, labels
+# untrusted, since agents and administrators write them, and the table's
+# state as a parameter (MUI-062), which this version does not have yet.
+# An example, not a screen a product has adopted.
+
+format = "manyui-template/1"
+screen_id = { param = "screen_id" }
+title = "Nodes"
+back = true
+actions = ["refresh"]
+
+[[widget]]
+type = "group"
+id = "page"
+label = ""
+
+[[widget]]
+in = "page"
+type = "filter"
+id = "role"
+applies_to = "nodes"
+label = "Role"
+options = [
+  { id = "all", label = "All" },
+  { id = "control", label = "Control plane" },
+  { id = "worker", label = "Workers" },
+]
+selected = { param = "role" }
+
+[[widget]]
+in = "page"
+type = "table"
+id = "nodes"
+columns = [
+  { header = "Name", align = "start" },
+  { header = "Labels", align = "start" },
+  { header = "Status", align = "start" },
+]
+rows = { param = "nodes" }
+window = { param = "window" }
+focused = { param = "focused" }
+state = { param = "state" }
+literal_columns = [0]
+untrusted_columns = [1]
+
+[[widget]]
+in = "page"
+type = "pager"
+id = "pages"
+applies_to = "nodes"
+label = "Nodes"
+previous = { param = "previous" }
+next = { param = "next" }
+
+[[widget]]
+in = "page"
+type = "group"
+id = "details"
+label = "Details"
+children = { param = "details" }
+
+[[widget]]
+in = "page"
+type = "choice"
+id = "refresh"
+label = "Refresh"
+enabled = true

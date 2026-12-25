@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+# The example of MUI-066 section 2: a disk screen. The continue label is
+# static text here, since message catalogues (TP-13) come in a later
+# version. An example, not a screen a product has adopted.
+
+format = "manyui-template/1"
+screen_id = "disk"
+title = { param = "title" }
+ok = true
+back = true
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "text"
+id = "intro"
+text = "Choose the disk to install on."
+
+[[widget]]
+in = "main"
+type = "table"
+id = "disks"
+columns = [
+  { header = "Model", align = "start" },
+  { header = "Size", align = "end" },
+]
+rows = { param = "disks" }
+literal_columns = [0]
+
+[[widget]]
+in = "main"
+param = "notice"
+
+[[widget]]
+in = "main"
+type = "choice"
+id = "continue"
+label = "Continue"
+enabled = { param = "can_continue" }
+
+[[footer]]
+type = "warning"
+id = "erase"
+text = { param = "erase_warning" }
