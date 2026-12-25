@@ -7,7 +7,7 @@ use manyui_core::{Document, Labels, PrivateView};
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
-    text::Line,
+    text::{Line, Span},
     widgets::{Block, Borders, Paragraph},
     Frame,
 };
@@ -98,6 +98,15 @@ pub fn render_document_paged_with(
 /// `render_document_paged_with` where focus may be on a tree or table row
 /// as well as on a choice (MUI-024 to MUI-026): the focused row is marked
 /// `>` and kept visible like a focused choice.
+///
+/// Focus may also be on an enabled text entry (MUI-048): its row is drawn
+/// as when unfocused, except that the cell at the caret, or a space after
+/// the value when the caret is at its end, is in reverse video, and the
+/// terminal's cursor is placed on that cell, since speakup and braille
+/// follow the cursor. The page scrolls to keep the caret's line in view.
+/// When wrapping leaves the caret cell out of a line, nothing is reversed
+/// and the cursor is not placed. Without a focused entry, the cursor is not
+/// placed, so the terminal hides it.
 pub fn render_document_paged_focus(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -272,6 +281,15 @@ fn render(
         return Err(RenderError::UnsupportedControl);
     }
     let focus_index = present::focus_index(&rows, focus)?;
+    // A focused text entry must be drawn, in the body or the footer.
+    if matches!(focus, Some(Focus::Entry(_)))
+        && !rows
+            .iter()
+            .chain(&footer_rows)
+            .any(|row| matches!(row.kind, RowKind::Entry { .. }))
+    {
+        return Err(RenderError::InvalidFocus);
+    }
     // Built before the lines that borrow from them.
     let qr: Vec<Option<Zeroizing<Vec<String>>>> = rows
         .iter()
@@ -291,6 +309,12 @@ fn render(
     let mut focus_position = 0;
     // The focused tiles block: where it starts in the body and its height.
     let mut tiles_focus = None;
+    // The focused text entry: the body line of its caret, or of its first
+    // line, and the line and column of its caret cell in the body or the
+    // footer.
+    let mut entry_line = None;
+    let mut body_caret = None;
+    let mut footer_caret = None;
     for (index, row) in rows.iter().enumerate() {
         if let RowKind::Tiles {
             widget,
@@ -334,6 +358,13 @@ fn render(
             }
             continue;
         }
+        if let RowKind::Entry { caret } = row.kind {
+            let (lines, cell) = entry_lines(&row.text, caret, width)?;
+            entry_line = Some(body.len() + cell.map_or(0, |(line, _)| line));
+            body_caret = cell.map(|(line, column)| (body.len() + line, column));
+            body.extend(lines);
+            continue;
+        }
         let wrapped = wrap(&row.text, width)?;
         if matches!(row.kind, RowKind::Detail) {
             let style = row.style(presentation, false);
@@ -373,6 +404,12 @@ fn render(
     }
     let mut footer = detail;
     for row in &footer_rows {
+        if let RowKind::Entry { caret } = row.kind {
+            let (lines, cell) = entry_lines(&row.text, caret, width)?;
+            footer_caret = cell.map(|(line, column)| (footer.len() + line, column));
+            footer.extend(lines);
+            continue;
+        }
         let style = row.style(presentation, false);
         footer.extend(
             wrap(&row.text, width)?
@@ -421,9 +458,25 @@ fn render(
             }
             _ => requested_offset,
         },
+        // A focused text entry scrolls the page to its caret's line.
+        Some(Focus::Entry(_)) => match entry_line {
+            Some(line) if line < requested_offset => line,
+            Some(line) if line >= requested_offset + body_height => line + 1 - body_height,
+            _ => requested_offset,
+        },
         _ => requested_offset,
     };
     let offset = requested_offset.min(max_offset);
+    // The caret cell in the frame's inner area: its row and column. The
+    // footer ends the frame; no choice line is inserted with an entry's
+    // focus, so body lines keep their place.
+    let cursor = match (body_caret, footer_caret) {
+        (Some((line, column)), _) if (offset..offset + body_height).contains(&line) => {
+            Some((line - offset, column))
+        }
+        (_, Some((line, column))) => Some((height - footer.len() + line, column)),
+        _ => None,
+    };
     let visible_content_rows = body.len().saturating_sub(offset).min(body_height);
     let mut lines: Vec<Line<'_>> = body
         .iter()
@@ -460,6 +513,12 @@ fn render(
         ),
         area,
     );
+    let cursor = cursor.and_then(|(row, column)| {
+        Some((u16::try_from(column).ok()?, u16::try_from(row).ok()?))
+    });
+    if let Some((x, y)) = cursor {
+        frame.set_cursor_position((area.x + 1 + x, area.y + 1 + y));
+    }
     Ok(PageInfo {
         offset,
         max_offset,
@@ -513,6 +572,49 @@ fn tail_from(lead: &str, rest: &str, width: usize, cap: usize) -> Vec<String> {
     }
     lines.truncate(cap);
     lines
+}
+
+/// The lines of a focused text entry's row (MUI-048), wrapped as any row,
+/// with the cell at the caret in reverse video: the grapheme cluster that
+/// starts at byte `caret` of `text`, or a space after the text when the
+/// caret is at its end and the last line has room for it. Also the line
+/// and column of that cell; `None` when wrapping dropped it, so that the
+/// cursor is never placed on another cell.
+fn entry_lines(
+    text: &str,
+    caret: usize,
+    width: usize,
+) -> Result<(Vec<Line<'_>>, Option<(usize, usize)>), RenderError> {
+    let reversed = Style::default().add_modifier(Modifier::REVERSED);
+    let wrapped = wrap(text, width)?;
+    let last = wrapped.len().saturating_sub(1);
+    let mut cell = None;
+    let mut lines = Vec::with_capacity(wrapped.len());
+    for (index, line) in wrapped.into_iter().enumerate() {
+        // Each line borrows from `text`: its byte range there.
+        let start = line.as_ptr() as usize - text.as_ptr() as usize;
+        let end = start + line.len();
+        let after = caret == text.len() && end == caret && index == last && line.width() < width;
+        let holds = (start..end).contains(&caret) || after;
+        if cell.is_some() || !holds {
+            lines.push(Line::raw(line));
+            continue;
+        }
+        let at = caret - start;
+        let size = line[at..].graphemes(true).next().map_or(0, str::len);
+        cell = Some((index, line[..at].width()));
+        let marked = if size == 0 {
+            Span::styled(" ", reversed)
+        } else {
+            Span::styled(&line[at..at + size], reversed)
+        };
+        lines.push(Line::from(vec![
+            Span::raw(&line[..at]),
+            marked,
+            Span::raw(&line[at + size..]),
+        ]));
+    }
+    Ok((lines, cell))
 }
 
 fn wrap(text: &str, width: usize) -> Result<Vec<&str>, RenderError> {

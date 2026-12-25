@@ -4,12 +4,17 @@ use crate::{
     RenderError, StaleScreen,
 };
 use manyui_core::{
-    Document, ItemIntent, Labels, ListFocus, ListKey, Screen, Select, TileFocus, TileKey, Widget,
+    CaretMove, Document, EntryIntent, ItemIntent, Labels, ListFocus, ListKey, Screen, Select,
+    TextEdit, TileFocus, TileKey, Widget,
 };
 use ratatui::{layout::Rect, Frame};
 
 /// Abstract keys for a paged document. Decoding terminal input is separate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// Not `Copy`, since an edit holds its text. More variants may come: match
+/// with a wildcard arm.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentKey {
     /// Focus the previous enabled choice, or scroll one row without choices.
     Previous,
@@ -19,19 +24,25 @@ pub enum DocumentKey {
     LineDown,
     PageUp,
     PageDown,
+    /// Scroll to the top; in a text entry, the caret to its start.
     Top,
+    /// Scroll to the bottom; in a text entry, the caret to its end.
     Bottom,
     /// Return a selection event for the focused enabled choice, or activate
-    /// the focused row once it has been drawn.
+    /// the focused row once it has been drawn. In a text entry, the screen's
+    /// Enter: the focused choice is selected, as on the choices.
     Activate,
-    /// Move focus to the next zone: the next tree or table, or the choices.
-    /// Without trees or tables, the same as `Next`.
+    /// Move focus to the next zone: the next tree, table or tiles, then each
+    /// enabled text entry, then the choices. Without any of them, the same
+    /// as `Next`.
     NextZone,
-    /// The previous zone; without trees or tables, the same as `Previous`.
+    /// The previous zone; without any, the same as `Previous`.
     PreviousZone,
-    /// Tree: collapse, or go to the parent.
+    /// Tree: collapse, or go to the parent. Text entry: the caret one
+    /// grapheme cluster left.
     Left,
-    /// Tree: expand, or go to the first child.
+    /// Tree: expand, or go to the first child. Text entry: the caret one
+    /// grapheme cluster right.
     Right,
     /// Table: sort by the next column.
     SortNext,
@@ -43,6 +54,8 @@ pub enum DocumentKey {
     Cancel,
     /// The user interrupted the program, for example with Ctrl+C.
     Interrupt,
+    /// An edit of the focused text entry (MUI-048); nothing elsewhere.
+    Edit(TextEdit),
 }
 
 /// Result of one key. No outcome executes an intent.
@@ -57,6 +70,10 @@ pub enum Outcome {
     /// An intent on a tree or table row, checked against the document shown
     /// (MUI-027). The application checks it again and decides.
     Intent(ItemIntent),
+    /// An edit of the focused text entry, checked against the document shown
+    /// (MUI-048). The application checks it again, applies it to its own
+    /// value and answers with a new revision of the screen.
+    Entry(EntryIntent),
     Cancel,
     Interrupt,
 }
@@ -75,6 +92,11 @@ pub enum FocusError {
 ///
 /// Scroll keys are clamped to the bounds reported by the last successful
 /// [`DocumentController::render`]; before that, they are ignored.
+///
+/// The zones, reached with `NextZone` and `PreviousZone`, are those of the
+/// document the controller was made for: each tree, table or tiles, then
+/// each enabled text entry of the body and then of the footer, in document
+/// order, then the choices.
 #[derive(Clone, Debug)]
 pub struct DocumentController {
     screen: Screen,
@@ -83,9 +105,18 @@ pub struct DocumentController {
     page: Option<PageInfo>,
     /// One focus per tree, table or tiles, in document order.
     lists: Vec<Zone>,
-    /// The tree, table or tiles that has focus; `None` for the choices.
+    /// The IDs of the enabled text entries, body then footer, in document
+    /// order (MUI-048).
+    entries: Vec<String>,
+    /// The zone that has focus, an index into the lists then the entries;
+    /// `None` for the choices.
     zone: Option<usize>,
     revision: Option<u64>,
+    /// Whether an entry intent was given and the host's answer, the next
+    /// revision of the screen, has not been seen yet.
+    edit_in_flight: bool,
+    /// The one key held while an edit is in flight.
+    held: Option<DocumentKey>,
 }
 
 /// The focus of one tree, table or tiles.
@@ -125,6 +156,22 @@ impl Zone {
     }
 }
 
+/// The IDs of the enabled text entries of `document`, body then footer, in
+/// document order (MUI-048).
+fn enabled_entries(document: &Document) -> Vec<String> {
+    document
+        .entries()
+        .into_iter()
+        .chain(document.footer_entries())
+        .filter_map(|entry| match entry.widget {
+            Widget::TextEntry {
+                id, enabled: true, ..
+            } => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 impl DocumentController {
     pub fn new(document: &Document) -> Self {
         let screen = document.choice_screen();
@@ -142,40 +189,61 @@ impl DocumentController {
                 _ => None,
             })
             .collect();
+        let entries = enabled_entries(document);
         // Focus starts in the first tree, table or tiles, the screen's
-        // content.
-        let zone = (!lists.is_empty()).then_some(0);
+        // content, or else in the first text entry.
+        let zone = (!lists.is_empty() || !entries.is_empty()).then_some(0);
         Self {
             screen,
             navigation,
             offset: 0,
             page: None,
             lists,
+            entries,
             zone,
             revision: document.revision(),
+            edit_in_flight: false,
+            held: None,
         }
+    }
+
+    /// The focused tree, table or tiles, as an index into `lists`.
+    fn list_zone(&self) -> Option<usize> {
+        self.zone.filter(|&zone| zone < self.lists.len())
+    }
+
+    /// The focused text entry, as an index into `entries`.
+    fn entry_zone(&self) -> Option<usize> {
+        self.zone.and_then(|zone| zone.checked_sub(self.lists.len()))
     }
 
     /// The focused tree or table row, or the selected tile: its widget and
     /// item IDs.
     pub fn focused_item(&self) -> Option<(&str, &str)> {
-        let zone = &self.lists[self.zone?];
+        let zone = &self.lists[self.list_zone()?];
         Some((zone.widget(), zone.item()?))
     }
 
+    /// The widget ID of the focused text entry (MUI-048).
+    pub fn focused_entry(&self) -> Option<&str> {
+        self.entries.get(self.entry_zone()?).map(String::as_str)
+    }
+
     /// Follow a new revision of the same screen (MUI-027): focus by ID or
-    /// position, or the host's; nothing is activated until drawn.
+    /// position, or the host's; nothing is activated until drawn. A new
+    /// revision is the host's answer to the edits in flight.
     fn follow(&mut self, document: &Document) {
         if document.revision() != self.revision {
             self.revision = document.revision();
+            self.edit_in_flight = false;
             for list in &mut self.lists {
                 list.rebase(document);
             }
         }
     }
 
-    /// ID of the focused enabled choice, if any; `None` while a tree or
-    /// table has focus.
+    /// ID of the focused enabled choice, if any; `None` while a tree, table,
+    /// tiles or text entry has focus.
     pub fn focused_choice(&self) -> Option<&str> {
         if self.zone.is_some() {
             return None;
@@ -253,6 +321,11 @@ impl DocumentController {
 
     /// [`Self::render`] with a presentation, such as the console profile
     /// (MUI-023) that `webterminal` draws with (MUI-035).
+    ///
+    /// A focused text entry is drawn with the cell at its caret in reverse
+    /// video, and the terminal's cursor is placed on that cell (MUI-048).
+    /// An entry that this document no longer holds enabled is drawn
+    /// unfocused, and nothing else is focused.
     pub fn render_with(
         &mut self,
         frame: &mut Frame<'_>,
@@ -265,16 +338,19 @@ impl DocumentController {
             return Err(RenderError::StaleScreen);
         }
         self.follow(document);
-        let focus = match self.focused_item() {
-            Some((widget, item)) => Some(Focus::Item { widget, item }),
-            None => self.focused_choice().map(Focus::Choice),
+        // An entry this document no longer holds enabled is drawn unfocused.
+        let shown = enabled_entries(document);
+        let focus = match (self.focused_item(), self.focused_entry()) {
+            (Some((widget, item)), _) => Some(Focus::Item { widget, item }),
+            (None, Some(entry)) if shown.iter().any(|id| id == entry) => Some(Focus::Entry(entry)),
+            _ => self.focused_choice().map(Focus::Choice),
         };
         match render_document_paged_focus(frame, area, document, focus, self.offset, presentation) {
             Ok(page) => {
                 self.offset = page.offset;
                 self.page = Some(page);
                 // The focused row is now drawn, in view: Enter may act on it.
-                if let Some(zone) = self.zone {
+                if let Some(zone) = self.list_zone() {
                     self.lists[zone].shown();
                 }
                 Ok(page)
@@ -287,6 +363,17 @@ impl DocumentController {
     }
 
     /// Apply one key to the document that is currently displayed.
+    ///
+    /// Holding (MUI-048): after an [`Outcome::Entry`] on a document with a
+    /// revision, an edit is in flight until a document with another
+    /// revision of the screen, the host's answer, is passed to this
+    /// controller. Until then `Activate` and `Back`, which would confirm,
+    /// select a choice or go back on a value the person has not seen, are
+    /// held: they give [`Outcome::Continue`], and the latest one is kept.
+    /// Once the answer has arrived, [`Self::release`] gives it. `Cancel` and
+    /// `Interrupt` are never held, and neither are edits, which compose on
+    /// the host's echo of earlier ones, nor zone moves, which are local.
+    /// Without revisions there is no answer to wait for, so nothing is held.
     pub fn handle(
         &mut self,
         document: &Document,
@@ -296,13 +383,62 @@ impl DocumentController {
             return Err(StaleScreen);
         }
         self.follow(document);
+        if !self.edit_in_flight {
+            // Held, then not released before this key: the person has gone
+            // on, so it is dropped rather than acted on late.
+            self.held = None;
+        } else if matches!(key, DocumentKey::Activate | DocumentKey::Back) {
+            self.held = Some(key);
+            return Ok(Outcome::Continue);
+        }
+        let outcome = self.key_outcome(document, key)?;
+        if matches!(outcome, Outcome::Entry(_)) && document.revision().is_some() {
+            self.edit_in_flight = true;
+        }
+        Ok(outcome)
+    }
+
+    /// The key held while an edit was in flight (see [`Self::handle`]),
+    /// applied to `document` once it is the host's answer, a new revision of
+    /// the screen; [`Outcome::Continue`] when no key is held, or while the
+    /// edit is still in flight, when the key stays held. Call it with each
+    /// new document of the screen, after drawing it and before the next key:
+    /// a held key not released before the next key is dropped. A new screen
+    /// needs a new controller, so a held key never crosses screens.
+    pub fn release(&mut self, document: &Document) -> Result<Outcome, StaleScreen> {
+        if document.screen_id() != self.screen.id {
+            return Err(StaleScreen);
+        }
+        self.follow(document);
+        if self.edit_in_flight {
+            return Ok(Outcome::Continue);
+        }
+        match self.held.take() {
+            Some(key) => self.handle(document, key),
+            None => Ok(Outcome::Continue),
+        }
+    }
+
+    /// The key held while an edit is in flight, if any.
+    pub fn held_key(&self) -> Option<&DocumentKey> {
+        self.held.as_ref()
+    }
+
+    fn key_outcome(
+        &mut self,
+        document: &Document,
+        key: DocumentKey,
+    ) -> Result<Outcome, StaleScreen> {
         if matches!(key, DocumentKey::NextZone | DocumentKey::PreviousZone)
-            && !self.lists.is_empty()
+            && !(self.lists.is_empty() && self.entries.is_empty())
         {
             self.next_zone(key == DocumentKey::NextZone);
             return Ok(Outcome::Continue);
         }
-        if let Some(Zone::Tiles(tiles)) = self.zone.map(|zone| &mut self.lists[zone]) {
+        if let Some(index) = self.entry_zone() {
+            return self.entry_key(document, index, key);
+        }
+        if let Some(Zone::Tiles(tiles)) = self.list_zone().map(|zone| &mut self.lists[zone]) {
             let tile_key = match key {
                 DocumentKey::Previous => TileKey::Up,
                 DocumentKey::Next => TileKey::Down,
@@ -313,10 +449,10 @@ impl DocumentController {
                 DocumentKey::Cancel => return Ok(Outcome::Cancel),
                 DocumentKey::Interrupt => return Ok(Outcome::Interrupt),
                 DocumentKey::LineUp | DocumentKey::PageUp | DocumentKey::Top => {
-                    return Ok(self.scroll_key(DocumentKey::LineUp));
+                    return Ok(self.scroll_key(true));
                 }
                 DocumentKey::LineDown | DocumentKey::PageDown | DocumentKey::Bottom => {
-                    return Ok(self.scroll_key(DocumentKey::LineDown));
+                    return Ok(self.scroll_key(false));
                 }
                 _ => return Ok(Outcome::Continue),
             };
@@ -325,7 +461,7 @@ impl DocumentController {
                 None => Outcome::Continue,
             });
         }
-        if let Some(zone) = self.zone {
+        if let Some(zone) = self.list_zone() {
             let page = self
                 .page
                 .map_or(1, |page| page.visible_content_rows.max(1) as u64);
@@ -341,14 +477,14 @@ impl DocumentController {
                 DocumentKey::Activate => ListKey::Activate,
                 DocumentKey::SortNext => ListKey::SortNext,
                 DocumentKey::SortReverse => ListKey::SortReverse,
-                DocumentKey::LineUp | DocumentKey::LineDown => {
-                    return Ok(self.scroll_key(key));
-                }
+                DocumentKey::LineUp => return Ok(self.scroll_key(true)),
+                DocumentKey::LineDown => return Ok(self.scroll_key(false)),
                 DocumentKey::Cancel => return Ok(Outcome::Cancel),
                 DocumentKey::Interrupt => return Ok(Outcome::Interrupt),
-                DocumentKey::NextZone | DocumentKey::PreviousZone | DocumentKey::Back => {
-                    return Ok(Outcome::Continue)
-                }
+                DocumentKey::NextZone
+                | DocumentKey::PreviousZone
+                | DocumentKey::Back
+                | DocumentKey::Edit(_) => return Ok(Outcome::Continue),
             };
             let Zone::List(list) = &mut self.lists[zone] else {
                 unreachable!("tiles handled above");
@@ -387,18 +523,73 @@ impl DocumentController {
             }
             DocumentKey::Cancel => return Ok(Outcome::Cancel),
             DocumentKey::Interrupt => return Ok(Outcome::Interrupt),
-            // Tree and table keys do nothing on choices.
+            // Tree, table and entry keys do nothing on choices.
             DocumentKey::Left
             | DocumentKey::Right
             | DocumentKey::SortNext
             | DocumentKey::SortReverse
-            | DocumentKey::Back => {}
+            | DocumentKey::Back
+            | DocumentKey::Edit(_) => {}
         }
         Ok(Outcome::Continue)
     }
 
-    fn scroll_key(&mut self, key: DocumentKey) -> Outcome {
-        if key == DocumentKey::LineUp {
+    /// A key while the text entry `index` has the focus (MUI-048): edits and
+    /// caret moves give an entry intent when the document accepts it, Enter
+    /// is the screen's Enter, the scroll keys scroll, and Up, Down, sorting
+    /// and `Back` do nothing.
+    fn entry_key(
+        &mut self,
+        document: &Document,
+        index: usize,
+        key: DocumentKey,
+    ) -> Result<Outcome, StaleScreen> {
+        let edit = match key {
+            DocumentKey::Edit(edit) => edit,
+            DocumentKey::Left => TextEdit::Caret(CaretMove::Left),
+            DocumentKey::Right => TextEdit::Caret(CaretMove::Right),
+            DocumentKey::Top => TextEdit::Caret(CaretMove::Home),
+            DocumentKey::Bottom => TextEdit::Caret(CaretMove::End),
+            DocumentKey::Activate => {
+                return Ok(match self.navigation.handle(&self.screen, Key::Activate)? {
+                    Some(event) => Outcome::Select(event),
+                    None => Outcome::Continue,
+                });
+            }
+            DocumentKey::Cancel => return Ok(Outcome::Cancel),
+            DocumentKey::Interrupt => return Ok(Outcome::Interrupt),
+            DocumentKey::LineUp => return Ok(self.scroll_key(true)),
+            DocumentKey::LineDown => return Ok(self.scroll_key(false)),
+            DocumentKey::PageUp => {
+                self.scroll_to(|o, page| o.saturating_sub(page.visible_content_rows.max(1)));
+                return Ok(Outcome::Continue);
+            }
+            DocumentKey::PageDown => {
+                self.scroll_to(|o, page| o.saturating_add(page.visible_content_rows.max(1)));
+                return Ok(Outcome::Continue);
+            }
+            DocumentKey::Previous
+            | DocumentKey::Next
+            | DocumentKey::NextZone
+            | DocumentKey::PreviousZone
+            | DocumentKey::SortNext
+            | DocumentKey::SortReverse
+            | DocumentKey::Back => return Ok(Outcome::Continue),
+        };
+        let intent = EntryIntent {
+            screen_id: self.screen.id.clone(),
+            revision: document.revision(),
+            widget: self.entries[index].clone(),
+            edit,
+        };
+        Ok(match document.check_entry_intent(&intent) {
+            Ok(()) => Outcome::Entry(intent),
+            Err(_) => Outcome::Continue,
+        })
+    }
+
+    fn scroll_key(&mut self, up: bool) -> Outcome {
+        if up {
             self.scroll_to(|o, _| o.saturating_sub(1));
         } else {
             self.scroll_to(|o, _| o.saturating_add(1));
@@ -406,24 +597,58 @@ impl DocumentController {
         Outcome::Continue
     }
 
-    /// Zones in order: each tree or table, then the choices when one is
-    /// enabled.
+    /// Zones in order: each tree, table or tiles, each enabled text entry,
+    /// then the choices when one is enabled.
     fn next_zone(&mut self, forward: bool) {
+        let focusable = self.lists.len() + self.entries.len();
         let choices = self.navigation.focused().is_some();
-        let zones = self.lists.len() + usize::from(choices);
-        let current = self.zone.unwrap_or(self.lists.len());
+        let zones = focusable + usize::from(choices);
+        let current = self.zone.unwrap_or(focusable);
         let next = if forward {
             (current + 1) % zones
         } else {
             (current + zones - 1) % zones
         };
-        self.zone = (next < self.lists.len()).then_some(next);
+        self.zone = (next < focusable).then_some(next);
     }
 
     fn scroll_to(&mut self, next: impl FnOnce(usize, PageInfo) -> usize) {
         if let Some(page) = self.page {
             self.offset = next(self.offset, page).min(page.max_offset);
         }
+    }
+
+    /// Map a crossterm key event knowing the focus (MUI-048). While a text
+    /// entry has the focus, a printable character without a modifier other
+    /// than Shift gives an insert (Space and letters included: they never
+    /// scroll or sort here), unless it is a control or right-to-left
+    /// character; Backspace and Delete give their edit, and Left, Right,
+    /// Home and End move the caret. Enter, Escape, Ctrl+C, Tab and
+    /// Shift+Tab, and every other key, are as [`decode_key`]. Otherwise this
+    /// is [`decode_key`]. Pasting with Ctrl+V is not decoded in this stage.
+    #[cfg(feature = "crossterm")]
+    pub fn decode_key(&self, event: &ratatui::crossterm::event::KeyEvent) -> Option<DocumentKey> {
+        use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+        if self.entry_zone().is_none() || event.kind == KeyEventKind::Release {
+            return decode_key(event);
+        }
+        let modifiers = event.modifiers;
+        let edit = match event.code {
+            KeyCode::Char(ch) if (modifiers - KeyModifiers::SHIFT).is_empty() => {
+                if ch.is_control() || manyui_core::is_right_to_left(ch) {
+                    return None;
+                }
+                TextEdit::Insert(ch.to_string())
+            }
+            KeyCode::Backspace if modifiers.is_empty() => TextEdit::Backspace,
+            KeyCode::Delete if modifiers.is_empty() => TextEdit::Delete,
+            KeyCode::Left if modifiers.is_empty() => TextEdit::Caret(CaretMove::Left),
+            KeyCode::Right if modifiers.is_empty() => TextEdit::Caret(CaretMove::Right),
+            KeyCode::Home if modifiers.is_empty() => TextEdit::Caret(CaretMove::Home),
+            KeyCode::End if modifiers.is_empty() => TextEdit::Caret(CaretMove::End),
+            _ => return decode_key(event),
+        };
+        Some(DocumentKey::Edit(edit))
     }
 }
 
@@ -435,7 +660,8 @@ impl DocumentController {
 /// page down/up, `j`/`k` one row down/up, `g`/`G` top/bottom. Printable
 /// characters never activate, cancel or move focus. `s` and `S` sort a
 /// table: valid only while no zone takes text input; once one does, typed
-/// letters must go to the field, never to sorting.
+/// letters must go to the field, never to sorting, as
+/// [`DocumentController::decode_key`] does.
 #[cfg(feature = "crossterm")]
 pub fn decode_key(event: &ratatui::crossterm::event::KeyEvent) -> Option<DocumentKey> {
     use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
@@ -1129,5 +1355,314 @@ mod tests {
         c.handle(&doc, DocumentKey::NextZone).unwrap();
         assert_eq!(c.focused_item(), Some(("tree", "home")));
         draw(&mut terminal, &mut c, &doc);
+    }
+
+    fn entry(id: &str, value: &str, enabled: bool) -> Widget {
+        Widget::TextEntry {
+            id: id.into(),
+            label: "Name".into(),
+            value: value.into(),
+            caret: value.chars().count() as u32,
+            max_length: 63,
+            enabled,
+            error: None,
+        }
+    }
+
+    /// A form at this revision: a text entry, then OK.
+    fn form(revision: u64, value: &str) -> Document {
+        let children = vec![entry("host", value, true), choice("ok", true)];
+        document("form", 0, children).with_revision(revision)
+    }
+
+    fn insert(text: &str) -> DocumentKey {
+        DocumentKey::Edit(TextEdit::Insert(text.into()))
+    }
+
+    fn edited(revision: Option<u64>, edit: TextEdit) -> Result<Outcome, StaleScreen> {
+        Ok(Outcome::Entry(EntryIntent {
+            screen_id: "form".into(),
+            revision,
+            widget: "host".into(),
+            edit,
+        }))
+    }
+
+    fn is_edit(outcome: Result<Outcome, StaleScreen>) -> bool {
+        matches!(outcome, Ok(Outcome::Entry(_)))
+    }
+
+    fn ok() -> Result<Outcome, StaleScreen> {
+        Ok(Outcome::Select(Select {
+            screen_id: "form".into(),
+            choice_id: "ok".into(),
+        }))
+    }
+
+    #[test]
+    fn typing_in_a_text_entry_gives_entry_intents() {
+        let doc = form(3, "ab");
+        let mut c = DocumentController::new(&doc);
+        // Without a tree, table or tiles, focus starts in the first entry.
+        assert_eq!(c.focused_entry(), Some("host"));
+        assert_eq!(c.focused_choice(), None);
+        assert_eq!(c.focused_item(), None);
+        for (key, edit) in [
+            (insert("c"), TextEdit::Insert("c".into())),
+            (DocumentKey::Edit(TextEdit::Backspace), TextEdit::Backspace),
+            (DocumentKey::Edit(TextEdit::Delete), TextEdit::Delete),
+            (DocumentKey::Left, TextEdit::Caret(CaretMove::Left)),
+            (DocumentKey::Right, TextEdit::Caret(CaretMove::Right)),
+            (DocumentKey::Top, TextEdit::Caret(CaretMove::Home)),
+            (DocumentKey::Bottom, TextEdit::Caret(CaretMove::End)),
+            (
+                DocumentKey::Edit(TextEdit::Caret(CaretMove::To(1))),
+                TextEdit::Caret(CaretMove::To(1)),
+            ),
+        ] {
+            assert_eq!(c.handle(&doc, key), edited(Some(3), edit));
+        }
+        // What the document refuses is not sent, and Up, Down and sorting
+        // do nothing in an entry.
+        for key in [
+            insert(""),
+            insert("\u{5D0}"),
+            insert("a\nb"),
+            DocumentKey::Edit(TextEdit::Caret(CaretMove::To(9))),
+            DocumentKey::Previous,
+            DocumentKey::Next,
+            DocumentKey::SortNext,
+        ] {
+            assert_eq!(c.handle(&doc, key), Ok(Outcome::Continue));
+        }
+        assert_eq!(c.focused_entry(), Some("host"));
+        // An edit is made on the revision shown.
+        let next = form(4, "abc");
+        assert_eq!(
+            c.handle(&next, insert("d")),
+            edited(Some(4), TextEdit::Insert("d".into()))
+        );
+    }
+
+    #[test]
+    fn enter_is_held_while_an_edit_is_in_flight() {
+        let first = form(1, "ab");
+        let mut c = DocumentController::new(&first);
+        // Nothing in flight: Enter is the screen's Enter at once.
+        assert_eq!(c.handle(&first, DocumentKey::Activate), ok());
+        assert!(is_edit(c.handle(&first, insert("c"))));
+        // Held, and only the latest held key is kept.
+        assert_eq!(c.handle(&first, DocumentKey::Back), Ok(Outcome::Continue));
+        assert_eq!(c.held_key(), Some(&DocumentKey::Back));
+        assert_eq!(
+            c.handle(&first, DocumentKey::Activate),
+            Ok(Outcome::Continue)
+        );
+        assert_eq!(c.held_key(), Some(&DocumentKey::Activate));
+        // Cancel and Interrupt are never held.
+        assert_eq!(c.handle(&first, DocumentKey::Cancel), Ok(Outcome::Cancel));
+        assert_eq!(
+            c.handle(&first, DocumentKey::Interrupt),
+            Ok(Outcome::Interrupt)
+        );
+        // Edits compose and are never held; nor is a zone move.
+        assert!(is_edit(c.handle(&first, insert("d"))));
+        assert_eq!(c.held_key(), Some(&DocumentKey::Activate));
+        // Still the revision of the edits: nothing is released.
+        assert_eq!(c.release(&first), Ok(Outcome::Continue));
+        assert_eq!(c.held_key(), Some(&DocumentKey::Activate));
+        // The host's answer: Enter goes on that revision, once.
+        let second = form(2, "abcd");
+        assert_eq!(c.release(&second), ok());
+        assert_eq!(c.held_key(), None);
+        assert_eq!(c.release(&second), Ok(Outcome::Continue));
+        assert_eq!(c.handle(&second, DocumentKey::Activate), ok());
+    }
+
+    #[test]
+    fn cancel_and_interrupt_are_never_held() {
+        let doc = form(1, "ab");
+        for (key, outcome) in [
+            (DocumentKey::Cancel, Outcome::Cancel),
+            (DocumentKey::Interrupt, Outcome::Interrupt),
+        ] {
+            let mut c = DocumentController::new(&doc);
+            assert!(is_edit(c.handle(&doc, insert("c"))));
+            c.handle(&doc, DocumentKey::Activate).unwrap();
+            assert_eq!(c.handle(&doc, key), Ok(outcome));
+            // The held Enter stays held, and the edit in flight.
+            assert_eq!(c.held_key(), Some(&DocumentKey::Activate));
+            assert_eq!(c.release(&doc), Ok(Outcome::Continue));
+        }
+    }
+
+    #[test]
+    fn a_held_key_is_dropped_when_not_released_or_on_another_screen() {
+        let first = form(1, "ab");
+        let mut c = DocumentController::new(&first);
+        assert!(is_edit(c.handle(&first, insert("c"))));
+        c.handle(&first, DocumentKey::Activate).unwrap();
+        // The answer arrives, but a key comes before any release.
+        let second = form(2, "abc");
+        assert!(is_edit(c.handle(&second, DocumentKey::Left)));
+        assert_eq!(c.held_key(), None);
+        assert_eq!(c.release(&second), Ok(Outcome::Continue));
+        // Another screen: refused, and a new controller holds nothing.
+        c.handle(&second, DocumentKey::Activate).unwrap();
+        assert_eq!(c.held_key(), Some(&DocumentKey::Activate));
+        let children = vec![entry("host", "abc", true), choice("ok", true)];
+        let other = document("other", 0, children).with_revision(3);
+        assert_eq!(c.release(&other), Err(StaleScreen));
+        assert_eq!(c.handle(&other, DocumentKey::Activate), Err(StaleScreen));
+        let mut fresh = DocumentController::new(&other);
+        assert_eq!(fresh.held_key(), None);
+        assert_eq!(fresh.release(&other), Ok(Outcome::Continue));
+    }
+
+    #[test]
+    fn without_revisions_nothing_is_held() {
+        let children = vec![entry("host", "ab", true), choice("ok", true)];
+        let doc = document("form", 0, children);
+        let mut c = DocumentController::new(&doc);
+        assert_eq!(
+            c.handle(&doc, insert("c")),
+            edited(None, TextEdit::Insert("c".into()))
+        );
+        assert_eq!(c.handle(&doc, DocumentKey::Activate), ok());
+        assert_eq!(c.held_key(), None);
+    }
+
+    /// The focused tree, table or tiles, entry or choice.
+    fn focused(c: &DocumentController) -> &str {
+        c.focused_item()
+            .map(|(widget, _)| widget)
+            .or_else(|| c.focused_entry())
+            .or_else(|| c.focused_choice())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn tab_goes_through_the_lists_then_the_entries_then_the_choices() {
+        let table = Widget::Table {
+            id: "t".into(),
+            columns: vec![manyui_core::Column {
+                header: "Name".into(),
+                align: manyui_core::Align::Start,
+            }],
+            sort: None,
+            rows: vec![manyui_core::TableRow {
+                id: "r0".into(),
+                cells: vec!["file 0".into()],
+            }],
+            window: None,
+            focused: None,
+        };
+        let children = vec![
+            table,
+            entry("host", "ab", true),
+            entry("off", "", false),
+            choice("back", true),
+        ];
+        let doc = document("form", 0, children)
+            .with_footer(vec![entry("note", "", true)])
+            .unwrap();
+        let mut c = DocumentController::new(&doc);
+        assert_eq!(focused(&c), "t");
+        let mut order = Vec::new();
+        for _ in 0..4 {
+            c.handle(&doc, DocumentKey::NextZone).unwrap();
+            order.push(focused(&c).to_owned());
+        }
+        assert_eq!(order, ["host", "note", "back", "t"]);
+        order.clear();
+        for _ in 0..4 {
+            c.handle(&doc, DocumentKey::PreviousZone).unwrap();
+            order.push(focused(&c).to_owned());
+        }
+        assert_eq!(order, ["back", "note", "host", "t"]);
+    }
+
+    #[test]
+    fn a_disabled_entry_is_not_a_zone() {
+        let children = vec![
+            entry("host", "ab", false),
+            choice("back", true),
+            choice("ok", true),
+        ];
+        let doc = document("form", 0, children);
+        let mut c = DocumentController::new(&doc);
+        assert_eq!(c.focused_entry(), None);
+        assert_eq!(c.focused_choice(), Some("back"));
+        // Tab moves between the choices, as without an entry.
+        c.handle(&doc, DocumentKey::NextZone).unwrap();
+        assert_eq!(c.focused_choice(), Some("ok"));
+        assert_eq!(c.handle(&doc, insert("c")), Ok(Outcome::Continue));
+    }
+
+    #[cfg(feature = "crossterm")]
+    #[test]
+    fn decoding_with_an_entry_focused_gives_edits() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let key = KeyEvent::new;
+        let doc = form(1, "ab");
+        let mut c = DocumentController::new(&doc);
+        // Space and letters are text here: they never scroll or sort.
+        for (ch, modifiers) in [
+            (' ', KeyModifiers::NONE),
+            ('j', KeyModifiers::NONE),
+            ('s', KeyModifiers::NONE),
+            ('G', KeyModifiers::SHIFT),
+            ('\u{E9}', KeyModifiers::NONE),
+        ] {
+            assert_eq!(
+                c.decode_key(&key(KeyCode::Char(ch), modifiers)),
+                Some(insert(&ch.to_string()))
+            );
+        }
+        let edit = |edit| Some(DocumentKey::Edit(edit));
+        for (code, expected) in [
+            (KeyCode::Backspace, edit(TextEdit::Backspace)),
+            (KeyCode::Delete, edit(TextEdit::Delete)),
+            (KeyCode::Left, edit(TextEdit::Caret(CaretMove::Left))),
+            (KeyCode::Right, edit(TextEdit::Caret(CaretMove::Right))),
+            (KeyCode::Home, edit(TextEdit::Caret(CaretMove::Home))),
+            (KeyCode::End, edit(TextEdit::Caret(CaretMove::End))),
+            (KeyCode::Enter, Some(DocumentKey::Activate)),
+            (KeyCode::Esc, Some(DocumentKey::Cancel)),
+            (KeyCode::Tab, Some(DocumentKey::NextZone)),
+            (KeyCode::Up, Some(DocumentKey::Previous)),
+        ] {
+            assert_eq!(c.decode_key(&key(code, KeyModifiers::NONE)), expected);
+        }
+        assert_eq!(
+            c.decode_key(&key(KeyCode::BackTab, KeyModifiers::SHIFT)),
+            Some(DocumentKey::PreviousZone)
+        );
+        assert_eq!(
+            c.decode_key(&key(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            Some(DocumentKey::Interrupt)
+        );
+        // Right-to-left text, Alt, and Ctrl+V: no paste in this stage.
+        for (ch, modifiers) in [
+            ('\u{5D0}', KeyModifiers::NONE),
+            ('j', KeyModifiers::ALT),
+            ('v', KeyModifiers::CONTROL),
+        ] {
+            assert_eq!(c.decode_key(&key(KeyCode::Char(ch), modifiers)), None);
+        }
+        // The free function is unchanged, and so is the method off the entry.
+        let space = key(KeyCode::Char(' '), KeyModifiers::NONE);
+        assert_eq!(decode_key(&space), Some(DocumentKey::PageDown));
+        assert_eq!(
+            decode_key(&key(KeyCode::Backspace, KeyModifiers::NONE)),
+            Some(DocumentKey::Back)
+        );
+        c.handle(&doc, DocumentKey::NextZone).unwrap();
+        assert_eq!(c.focused_choice(), Some("ok"));
+        assert_eq!(c.decode_key(&space), Some(DocumentKey::PageDown));
+        assert_eq!(
+            c.decode_key(&key(KeyCode::Char('s'), KeyModifiers::NONE)),
+            Some(DocumentKey::SortNext)
+        );
     }
 }
