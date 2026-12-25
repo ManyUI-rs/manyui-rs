@@ -1280,7 +1280,10 @@ mod entry {
             let mut widget = base.clone();
             widget["value"] = json!(value);
             widget["caret"] = json!(0);
-            assert!(decode(&document_with(widget).to_string()).is_ok(), "{value:?}");
+            assert!(
+                decode(&document_with(widget).to_string()).is_ok(),
+                "{value:?}"
+            );
         }
         let secret = json!({"type": "secret_entry", "id": "pass", "label": "Passphrase",
                             "length": 0, "cursor": true});
@@ -1510,7 +1513,11 @@ mod unicode_text {
             let mut value = disks();
             value[member] = marks;
             let error = refused(&value);
-            assert_eq!((error.code(), error.widget_id()), (code, Some(widget)), "{value}");
+            assert_eq!(
+                (error.code(), error.widget_id()),
+                (code, Some(widget)),
+                "{value}"
+            );
         }
         let mut value = disks();
         value["literal"] = json!([""]);

@@ -2604,7 +2604,10 @@ mod unicode_text_tests {
     fn a_field_takes_its_first_strong_direction_else_the_base_one() {
         let ltr = Document::new("s".into(), "T".into(), text("t", "x")).unwrap();
         let rtl = ltr.clone().with_dir(Direction::Rtl);
-        assert_eq!(ltr.text_direction("\u{5E9}\u{5DC}\u{5D5}\u{5DD}"), Direction::Rtl);
+        assert_eq!(
+            ltr.text_direction("\u{5E9}\u{5DC}\u{5D5}\u{5DD}"),
+            Direction::Rtl
+        );
         assert_eq!(rtl.text_direction("Disk 1"), Direction::Ltr);
         assert_eq!(ltr.text_direction("42"), Direction::Ltr);
         assert_eq!(rtl.text_direction("42"), Direction::Rtl);
@@ -2644,7 +2647,10 @@ mod unicode_text_tests {
         assert!(whole.is_literal_column("disks", 1));
         assert!(whole.literal_columns().is_empty());
         // What a renderer shows of a literal cell: the override, visibly.
-        assert_eq!(escape_untrusted("Disk\u{202E}txt.exe"), "Disk<U+202E>txt.exe");
+        assert_eq!(
+            escape_untrusted("Disk\u{202E}txt.exe"),
+            "Disk<U+202E>txt.exe"
+        );
         // Only widgets and columns of the body, never a slot.
         for widget in ["nothing", "key"] {
             assert_eq!(

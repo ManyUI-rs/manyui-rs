@@ -47,14 +47,16 @@ pub(crate) fn valid_lang(tag: &str) -> bool {
     if tag.is_empty() || tag.len() > MAX_LANG_BYTES {
         return false;
     }
-    tag.split('-').enumerate().all(|(index, subtag)| {
-        (1..=8).contains(&subtag.len())
-            && if index == 0 {
-                subtag.bytes().all(|b| b.is_ascii_alphabetic())
-            } else {
-                subtag.bytes().all(|b| b.is_ascii_alphanumeric())
-            }
-    })
+    tag.split('-')
+        .enumerate()
+        .all(|(index, subtag)| valid_subtag(index, subtag))
+}
+
+/// Subtag `index` of a language tag: 1 to 8 ASCII letters, or letters and
+/// digits after the first.
+fn valid_subtag(index: usize, subtag: &str) -> bool {
+    let allowed = |b: u8| b.is_ascii_alphabetic() || (index > 0 && b.is_ascii_digit());
+    (1..=8).contains(&subtag.len()) && subtag.bytes().all(allowed)
 }
 
 #[cfg(test)]
