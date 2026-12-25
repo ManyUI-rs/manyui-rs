@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+device_name = "node-a"
+device_name_caret = 6
+# No error shown: `{ absent = true }` leaves an optional key out.
+device_name_error = { absent = true }
+time_server = "192.0.2.123"
+time_server_caret = 11

@@ -1,0 +1,114 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: The workspace of a fictitious notes application, in French: the vault, a filtered explorer, the open notes, the selected note as untrusted text, its outgoing links in three groups, nested tags and a status line.
+
+# The open notes are a small table until a tabs widget exists. Filtering
+# the explorer as one types is the host's work: the document holds the
+# search value and the tree already filtered.
+
+format = "manyui-template/1"
+screen_id = "workspace"
+title = { param = "vault_name" }
+lang = "fr"
+
+[[widget]]
+type = "group"
+id = "workspace"
+label = ""
+
+[[widget]]
+in = "workspace"
+type = "status"
+id = "vault-kind"
+label = "Stockage"
+value = { param = "vault_kind" }
+tone = "neutral"
+
+[[widget]]
+in = "workspace"
+type = "group"
+id = "explorer"
+label = "Explorateur"
+
+[[widget]]
+in = "explorer"
+type = "text_entry"
+id = "search"
+label = "Rechercher"
+value = { param = "search" }
+caret = { param = "search_caret" }
+max_length = 200
+enabled = true
+
+[[widget]]
+in = "explorer"
+type = "tree"
+id = "notes"
+columns = [{ header = "Nom", align = "start" }]
+rows = { param = "explorer" }
+focused = { param = "explorer_focused" }
+
+[[widget]]
+in = "workspace"
+type = "table"
+id = "open-notes"
+columns = [
+  { header = "Note", align = "start" },
+  { header = "État", align = "start" },
+]
+rows = { param = "open_notes" }
+focused = { param = "open_focused" }
+
+[[widget]]
+in = "workspace"
+type = "untrusted"
+id = "note"
+label = { param = "note_title" }
+lines = { param = "note_lines" }
+
+[[widget]]
+in = "workspace"
+type = "group"
+id = "outgoing"
+label = "Liens sortants"
+
+[[widget]]
+in = "outgoing"
+type = "group"
+id = "links-notes"
+label = { param = "links_notes_label" }
+children = { param = "links_notes" }
+
+[[widget]]
+in = "outgoing"
+type = "group"
+id = "links-files"
+label = { param = "links_files_label" }
+children = { param = "links_files" }
+
+[[widget]]
+in = "outgoing"
+type = "group"
+id = "links-missing"
+label = { param = "links_missing_label" }
+children = { param = "links_missing" }
+
+[[widget]]
+in = "workspace"
+type = "tree"
+id = "tags"
+columns = [
+  { header = "Étiquette", align = "start" },
+  { header = "Notes", align = "end" },
+]
+rows = { param = "tags" }
+
+[[footer]]
+type = "text"
+id = "save-state"
+text = { param = "save_state" }
+
+[[footer]]
+type = "muted"
+id = "counts"
+text = { param = "counts" }

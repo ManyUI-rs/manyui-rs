@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: The incoming links of a note: the notes that link to it and the notes that name it without a link, each with an untrusted excerpt.
+
+format = "manyui-template/1"
+screen_id = "backlinks"
+title = { param = "title" }
+lang = "fr"
+back = true
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "group"
+id = "linked"
+label = { param = "linked_label" }
+
+[[widget]]
+in = "linked"
+type = "tree"
+id = "linked-notes"
+columns = [
+  { header = "Note", align = "start" },
+  { header = "Extrait", align = "start" },
+]
+rows = { param = "linked" }
+focused = { param = "linked_focused" }
+untrusted_columns = [1]
+
+[[widget]]
+in = "main"
+type = "group"
+id = "unlinked"
+label = { param = "unlinked_label" }
+
+[[widget]]
+in = "unlinked"
+type = "tree"
+id = "unlinked-notes"
+columns = [
+  { header = "Note", align = "start" },
+  { header = "Extrait", align = "start" },
+]
+rows = { param = "unlinked" }
+untrusted_columns = [1]

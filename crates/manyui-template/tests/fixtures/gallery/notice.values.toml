@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+summary = "The service will be unavailable for about one hour."
+window = "2027-01-09, 02:00 to 03:00 UTC"

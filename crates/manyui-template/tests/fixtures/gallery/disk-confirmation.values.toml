@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+# The model holds U+202E (RIGHT-TO-LEFT OVERRIDE): marked literal, it is
+# shown as an escape, never applied.
+disks = [
+  { id = "disk-1", cells = ["Example\u202E4321 BSU", "SN-0000-0001", "512 GB"] },
+]
+target = "/dev/disk-1"
+erase_warning = "Everything on disk-1 will be erased."

@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: Instruments of a fictitious pumping station, a tank, a gauge and a LED, each with the public text a text renderer shows in its place.
+
+# Display only: an instrument takes no intent. Each value is in its
+# traits, a parameter as a whole, and in its text, which the host writes.
+
+format = "manyui-template/1"
+screen_id = "station"
+title = "Station 1"
+back = true
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "instrument"
+id = "tank"
+kind = "tank"
+name = "Tank level"
+text = { param = "tank_text" }
+ranges = [{ from = 90, to = 100, role = "warning" }]
+traits = { param = "tank" }
+
+[[widget]]
+in = "main"
+type = "instrument"
+id = "pressure"
+kind = "gauge"
+name = "Outlet pressure"
+text = { param = "pressure_text" }
+ranges = [
+  { from = 0, to = 8, role = "normal" },
+  { from = 8, to = 10, role = "alarm" },
+]
+traits = { param = "pressure" }
+
+[[widget]]
+in = "main"
+type = "instrument"
+id = "pump"
+kind = "led"
+name = "Pump 1"
+text = { param = "pump_text" }
+display = { param = "pump_display" }
+traits = { param = "pump" }

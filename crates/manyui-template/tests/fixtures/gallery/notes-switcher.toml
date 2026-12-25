@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: The quick switcher of the notes application: a search entry over a windowed list of matching notes, opened with OK and closed with Back.
+
+format = "manyui-template/1"
+screen_id = "switcher"
+title = "Ouvrir une note"
+lang = "fr"
+ok = true
+back = true
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "text_entry"
+id = "query"
+label = "Nom de la note"
+value = { param = "query" }
+caret = { param = "query_caret" }
+max_length = 200
+enabled = true
+
+[[widget]]
+in = "main"
+type = "table"
+id = "matches"
+columns = [
+  { header = "Nom", align = "start" },
+  { header = "Dossier", align = "start" },
+]
+rows = { param = "matches" }
+window = { offset = 0, total = { param = "match_count" } }
+focused = { param = "focused" }
+
+[[widget]]
+in = "main"
+type = "muted"
+id = "hint"
+text = "Les flèches choisissent une note ; Entrée l'ouvre, Échap ferme."

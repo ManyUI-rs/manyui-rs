@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+title = "Vue « À reprendre »"
+tag = "projet"
+direction = "descending"
+results = [
+  { id = "note:Projets/Plan", cells = ["Plan", "Projets", "2027-01-08"] },
+  { id = "note:A", cells = ["A", "", "2027-01-05"] },
+  { id = "note:Archives/Plan 2025", cells = ["Plan 2025", "Archives", "2026-11-30"] },
+]
+focused = { absent = true }
+count = "3 notes"

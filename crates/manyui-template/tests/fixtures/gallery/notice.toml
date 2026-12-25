@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: A notice screen: a planned maintenance window, its details and one way on, with Enter.
+
+format = "manyui-template/1"
+screen_id = "notice"
+title = "Planned maintenance"
+ok = true
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "text"
+id = "summary"
+text = { param = "summary" }
+
+[[widget]]
+in = "main"
+type = "field"
+id = "window"
+label = "Window"
+value = { known = { param = "window" } }
+
+[[widget]]
+in = "main"
+type = "field"
+id = "contact"
+label = "Contact"
+value = "not_provided"
+
+[[widget]]
+in = "main"
+type = "muted"
+id = "details"
+text = "Saved work is kept. Open sessions are closed at the start of the window."
+
+[[widget]]
+in = "main"
+type = "choice"
+id = "continue"
+label = "Continue"
+enabled = true

@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: Unlocking an encrypted vault with its password, in a secret entry that shows only its length, with room for an error after a wrong password.
+
+format = "manyui-template/1"
+screen_id = "unlock"
+title = { param = "title" }
+lang = "fr"
+ok = true
+back = true
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "secret_entry"
+id = "password"
+label = "Mot de passe"
+length = { param = "length" }
+cursor = true
+
+[[widget]]
+in = "main"
+type = "group"
+id = "feedback"
+label = ""
+children = { param = "feedback" }
+
+[[widget]]
+in = "main"
+type = "choice"
+id = "unlock"
+label = "Déverrouiller"
+enabled = { param = "can_unlock" }

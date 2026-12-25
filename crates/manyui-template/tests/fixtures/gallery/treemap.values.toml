@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+# Tiles on a 10 000 × 10 000 grid. "media" is a frame holding two tiles
+# one level deeper, inside its bounds.
+tiles = [
+  { id = "documents", x = 0, y = 0, w = 5000, h = 10000, tone = { category = 0 }, depth = 0, frame = false, label = "documents", detail = "48 GB" },
+  { id = "media", x = 5000, y = 0, w = 3500, h = 10000, tone = { category = 1 }, depth = 0, frame = true, label = "media", detail = "34 GB" },
+  { id = "media/photos", x = 5000, y = 0, w = 3500, h = 6000, tone = { category = 1 }, depth = 1, frame = false, label = "photos", detail = "20 GB" },
+  { id = "media/video", x = 5000, y = 6000, w = 3500, h = 4000, tone = { category = 1 }, depth = 1, frame = false, label = "video", detail = "14 GB" },
+  { id = "code", x = 8500, y = 0, w = 1500, h = 10000, tone = { category = 2 }, depth = 0, frame = false, label = "code", detail = "14 GB" },
+]
+selected = "media"
+rows = [
+  { id = "documents", cells = ["documents", "48 GB"] },
+  { id = "media", cells = ["media", "34 GB"] },
+  { id = "code", cells = ["code", "14 GB"] },
+]

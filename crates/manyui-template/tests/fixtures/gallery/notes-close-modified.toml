@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: Closing a modified note: keep the draft (first, the default), save, or close without saving, with Back to stay in the note.
+
+format = "manyui-template/1"
+screen_id = "close-modified"
+title = "Fermer une note modifiée ?"
+lang = "fr"
+back = true
+actions = ["keep-draft", "save", "discard"]
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "text"
+id = "question"
+text = { param = "question" }
+
+[[widget]]
+in = "main"
+type = "choice"
+id = "keep-draft"
+label = "Garder le brouillon"
+enabled = true
+
+[[widget]]
+in = "main"
+type = "choice"
+id = "save"
+label = "Enregistrer"
+enabled = { param = "can_save" }
+
+[[widget]]
+in = "main"
+type = "choice"
+id = "discard"
+label = "Fermer sans enregistrer"
+enabled = true

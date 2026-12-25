@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+vault_name = "Projets"
+vault_kind = "chiffré"
+search = "pl"
+search_caret = 2
+# Folders first, then notes, without the .md suffix.
+explorer = [
+  { id = "dir:Archives", depth = 0, expandable = true, expanded = true, cells = ["Archives"] },
+  { id = "note:Archives/Plan 2025", depth = 1, expandable = false, expanded = false, cells = ["Plan 2025"] },
+  { id = "dir:Projets", depth = 0, expandable = true, expanded = true, cells = ["Projets"] },
+  { id = "note:Projets/Plan", depth = 1, expandable = false, expanded = false, cells = ["Plan"] },
+]
+explorer_focused = "note:Projets/Plan"
+open_notes = [
+  { id = "open:Projets/Plan", cells = ["Plan", "modifiée"] },
+  { id = "open:Idées", cells = ["Idées", ""] },
+]
+open_focused = "open:Projets/Plan"
+note_title = "Plan"
+note_lines = [
+  "# Plan",
+  "Voir [[A]] et [[Idées]].",
+  "Pièce jointe : ![[plan.pdf]]",
+  "À faire : [[C]] #projet/plan #été",
+]
+links_notes_label = "Notes · 2"
+links_notes = [
+  { type = "link", id = "link-a", label = "A", target = { route = "note/A" } },
+  { type = "link", id = "link-idees", label = "Idées", target = { route = "note/Idées" } },
+]
+links_files_label = "Fichiers du coffre · 1"
+links_files = [
+  { type = "text", id = "file-plan-pdf", text = "plan.pdf" },
+]
+links_missing_label = "Liens sans note · 1"
+links_missing = [
+  { type = "muted", id = "missing-c", text = "C" },
+]
+tags = [
+  { id = "tag:projet", depth = 0, expandable = true, expanded = true, cells = ["projet", "2"] },
+  { id = "tag:projet/plan", depth = 1, expandable = false, expanded = false, cells = ["plan", "1"] },
+  { id = "tag:été", depth = 0, expandable = false, expanded = false, cells = ["été", "1"] },
+]
+save_state = "Modifications non enregistrées"
+counts = "5 mots · 25 caractères"
