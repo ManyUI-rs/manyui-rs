@@ -462,6 +462,37 @@ pub(crate) fn rows<'a>(
         } else {
             UnicodeWidthStr::width
         };
+        // A text entry (MUI-048): exactly as a text holding
+        // `{label}{separator}{value}`, then its error exactly as a warning.
+        if let Widget::TextEntry {
+            label,
+            value,
+            error,
+            ..
+        } = entry.widget
+        {
+            let text = manyui_core::text_entry_text(labels.separator, label, value);
+            result.push(Row {
+                text: presentation.text(&format!("{indent}{text}")),
+                choice: None,
+                item: None,
+                kind: RowKind::Normal,
+            });
+            if let Some(error) = error {
+                let text = if labels.warning.is_empty() {
+                    format!("{indent}{error}")
+                } else {
+                    format!("{indent}{}{}{error}", labels.warning, labels.separator)
+                };
+                result.push(Row {
+                    text: presentation.text(&text),
+                    choice: None,
+                    item: None,
+                    kind: RowKind::Warning,
+                });
+            }
+            continue;
+        }
         // Untrusted text (MUI-043, MUI-046): apart under a heading with the
         // untrusted mark, each line escaped totally and wrapped here, never
         // inside an escape, every row after `| `, so that no row of it can
@@ -595,6 +626,7 @@ pub(crate) fn rows<'a>(
                 Widget::Tree { .. } | Widget::Table { .. } => unreachable!("handled above"),
                 Widget::Tiles { .. } => unreachable!("handled above"),
                 Widget::Untrusted { .. } => unreachable!("handled above"),
+                Widget::TextEntry { .. } => unreachable!("handled above"),
                 // Console widgets (MUI-046), as in line mode. A critical
                 // status is drawn like a warning; its tone is in the text.
                 Widget::Link { label, target, .. } => (

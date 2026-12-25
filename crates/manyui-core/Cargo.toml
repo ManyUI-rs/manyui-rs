@@ -6,6 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# Extended grapheme clusters for a text entry's caret (MUI-048; MIT OR
+# Apache-2.0); already in the lock through ratatui.
+unicode-segmentation = "1.12"
 # Zeroizes on-screen-only content on drop (MIT OR Apache-2.0).
 zeroize = "1.8"
 

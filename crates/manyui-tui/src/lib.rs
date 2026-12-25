@@ -808,3 +808,68 @@ mod instrument_tests {
         assert_eq!(shown, rows(&text));
     }
 }
+
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+    use manyui_core::{text_entry_text, Widget};
+    use ratatui::{backend::TestBackend, Terminal};
+
+    fn screen(children: Vec<Widget>) -> Document {
+        Document::new(
+            "name".into(),
+            "Name".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: String::new(),
+                children,
+            },
+        )
+        .unwrap()
+    }
+
+    fn rows(doc: &Document) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(50, 8)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_document_with_labels(frame, frame.area(), doc, None, &Labels::english())
+                    .unwrap()
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..8)
+            .map(|y| (0..50).map(|x| buffer[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// MUI-048: an unfocused text entry is drawn exactly as a text holding
+    /// `{label}{separator}{value}`, then its error exactly as a warning.
+    #[test]
+    fn a_text_entry_is_drawn_as_text_then_its_error_as_a_warning() {
+        let error = "Letters, digits and hyphens only";
+        let entry = screen(vec![Widget::TextEntry {
+            id: "host".into(),
+            label: "Host name".into(),
+            value: "node_1".into(),
+            caret: 6,
+            max_length: 63,
+            enabled: true,
+            error: Some(error.into()),
+        }]);
+        let as_text = screen(vec![
+            Widget::Text {
+                id: "host".into(),
+                text: text_entry_text(": ", "Host name", "node_1"),
+            },
+            Widget::Warning {
+                id: "error".into(),
+                text: error.into(),
+            },
+        ]);
+        let shown = rows(&entry);
+        assert!(shown.contains("Host name: node_1"), "{shown}");
+        assert!(shown.contains("Warning: Letters"), "{shown}");
+        assert_eq!(shown, rows(&as_text));
+    }
+}

@@ -18,7 +18,7 @@
 //! that every document [`encode`] writes, [`decode`] reads back.
 use manyui_core::{
     Align, CheckState, Choice, Column, ControlProblem, Document, DocumentError, DrawingProblem,
-    FieldValue, FilterOption, InstrumentKind, InstrumentProblem, LinkTarget, NonFinite, Range,
+    EntryProblem, FieldValue, FilterOption, InstrumentKind, InstrumentProblem, LinkTarget, NonFinite, Range,
     RangeRole, SecretRepeat, Shading, Sort, SortDirection, StatusTone, StepState, Stroke,
     StrokePoint, TableRow, Tile, Tone, TraitValue, TreeRow, Widget, Window,
 };
@@ -145,6 +145,20 @@ impl From<DocumentError> for JsonError {
                 &widget,
             ),
             DocumentError::InstrumentInFooter => Self::new("instrument-in-footer"),
+            DocumentError::EntriesInFooter => Self::new("entries-in-footer"),
+            DocumentError::InvalidEntry { widget, problem } => Self::widget(
+                match problem {
+                    EntryProblem::Label => "entry.label",
+                    EntryProblem::Value => "entry.value",
+                    EntryProblem::Direction => "entry.direction",
+                    EntryProblem::TooLong => "entry.too-long",
+                    EntryProblem::MaxLength => "entry.max-length",
+                    EntryProblem::Caret => "entry.caret",
+                    EntryProblem::Error => "entry.error",
+                    _ => "entry.invalid",
+                },
+                &widget,
+            ),
             DocumentError::InvalidInstrument { widget, problem } => {
                 let (code, trait_name) = match problem {
                     InstrumentProblem::Kind => ("instrument.kind", None),
@@ -477,6 +491,17 @@ enum WidgetJson {
         repeat: Option<SecretRepeatJson>,
         length: u32,
         cursor: bool,
+    },
+    /// A public text entry (MUI-048): the host's value and caret.
+    TextEntry {
+        id: String,
+        label: String,
+        value: String,
+        caret: u32,
+        max_length: u32,
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// A drawing area (MUI-055): public strokes the host owns.
     Drawing {
@@ -1136,6 +1161,23 @@ fn widget_from(json: WidgetJson, depth: usize) -> Result<Widget, JsonError> {
             length,
             cursor,
         },
+        WidgetJson::TextEntry {
+            id,
+            label,
+            value,
+            caret,
+            max_length,
+            enabled,
+            error,
+        } => Widget::TextEntry {
+            id,
+            label,
+            value,
+            caret,
+            max_length,
+            enabled,
+            error,
+        },
         WidgetJson::Drawing {
             id,
             name,
@@ -1494,6 +1536,23 @@ fn widget_to(widget: &Widget, depth: usize) -> Result<WidgetJson, JsonError> {
             }),
             length: *length,
             cursor: *cursor,
+        },
+        Widget::TextEntry {
+            id,
+            label,
+            value,
+            caret,
+            max_length,
+            enabled,
+            error,
+        } => WidgetJson::TextEntry {
+            id: id.clone(),
+            label: label.clone(),
+            value: value.clone(),
+            caret: *caret,
+            max_length: *max_length,
+            enabled: *enabled,
+            error: error.clone(),
         },
         Widget::Drawing {
             id,

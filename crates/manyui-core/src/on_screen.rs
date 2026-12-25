@@ -58,6 +58,9 @@ pub enum OnScreenError {
     /// The document holds an instrument (MUI-056), which is never in a
     /// private view; names the instrument's public widget ID.
     InstrumentInPrivateView { widget: String },
+    /// The document holds a text entry (MUI-048), which is never in a
+    /// private view; names the entry's public widget ID.
+    EntryInPrivateView { widget: String },
 }
 
 impl OnScreen {
@@ -183,6 +186,16 @@ impl PrivateView {
             .find(|entry| matches!(entry.widget, Widget::Instrument { .. }));
         if let Some(entry) = instrument {
             return Err(OnScreenError::InstrumentInPrivateView {
+                widget: entry.widget.id().to_owned(),
+            });
+        }
+        let entry = document
+            .entries()
+            .into_iter()
+            .chain(document.footer_entries())
+            .find(|entry| matches!(entry.widget, Widget::TextEntry { .. }));
+        if let Some(entry) = entry {
+            return Err(OnScreenError::EntryInPrivateView {
                 widget: entry.widget.id().to_owned(),
             });
         }
@@ -408,6 +421,29 @@ mod tests {
             PrivateView::new(doc, vec![("key".into(), OnScreen::text(MARKER.into()))]).unwrap_err(),
             OnScreenError::InstrumentInPrivateView {
                 widget: "led".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_text_entry_is_never_in_a_private_view() {
+        let entry = Widget::TextEntry {
+            id: "host".into(),
+            label: "Host name".into(),
+            value: "node-1".into(),
+            caret: 6,
+            max_length: 63,
+            enabled: true,
+            error: None,
+        };
+        let doc = Document::new("name".into(), "Name".into(), Widget::Slot { id: "key".into() })
+            .unwrap()
+            .with_footer(vec![entry])
+            .unwrap();
+        assert_eq!(
+            PrivateView::new(doc, vec![("key".into(), OnScreen::text(MARKER.into()))]).unwrap_err(),
+            OnScreenError::EntryInPrivateView {
+                widget: "host".into()
             }
         );
     }

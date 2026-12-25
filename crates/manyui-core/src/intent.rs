@@ -77,6 +77,16 @@ pub enum IntentError {
     /// A need on a collection that is not windowed, empty, longer than
     /// [`WINDOW_ROWS`], or beyond its total.
     InvalidRange,
+    /// An edit of a text entry that is disabled (MUI-048).
+    Disabled,
+    /// An insert that is empty, longer than [`crate::MAX_INSERT_BYTES`], or
+    /// holds a control or bidirectional control character.
+    InvalidText,
+    /// An insert holding a right-to-left character, which this stage does
+    /// not draw.
+    Direction,
+    /// A caret position beyond the value or inside a grapheme cluster.
+    InvalidCaret,
 }
 
 impl Document {

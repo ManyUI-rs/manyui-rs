@@ -1,9 +1,12 @@
 //! `manyui-intent/1`: what a browser adapter gives its host's callback, a
-//! choice made or an action on an item, as JSON (MUI-032, MUI-033). Nothing
-//! here executes anything: the host checks each event against the document
-//! it showed (`Interaction::select`, `Document::check_item_intent`) and
-//! decides.
-use manyui_core::{ItemAction, ItemIntent, PageStep, Select, SortDirection};
+//! choice made, an action on an item or an edit of a text entry, as JSON
+//! (MUI-032, MUI-033, MUI-048). Nothing here executes anything: the host
+//! checks each event against the document it showed
+//! (`Interaction::select`, `Document::check_item_intent`,
+//! `Document::check_entry_intent`) and decides.
+use manyui_core::{
+    CaretMove, EntryIntent, ItemAction, ItemIntent, PageStep, Select, SortDirection, TextEdit,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{json_error, safe, JsonError};
@@ -21,6 +24,8 @@ pub enum Event {
     Choice(Select),
     /// An action on an item of a tree, table or tiles (MUI-027).
     Item(ItemIntent),
+    /// An edit of a text entry (MUI-048).
+    Entry(EntryIntent),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -39,6 +44,35 @@ enum EventJson {
         widget: String,
         action: ActionJson,
     },
+    Entry {
+        version: String,
+        screen_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+        widget: String,
+        edit: EditJson,
+    },
+}
+
+/// `"backspace"`, `"delete"`, `{"insert": "a"}`, `{"caret": "left"}` or
+/// `{"caret": {"to": 3}}`.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum EditJson {
+    Insert(String),
+    Backspace,
+    Delete,
+    Caret(CaretJson),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CaretJson {
+    Left,
+    Right,
+    Home,
+    End,
+    To(u32),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -118,8 +152,48 @@ pub fn encode_event(event: &Event) -> Result<String, JsonError> {
                 },
             }
         }
+        Event::Entry(intent) => EventJson::Entry {
+            version,
+            screen_id: intent.screen_id.clone(),
+            revision: intent
+                .revision
+                .map(|r| safe(r, Some(intent.widget.as_str())))
+                .transpose()?,
+            widget: intent.widget.clone(),
+            edit: edit_to(&intent.edit),
+        },
     };
     serde_json::to_string(&event).map_err(json_error)
+}
+
+fn edit_to(edit: &TextEdit) -> EditJson {
+    match edit {
+        TextEdit::Insert(text) => EditJson::Insert(text.clone()),
+        TextEdit::Backspace => EditJson::Backspace,
+        TextEdit::Delete => EditJson::Delete,
+        TextEdit::Caret(motion) => EditJson::Caret(match motion {
+            CaretMove::Left => CaretJson::Left,
+            CaretMove::Right => CaretJson::Right,
+            CaretMove::Home => CaretJson::Home,
+            CaretMove::End => CaretJson::End,
+            CaretMove::To(position) => CaretJson::To(*position),
+        }),
+    }
+}
+
+fn edit_from(edit: EditJson) -> TextEdit {
+    match edit {
+        EditJson::Insert(text) => TextEdit::Insert(text),
+        EditJson::Backspace => TextEdit::Backspace,
+        EditJson::Delete => TextEdit::Delete,
+        EditJson::Caret(motion) => TextEdit::Caret(match motion {
+            CaretJson::Left => CaretMove::Left,
+            CaretJson::Right => CaretMove::Right,
+            CaretJson::Home => CaretMove::Home,
+            CaretJson::End => CaretMove::End,
+            CaretJson::To(position) => CaretMove::To(position),
+        }),
+    }
 }
 
 /// Read a `manyui-intent/1` event, for a host in Rust. It is not checked
@@ -181,6 +255,23 @@ pub fn decode_event(json: &str) -> Result<Event, JsonError> {
                 revision,
                 widget,
                 action,
+            })
+        }
+        EventJson::Entry {
+            screen_id,
+            revision,
+            widget,
+            edit,
+            ..
+        } => {
+            if let Some(revision) = revision {
+                safe(revision, Some(&widget))?;
+            }
+            Event::Entry(EntryIntent {
+                screen_id,
+                revision,
+                widget,
+                edit: edit_from(edit),
             })
         }
     })

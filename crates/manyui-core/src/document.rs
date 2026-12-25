@@ -6,6 +6,7 @@ use crate::collections::{
     TableRow, Tile, TreeRow, Window, ITEM_ID_BYTES,
 };
 use crate::drawing::{check_drawing, DrawingProblem, Stroke};
+use crate::entry::{check_entry, EntryProblem};
 use crate::instrument::{
     check_instrument, InstrumentKind, InstrumentProblem, Parts, Range, Totals, TraitValue,
 };
@@ -345,6 +346,34 @@ pub enum Widget {
         /// [`crate::MAX_INSTRUMENT_TRAITS`].
         traits: Vec<(String, TraitValue)>,
     },
+    /// A one-line public text field (MUI-048). The host owns the value:
+    /// renderers draw it from the document only, never echo a key, and
+    /// give what is typed as relative edits ([`crate::EntryIntent`]),
+    /// which the host applies before it sends the new value and caret.
+    /// Never a secret: use [`Widget::SecretEntry`]. Text renderers draw
+    /// [`crate::text_entry_text`], then `error` as a warning. At most one
+    /// entry, text or secret, in the footer; never in a
+    /// [`crate::PrivateView`]; never a choice.
+    TextEntry {
+        id: String,
+        /// The accessible name, such as "Host name": not empty, at most
+        /// [`crate::MAX_ENTRY_TEXT_BYTES`].
+        label: String,
+        /// The host's public value: at most `max_length` scalar values and
+        /// [`crate::MAX_ENTRY_BYTES`] bytes, one line, no control,
+        /// bidirectional control or right-to-left character.
+        value: String,
+        /// The caret, in scalar values, on a grapheme-cluster boundary of
+        /// `value` ([`crate::entry_boundaries`]).
+        caret: u32,
+        /// From 1 to [`crate::MAX_ENTRY_LENGTH`] scalar values.
+        max_length: u32,
+        enabled: bool,
+        /// The host's message for this field, such as "Letters, digits and
+        /// hyphens only"; shown with the field and given as its
+        /// description.
+        error: Option<String>,
+    },
 }
 
 /// Which entry of a secret typed twice a [`Widget::SecretEntry`] is.
@@ -639,6 +668,7 @@ impl Widget {
             | Self::SecretEntry { id, .. }
             | Self::Drawing { id, .. }
             | Self::Instrument { id, .. }
+            | Self::TextEntry { id, .. }
             | Self::Slot { id } => id,
             Self::Choice(choice) => &choice.id,
         }
@@ -709,6 +739,13 @@ pub enum DocumentError {
     },
     /// An instrument cannot be in the footer, which is always shown whole.
     InstrumentInFooter,
+    /// A text entry is invalid (MUI-048).
+    InvalidEntry {
+        widget: String,
+        problem: EntryProblem,
+    },
+    /// The footer holds more than one entry, text or secret (MUI-048).
+    EntriesInFooter,
 }
 
 /// Host IDs in an error are public (MUI-018) but up to 8 KiB: `Debug`
@@ -781,6 +818,12 @@ impl std::fmt::Debug for DocumentError {
                 .field("problem", problem)
                 .finish(),
             Self::InstrumentInFooter => f.write_str("InstrumentInFooter"),
+            Self::InvalidEntry { widget, problem } => f
+                .debug_struct("InvalidEntry")
+                .field("widget", &ShortId(widget))
+                .field("problem", problem)
+                .finish(),
+            Self::EntriesInFooter => f.write_str("EntriesInFooter"),
         }
     }
 }
@@ -1017,8 +1060,15 @@ impl Document {
     /// across the whole document; choices are not allowed in the footer.
     pub fn with_footer(mut self, footer: Vec<Widget>) -> Result<Self, DocumentError> {
         let mut pending: Vec<&Widget> = footer.iter().collect();
+        let mut entries = 0;
         while let Some(node) = pending.pop() {
             match node {
+                Widget::TextEntry { .. } | Widget::SecretEntry { .. } => {
+                    entries += 1;
+                    if entries > 1 {
+                        return Err(DocumentError::EntriesInFooter);
+                    }
+                }
                 Widget::Choice(_) => return Err(DocumentError::ChoiceInFooter),
                 Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. } => {
                     return Err(DocumentError::CollectionInFooter)
@@ -1089,6 +1139,15 @@ impl Document {
             .any(|entry| matches!(entry.widget, Widget::Drawing { .. }))
     }
 
+    /// Whether the body or the footer holds a [`Widget::TextEntry`]
+    /// (MUI-048).
+    pub fn has_entry(&self) -> bool {
+        self.entries()
+            .into_iter()
+            .chain(self.footer_entries())
+            .any(|entry| matches!(entry.widget, Widget::TextEntry { .. }))
+    }
+
     /// Whether the body holds a [`Widget::Instrument`] (MUI-056).
     pub fn has_instrument(&self) -> bool {
         self.entries()
@@ -1139,6 +1198,7 @@ impl Document {
                     | Widget::SecretEntry { .. }
                     | Widget::Drawing { .. }
                     | Widget::Instrument { .. }
+                    | Widget::TextEntry { .. }
                     | Widget::Slot { .. } => None,
                 })
                 .collect(),
@@ -1277,6 +1337,20 @@ fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), Docum
                     }
                 })?
             }
+            Widget::TextEntry {
+                id,
+                label,
+                value,
+                caret,
+                max_length,
+                error,
+                ..
+            } => check_entry(label, value, *caret, *max_length, error.as_deref()).map_err(
+                |problem| DocumentError::InvalidEntry {
+                    widget: id.clone(),
+                    problem,
+                },
+            )?,
             _ => {}
         }
     }

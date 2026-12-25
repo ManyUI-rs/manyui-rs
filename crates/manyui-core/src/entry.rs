@@ -1,0 +1,340 @@
+//! A public text entry and its edits (MUI-048).
+//!
+//! The host owns the value: a renderer draws it from the document only and
+//! never echoes a key. What the person types goes to the host as relative
+//! edits ([`EntryIntent`]), which the host applies to its own value, for
+//! example with [`TextEdit::apply`], before it sends a new document with
+//! the new value and caret. A text entry is never a secret: secrets use
+//! [`crate::Widget::SecretEntry`] (MUI-047).
+//!
+//! The caret counts Unicode scalar values and falls on an extended
+//! grapheme-cluster boundary, so that no renderer draws it inside a
+//! combining sequence or an emoji. There is no selection in this stage,
+//! and no right-to-left text, which `manyui-raster` cannot draw.
+
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::{is_bidi_control, Document, IntentError, Widget};
+
+/// The most scalar values a [`crate::Widget::TextEntry`] value holds, and
+/// the largest `max_length`.
+pub const MAX_ENTRY_LENGTH: u32 = 1024;
+
+/// The most bytes a text entry value holds: four per scalar value, so a
+/// value within [`MAX_ENTRY_LENGTH`] always fits.
+pub const MAX_ENTRY_BYTES: usize = 4096;
+
+/// The most bytes of an entry's label or error.
+pub const MAX_ENTRY_TEXT_BYTES: usize = 1024;
+
+/// The most bytes one [`TextEdit::Insert`] holds: a paste longer than this
+/// is refused, never cut.
+pub const MAX_INSERT_BYTES: usize = 1024;
+
+/// What is wrong with a [`crate::Widget::TextEntry`].
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryProblem {
+    /// The label is empty, longer than [`MAX_ENTRY_TEXT_BYTES`], or holds a
+    /// control or bidirectional control character.
+    Label,
+    /// The value holds a control character, a line break or a
+    /// bidirectional control.
+    Value,
+    /// The value holds a right-to-left character.
+    Direction,
+    /// The value holds more than `max_length` scalar values or more than
+    /// [`MAX_ENTRY_BYTES`] bytes.
+    TooLong,
+    /// `max_length` is 0 or more than [`MAX_ENTRY_LENGTH`].
+    MaxLength,
+    /// The caret is beyond the value or inside a grapheme cluster.
+    Caret,
+    /// The error is empty, longer than [`MAX_ENTRY_TEXT_BYTES`], or holds a
+    /// control or bidirectional control character.
+    Error,
+}
+
+/// Whether `c` is right-to-left: a character of a block of right-to-left
+/// scripts (Hebrew, Arabic, Syriac, Thaana, N'Ko, Samaritan, Mandaic, their
+/// presentation forms, and the right-to-left blocks of the supplementary
+/// planes). Wider than the bidirectional classes R, AL and AN, so that
+/// nothing `manyui-raster` refuses as right-to-left is accepted here.
+pub fn is_right_to_left(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x1_0800..=0x1_0FFF | 0x1_E800..=0x1_EFFF
+    )
+}
+
+/// Whether `c` cannot be in an entry's value, label or error: a control
+/// character (C0, C1, including every line break) or a bidirectional
+/// control. Line and paragraph separators count as line breaks.
+fn refused(c: char) -> bool {
+    c.is_control() || is_bidi_control(c) || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+fn valid_text(text: &str) -> bool {
+    !text.is_empty() && text.len() <= MAX_ENTRY_TEXT_BYTES && !text.chars().any(refused)
+}
+
+/// The caret positions of `value`, in scalar values: 0, every grapheme
+/// cluster boundary, and the value's count, in order.
+pub fn entry_boundaries(value: &str) -> Vec<u32> {
+    let mut boundaries = vec![0];
+    let mut count = 0u32;
+    for cluster in value.graphemes(true) {
+        count = count.saturating_add(cluster.chars().count() as u32);
+        boundaries.push(count);
+    }
+    boundaries
+}
+
+/// The value's length in scalar values, saturating.
+fn length(value: &str) -> u32 {
+    u32::try_from(value.chars().count()).unwrap_or(u32::MAX)
+}
+
+/// Check one text entry.
+pub(crate) fn check_entry(
+    label: &str,
+    value: &str,
+    caret: u32,
+    max_length: u32,
+    error: Option<&str>,
+) -> Result<(), EntryProblem> {
+    if !valid_text(label) {
+        return Err(EntryProblem::Label);
+    }
+    if max_length == 0 || max_length > MAX_ENTRY_LENGTH {
+        return Err(EntryProblem::MaxLength);
+    }
+    if value.len() > MAX_ENTRY_BYTES || length(value) > max_length {
+        return Err(EntryProblem::TooLong);
+    }
+    if value.chars().any(refused) {
+        return Err(EntryProblem::Value);
+    }
+    if value.chars().any(is_right_to_left) {
+        return Err(EntryProblem::Direction);
+    }
+    if !entry_boundaries(value).contains(&caret) {
+        return Err(EntryProblem::Caret);
+    }
+    if error.is_some_and(|error| !valid_text(error)) {
+        return Err(EntryProblem::Error);
+    }
+    Ok(())
+}
+
+/// The text a text renderer draws for an unfocused entry:
+/// `{label}{separator}{value}`, exactly as a [`crate::Widget::Text`]
+/// holding it.
+pub fn text_entry_text(separator: &str, label: &str, value: &str) -> String {
+    format!("{label}{separator}{value}")
+}
+
+/// An edit of a text entry, made against one screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryIntent {
+    pub screen_id: String,
+    /// The revision shown when the edit was made, `None` for a document
+    /// without revisions. Only [`CaretMove::To`] must match it: other edits
+    /// are relative and compose on the host's echo of earlier ones.
+    pub revision: Option<u64>,
+    /// The widget ID of the text entry.
+    pub widget: String,
+    pub edit: TextEdit,
+}
+
+/// What an [`EntryIntent`] asks. Exhaustive: a host decides on each edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextEdit {
+    /// Text typed, committed by an input method, or pasted: not empty, at
+    /// most [`MAX_INSERT_BYTES`], no control or right-to-left character.
+    Insert(String),
+    /// Remove the grapheme cluster before the caret.
+    Backspace,
+    /// Remove the grapheme cluster after the caret.
+    Delete,
+    /// Move the caret.
+    Caret(CaretMove),
+}
+
+/// A caret move, by grapheme cluster.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaretMove {
+    Left,
+    Right,
+    Home,
+    End,
+    /// To this position, in scalar values, on a cluster boundary: a pointer
+    /// press. Absolute, so bound to the revision shown.
+    To(u32),
+}
+
+/// An edit applied to a value by [`TextEdit::apply`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Applied {
+    pub value: String,
+    pub caret: u32,
+    /// Whether an insert was cut to fit `max_length` or [`MAX_ENTRY_BYTES`],
+    /// or refused whole; the host then words why in the entry's `error`.
+    pub clipped: bool,
+}
+
+/// The byte offset of scalar position `position` in `value`.
+fn byte_at(value: &str, position: u32) -> usize {
+    value
+        .char_indices()
+        .nth(position as usize)
+        .map_or(value.len(), |(index, _)| index)
+}
+
+impl TextEdit {
+    /// Apply this edit to `value` with its caret, as a host may, by grapheme
+    /// cluster: an insert goes in at the caret and is cut at a cluster
+    /// boundary so that the result holds at most `max_length` scalar values
+    /// and [`MAX_ENTRY_BYTES`] bytes. A caret not on a boundary is first
+    /// moved back to the one before it. The text of an insert is taken as
+    /// given: check the intent first.
+    pub fn apply(&self, value: &str, caret: u32, max_length: u32) -> Applied {
+        let boundaries = entry_boundaries(value);
+        let caret = boundaries
+            .iter()
+            .copied()
+            .take_while(|&boundary| boundary <= caret)
+            .last()
+            .unwrap_or(0);
+        let index = boundaries.iter().position(|&b| b == caret).unwrap_or(0);
+        let unchanged = |caret| Applied {
+            value: value.to_owned(),
+            caret,
+            clipped: false,
+        };
+        let end = boundaries.last().copied().unwrap_or(0);
+        match self {
+            Self::Caret(CaretMove::Left) => unchanged(boundaries[index.saturating_sub(1)]),
+            Self::Caret(CaretMove::Right) => {
+                unchanged(boundaries.get(index + 1).copied().unwrap_or(end))
+            }
+            Self::Caret(CaretMove::Home) => unchanged(0),
+            Self::Caret(CaretMove::End) => unchanged(end),
+            Self::Caret(CaretMove::To(position)) => {
+                let nearest = boundaries
+                    .iter()
+                    .copied()
+                    .min_by_key(|boundary| boundary.abs_diff(*position))
+                    .unwrap_or(0);
+                unchanged(nearest)
+            }
+            Self::Backspace | Self::Delete => {
+                let (from, to) = if matches!(self, Self::Backspace) {
+                    match index.checked_sub(1) {
+                        Some(before) => (boundaries[before], caret),
+                        None => return unchanged(caret),
+                    }
+                } else {
+                    match boundaries.get(index + 1) {
+                        Some(&after) => (caret, after),
+                        None => return unchanged(caret),
+                    }
+                };
+                let (start, stop) = (byte_at(value, from), byte_at(value, to));
+                Applied {
+                    value: format!("{}{}", &value[..start], &value[stop..]),
+                    caret: from,
+                    clipped: false,
+                }
+            }
+            Self::Insert(text) => {
+                let at = byte_at(value, caret);
+                let room_chars = max_length.saturating_sub(length(value));
+                let room_bytes = MAX_ENTRY_BYTES.saturating_sub(value.len());
+                // Cut the insert between its grapheme clusters, so that a
+                // cluster is kept whole or not at all.
+                let (mut kept, mut kept_chars, mut fits) = (0usize, 0u32, true);
+                for cluster in text.graphemes(true) {
+                    let chars = cluster.chars().count() as u32;
+                    if kept_chars + chars > room_chars || kept + cluster.len() > room_bytes {
+                        fits = false;
+                        break;
+                    }
+                    kept += cluster.len();
+                    kept_chars += chars;
+                }
+                let result = format!("{}{}{}", &value[..at], &text[..kept], &value[at..]);
+                let mut new_caret = caret + kept_chars;
+                // The insert may join the cluster after the caret (a
+                // combining mark typed before one): keep the caret on a
+                // boundary of the result.
+                let after = entry_boundaries(&result);
+                if !after.contains(&new_caret) {
+                    new_caret = after
+                        .iter()
+                        .copied()
+                        .find(|&boundary| boundary > new_caret)
+                        .unwrap_or_else(|| length(&result));
+                }
+                Applied {
+                    value: result,
+                    caret: new_caret,
+                    clipped: !fits,
+                }
+            }
+        }
+    }
+}
+
+impl Document {
+    /// Check an entry intent against this document, the one shown: the same
+    /// screen, an enabled [`Widget::TextEntry`] with this ID, and an edit it
+    /// can take. A relative edit made on an earlier revision of the same
+    /// screen is accepted, since it composes on the host's echo of earlier
+    /// edits; [`CaretMove::To`] must match the revision shown. It does not
+    /// check that the result fits `max_length`: the host clips or refuses,
+    /// and says why in `error`.
+    pub fn check_entry_intent(&self, intent: &EntryIntent) -> Result<(), IntentError> {
+        if intent.screen_id != self.screen_id() {
+            return Err(IntentError::StaleScreen);
+        }
+        let widget = self
+            .entries()
+            .into_iter()
+            .chain(self.footer_entries())
+            .map(|entry| entry.widget)
+            .find(|widget| {
+                matches!(widget, Widget::TextEntry { .. }) && widget.id() == intent.widget
+            })
+            .ok_or(IntentError::UnknownWidget)?;
+        let Widget::TextEntry { value, enabled, .. } = widget else {
+            return Err(IntentError::UnknownWidget);
+        };
+        if !enabled {
+            return Err(IntentError::Disabled);
+        }
+        match &intent.edit {
+            TextEdit::Insert(text) => {
+                if text.is_empty() || text.len() > MAX_INSERT_BYTES || text.chars().any(refused) {
+                    return Err(IntentError::InvalidText);
+                }
+                if text.chars().any(is_right_to_left) {
+                    return Err(IntentError::Direction);
+                }
+            }
+            TextEdit::Caret(CaretMove::To(position)) => {
+                if intent.revision != self.revision() {
+                    return Err(IntentError::StaleRevision);
+                }
+                if !entry_boundaries(value).contains(position) {
+                    return Err(IntentError::InvalidCaret);
+                }
+            }
+            TextEdit::Backspace | TextEdit::Delete | TextEdit::Caret(_) => {}
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;
