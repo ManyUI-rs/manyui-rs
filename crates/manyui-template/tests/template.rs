@@ -438,7 +438,9 @@ fn missing_and_wrongly_typed_keys_are_refused() {
         }
     );
     assert_eq!(
-        refused(&minimal("\n[[widget]]\ntype = \"group\"\nid = \"main\"\nlabel = 3\n")),
+        refused(&minimal(
+            "\n[[widget]]\ntype = \"group\"\nid = \"main\"\nlabel = 3\n"
+        )),
         TemplateError::WrongType {
             place: widget("main"),
             key: "label".to_owned(),
@@ -448,12 +450,15 @@ fn missing_and_wrongly_typed_keys_are_refused() {
 
 #[test]
 fn a_repeated_id_is_refused() {
-    let source = minimal(&format!("{}{}{}", root(), text("main", "a"), text("main", "a")));
+    let source = minimal(&format!(
+        "{}{}{}",
+        root(),
+        text("main", "a"),
+        text("main", "a")
+    ));
     assert_eq!(
         refused(&source),
-        TemplateError::DuplicateId {
-            id: "a".to_owned()
-        }
+        TemplateError::DuplicateId { id: "a".to_owned() }
     );
     let footer = minimal(&format!(
         "{}\n[[footer]]\ntype = \"muted\"\nid = \"main\"\ntext = \"\"\n",
@@ -499,7 +504,12 @@ fn an_unknown_or_later_group_is_refused() {
             group: "g".to_owned(),
         }
     );
-    let not_a_group = minimal(&format!("{}{}{}", root(), text("main", "a"), text("a", "b")));
+    let not_a_group = minimal(&format!(
+        "{}{}{}",
+        root(),
+        text("main", "a"),
+        text("a", "b")
+    ));
     assert_eq!(
         refused(&not_a_group),
         TemplateError::UnknownGroup {
@@ -701,7 +711,10 @@ fn slots_and_private_views_are_refused() {
             TemplateError::OnScreenOnly { place: widget("s") }
         );
     }
-    let named_slot = minimal(&format!("{}\n[[widget]]\nin = \"main\"\nparam = \"slot\"\n", root()));
+    let named_slot = minimal(&format!(
+        "{}\n[[widget]]\nin = \"main\"\nparam = \"slot\"\n",
+        root()
+    ));
     assert_eq!(
         refused(&named_slot),
         TemplateError::ParameterName {
@@ -733,7 +746,8 @@ fn host_owned_values_must_be_parameters() {
             key: "caret".to_owned(),
         }
     );
-    let template = Template::load(&entry("{ param = \"value\" }", "{ param = \"caret\" }")).unwrap();
+    let template =
+        Template::load(&entry("{ param = \"value\" }", "{ param = \"caret\" }")).unwrap();
     let document = template
         .fill(&Values::new().text("value", "Ada").integer("caret", 3))
         .unwrap();
@@ -909,9 +923,7 @@ fn every_parameter_is_filled_by_name() {
         }
     );
     assert_eq!(
-        template
-            .fill(&disk_values_but("notice"))
-            .unwrap_err(),
+        template.fill(&disk_values_but("notice")).unwrap_err(),
         TemplateError::MissingParameter {
             name: "notice".to_owned()
         }
@@ -979,15 +991,29 @@ fn optional_values_can_be_absent() {
     ));
     let template = Template::load(&source).unwrap();
     let unknown = template
-        .fill(&Values::new().absent("lang").integer("done", 3).absent("total"))
+        .fill(
+            &Values::new()
+                .absent("lang")
+                .integer("done", 3)
+                .absent("total"),
+        )
         .unwrap();
     assert_eq!(unknown.lang(), None);
     assert!(matches!(
         &children(&unknown)[0],
-        Widget::Progress { done: 3, total: None, .. }
+        Widget::Progress {
+            done: 3,
+            total: None,
+            ..
+        }
     ));
     let known = template
-        .fill(&Values::new().text("lang", "fr").integer("done", 3).integer("total", 9))
+        .fill(
+            &Values::new()
+                .text("lang", "fr")
+                .integer("done", 3)
+                .integer("total", 9),
+        )
         .unwrap();
     assert_eq!(known.lang(), Some("fr"));
     assert!(matches!(
@@ -1129,7 +1155,8 @@ fn a_group_takes_children_from_one_source() {
             group: "g".to_owned(),
         }
     );
-    let written = minimal("\n[[widget]]\ntype = \"group\"\nid = \"main\"\nlabel = \"\"\nchildren = []\n");
+    let written =
+        minimal("\n[[widget]]\ntype = \"group\"\nid = \"main\"\nlabel = \"\"\nchildren = []\n");
     assert_eq!(
         refused(&written),
         TemplateError::StaticChildren {

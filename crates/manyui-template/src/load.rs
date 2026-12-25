@@ -54,7 +54,12 @@ pub(crate) struct Loaded {
 /// Never parameters: structure never comes from data (TP-10).
 const STRUCTURE: [&str; 3] = ["id", "type", "in"];
 /// Never parameters either (TP-04, TP-10).
-const MARKS: [&str; 4] = ["literal", "untrusted", "literal_columns", "untrusted_columns"];
+const MARKS: [&str; 4] = [
+    "literal",
+    "untrusted",
+    "literal_columns",
+    "untrusted_columns",
+];
 /// On-screen-only content, never in a template (TP-21).
 const ON_SCREEN_ONLY: [&str; 3] = ["slot", "private_view", "on_screen"];
 /// Document-level keys the loader handles itself.
@@ -639,7 +644,8 @@ impl Loader {
                         });
                         out.insert(name.clone(), Json::Null);
                     } else {
-                        let json = self.structured(item, place, name, path, placements, depth + 1)?;
+                        let json =
+                            self.structured(item, place, name, path, placements, depth + 1)?;
                         out.insert(name.clone(), json);
                     }
                     path.pop();

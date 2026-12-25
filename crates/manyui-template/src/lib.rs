@@ -392,9 +392,7 @@ fn too_deep(value: &Json, limit: usize) -> bool {
         }
         match value {
             Json::Array(items) => pending.extend(items.iter().map(|item| (item, depth + 1))),
-            Json::Object(members) => {
-                pending.extend(members.values().map(|item| (item, depth + 1)))
-            }
+            Json::Object(members) => pending.extend(members.values().map(|item| (item, depth + 1))),
             _ => {}
         }
     }

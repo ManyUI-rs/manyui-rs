@@ -183,7 +183,10 @@ impl std::fmt::Display for TemplateError {
                 write!(f, "{place}: `{key}` must be a parameter")
             }
             Self::NestedParameter { place, key } => {
-                write!(f, "{place}: no parameter is supported at `{key}` in this version")
+                write!(
+                    f,
+                    "{place}: no parameter is supported at `{key}` in this version"
+                )
             }
             Self::ParameterName { place, key } => {
                 write!(f, "{place}: `{key}` holds a parameter without a valid name")
@@ -235,10 +238,9 @@ impl std::fmt::Display for TemplateError {
             Self::ParameterTooDeep { name } => {
                 write!(f, "the parameter `{name}` is nested too deep")
             }
-            Self::ParameterId { name } => write!(
-                f,
-                "the widgets of parameter `{name}` reuse a widget ID"
-            ),
+            Self::ParameterId { name } => {
+                write!(f, "the widgets of parameter `{name}` reuse a widget ID")
+            }
             Self::Document(error) => write!(f, "the filled document was refused: {error}"),
         }
     }

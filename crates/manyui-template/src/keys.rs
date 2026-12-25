@@ -236,8 +236,6 @@ pub(crate) fn param_info(kind: Kind, required: bool) -> (ParamType, Shape, bool)
         Kind::Integer => (ParamType::OptionalInteger, Shape::Any, true),
         Kind::Boolean => (ParamType::Boolean, Shape::Any, false),
         Kind::Children => (ParamType::Widgets, Shape::Array, false),
-        Kind::Structured { member, shape } => {
-            (ParamType::Structured { member }, shape, !required)
-        }
+        Kind::Structured { member, shape } => (ParamType::Structured { member }, shape, !required),
     }
 }
