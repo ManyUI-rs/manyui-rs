@@ -228,10 +228,16 @@ pub(crate) enum RowKind<'a> {
 /// What has focus on a screen: a choice, a row of a tree or table, or a
 /// text entry. Choice IDs and item IDs never mix: a row is never selected
 /// as a choice.
+///
+/// More variants may come: match with a wildcard arm.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus<'a> {
     Choice(&'a str),
-    Item { widget: &'a str, item: &'a str },
+    Item {
+        widget: &'a str,
+        item: &'a str,
+    },
     /// An enabled text entry, by widget ID (MUI-048): its caret is drawn in
     /// reverse video, and a paged view places the terminal's cursor there.
     Entry(&'a str),

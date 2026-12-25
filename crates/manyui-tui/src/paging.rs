@@ -513,9 +513,8 @@ fn render(
         ),
         area,
     );
-    let cursor = cursor.and_then(|(row, column)| {
-        Some((u16::try_from(column).ok()?, u16::try_from(row).ok()?))
-    });
+    let cursor = cursor
+        .and_then(|(row, column)| Some((u16::try_from(column).ok()?, u16::try_from(row).ok()?)));
     if let Some((x, y)) = cursor {
         frame.set_cursor_position((area.x + 1 + x, area.y + 1 + y));
     }
@@ -580,11 +579,7 @@ fn tail_from(lead: &str, rest: &str, width: usize, cap: usize) -> Vec<String> {
 /// caret is at its end and the last line has room for it. Also the line
 /// and column of that cell; `None` when wrapping dropped it, so that the
 /// cursor is never placed on another cell.
-fn entry_lines(
-    text: &str,
-    caret: usize,
-    width: usize,
-) -> Result<(Vec<Line<'_>>, Option<(usize, usize)>), RenderError> {
+fn entry_lines(text: &str, caret: usize, width: usize) -> Result<EntryLines<'_>, RenderError> {
     let reversed = Style::default().add_modifier(Modifier::REVERSED);
     let wrapped = wrap(text, width)?;
     let last = wrapped.len().saturating_sub(1);
@@ -616,6 +611,10 @@ fn entry_lines(
     }
     Ok((lines, cell))
 }
+
+/// The wrapped lines of a focused entry's row, and the line and column of
+/// its caret cell when it is certain.
+type EntryLines<'a> = (Vec<Line<'a>>, Option<(usize, usize)>);
 
 fn wrap(text: &str, width: usize) -> Result<Vec<&str>, RenderError> {
     // Byte offset of a part borrowed from `text`.

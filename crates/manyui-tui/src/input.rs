@@ -112,9 +112,10 @@ pub struct DocumentController {
     /// `None` for the choices.
     zone: Option<usize>,
     revision: Option<u64>,
-    /// Whether an entry intent was given and the host's answer, the next
-    /// revision of the screen, has not been seen yet.
-    edit_in_flight: bool,
+    /// Entry intents given whose answer has not been seen yet: the host
+    /// answers each edit with exactly one new revision of the screen, and
+    /// each new revision seen counts one off.
+    edits_in_flight: u32,
     /// The one key held while an edit is in flight.
     held: Option<DocumentKey>,
 }
@@ -202,7 +203,7 @@ impl DocumentController {
             entries,
             zone,
             revision: document.revision(),
-            edit_in_flight: false,
+            edits_in_flight: 0,
             held: None,
         }
     }
@@ -214,7 +215,8 @@ impl DocumentController {
 
     /// The focused text entry, as an index into `entries`.
     fn entry_zone(&self) -> Option<usize> {
-        self.zone.and_then(|zone| zone.checked_sub(self.lists.len()))
+        self.zone
+            .and_then(|zone| zone.checked_sub(self.lists.len()))
     }
 
     /// The focused tree or table row, or the selected tile: its widget and
@@ -235,7 +237,7 @@ impl DocumentController {
     fn follow(&mut self, document: &Document) {
         if document.revision() != self.revision {
             self.revision = document.revision();
-            self.edit_in_flight = false;
+            self.edits_in_flight = self.edits_in_flight.saturating_sub(1);
             for list in &mut self.lists {
                 list.rebase(document);
             }
@@ -364,16 +366,20 @@ impl DocumentController {
 
     /// Apply one key to the document that is currently displayed.
     ///
-    /// Holding (MUI-048): after an [`Outcome::Entry`] on a document with a
-    /// revision, an edit is in flight until a document with another
-    /// revision of the screen, the host's answer, is passed to this
-    /// controller. Until then `Activate` and `Back`, which would confirm,
-    /// select a choice or go back on a value the person has not seen, are
-    /// held: they give [`Outcome::Continue`], and the latest one is kept.
-    /// Once the answer has arrived, [`Self::release`] gives it. `Cancel` and
-    /// `Interrupt` are never held, and neither are edits, which compose on
-    /// the host's echo of earlier ones, nor zone moves, which are local.
-    /// Without revisions there is no answer to wait for, so nothing is held.
+    /// Holding (MUI-048): each [`Outcome::Entry`] on a document with a
+    /// revision is an edit in flight until the host's answer, a new
+    /// revision of the screen, is passed to this controller; the host
+    /// answers each edit with exactly one new revision, never several
+    /// edits in one. While edits are in flight, `Activate` and `Back`, which
+    /// would confirm, select a choice or go back on a value the person has
+    /// not seen, are held: they give [`Outcome::Continue`], and the latest
+    /// one is kept. Once every answer has arrived, [`Self::release`] gives
+    /// it. An edit typed while a key is held drops it, in key order: the
+    /// person went on typing and presses Enter again on the value they see.
+    /// `Cancel` and `Interrupt` are never held, and neither are edits, which
+    /// compose on the host's echo of earlier ones, nor zone moves, which are
+    /// local. Without revisions there is no answer to wait for, so nothing
+    /// is held.
     pub fn handle(
         &mut self,
         document: &Document,
@@ -383,7 +389,7 @@ impl DocumentController {
             return Err(StaleScreen);
         }
         self.follow(document);
-        if !self.edit_in_flight {
+        if self.edits_in_flight == 0 {
             // Held, then not released before this key: the person has gone
             // on, so it is dropped rather than acted on late.
             self.held = None;
@@ -393,7 +399,8 @@ impl DocumentController {
         }
         let outcome = self.key_outcome(document, key)?;
         if matches!(outcome, Outcome::Entry(_)) && document.revision().is_some() {
-            self.edit_in_flight = true;
+            self.edits_in_flight = self.edits_in_flight.saturating_add(1);
+            self.held = None;
         }
         Ok(outcome)
     }
@@ -410,7 +417,7 @@ impl DocumentController {
             return Err(StaleScreen);
         }
         self.follow(document);
-        if self.edit_in_flight {
+        if self.edits_in_flight > 0 {
             return Ok(Outcome::Continue);
         }
         match self.held.take() {
@@ -634,6 +641,10 @@ impl DocumentController {
         }
         let modifiers = event.modifiers;
         let edit = match event.code {
+            // A character with a modifier other than Shift inserts nothing.
+            // Linux consoles send AltGr characters (French `@ # |`)
+            // unmodified, so they insert; a terminal that reports AltGr as
+            // Ctrl+Alt loses them here, which a later stage may relax.
             KeyCode::Char(ch) if (modifiers - KeyModifiers::SHIFT).is_empty() => {
                 if ch.is_control() || manyui_core::is_right_to_left(ch) {
                     return None;
@@ -1465,18 +1476,28 @@ mod tests {
             c.handle(&first, DocumentKey::Interrupt),
             Ok(Outcome::Interrupt)
         );
-        // Edits compose and are never held; nor is a zone move.
+        // Edits compose and are never held, and one typed while a key is
+        // held drops it, in key order.
         assert!(is_edit(c.handle(&first, insert("d"))));
+        assert_eq!(c.held_key(), None);
+        assert_eq!(
+            c.handle(&first, DocumentKey::Activate),
+            Ok(Outcome::Continue)
+        );
         assert_eq!(c.held_key(), Some(&DocumentKey::Activate));
         // Still the revision of the edits: nothing is released.
         assert_eq!(c.release(&first), Ok(Outcome::Continue));
         assert_eq!(c.held_key(), Some(&DocumentKey::Activate));
-        // The host's answer: Enter goes on that revision, once.
-        let second = form(2, "abcd");
-        assert_eq!(c.release(&second), ok());
-        assert_eq!(c.held_key(), None);
+        // Two edits in flight: the answer to the first releases nothing.
+        let second = form(2, "abc");
         assert_eq!(c.release(&second), Ok(Outcome::Continue));
-        assert_eq!(c.handle(&second, DocumentKey::Activate), ok());
+        assert_eq!(c.held_key(), Some(&DocumentKey::Activate));
+        // The answer to the last: Enter goes on that revision, once.
+        let third = form(3, "abcd");
+        assert_eq!(c.release(&third), ok());
+        assert_eq!(c.held_key(), None);
+        assert_eq!(c.release(&third), Ok(Outcome::Continue));
+        assert_eq!(c.handle(&third, DocumentKey::Activate), ok());
     }
 
     #[test]
