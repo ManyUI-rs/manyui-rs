@@ -1276,7 +1276,13 @@ mod entry {
         }
         // A value is one line: every line break is refused (Installer's
         // review of MUI-057), one of each class.
-        for value in ["no\nde", "no\rde", "no\u{85}de", "no\u{2028}de", "no\u{2029}de"] {
+        for value in [
+            "no\nde",
+            "no\rde",
+            "no\u{85}de",
+            "no\u{2028}de",
+            "no\u{2029}de",
+        ] {
             let mut widget = base.clone();
             widget["value"] = json!(value);
             widget["caret"] = json!(0);
