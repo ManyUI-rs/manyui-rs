@@ -239,6 +239,69 @@ mod tests {
         assert!(!rows(terminal.backend().buffer()).concat().contains(KEY));
     }
 
+    /// UT-15: on-screen content, and every text of a private view, keep
+    /// refusing controls and bidirectional formatting characters; MUI-057
+    /// applies to public text only.
+    #[test]
+    fn a_private_view_still_refuses_controls_and_bidirectional_characters() {
+        let notice = |intro: &str| {
+            let document = Document::new(
+                "notice".into(),
+                "Recovery key".into(),
+                Widget::Group {
+                    id: "body".into(),
+                    label: String::new(),
+                    children: vec![
+                        Widget::Text {
+                            id: "intro".into(),
+                            text: intro.into(),
+                        },
+                        Widget::Slot { id: "key".into() },
+                    ],
+                },
+            )
+            .unwrap();
+            PrivateView::new(document, vec![("key".into(), OnScreen::text(KEY.into()))]).unwrap()
+        };
+        let english = Labels::english();
+        let plain = Presentation::new(english);
+        let public = Document::new(
+            "public".into(),
+            "Notice".into(),
+            Widget::Text {
+                id: "intro".into(),
+                text: "Write\u{7}this".into(),
+            },
+        )
+        .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                for key in ["KEY\u{202E}1", "KEY\u{2067}1", "KEY\u{7}1"] {
+                    assert_eq!(
+                        render_private_view(frame, area, &view(key, 21), None, &plain),
+                        Err(RenderError::UnsupportedOnScreenText),
+                        "{key:?}"
+                    );
+                }
+                for intro in ["Write \u{202E}this", "Write \u{2066}this", "Write\u{7}this"] {
+                    assert_eq!(
+                        render_private_view(frame, area, &notice(intro), None, &plain),
+                        Err(RenderError::UnsupportedControl),
+                        "{intro:?}"
+                    );
+                }
+                // The same text in a public document is drawn, escaped.
+                let page = render_document_paged(frame, area, &public, None, 0, &english);
+                assert!(page.is_ok());
+            })
+            .unwrap();
+        let drawn = rows(terminal.backend().buffer()).concat();
+        assert!(drawn.contains("Write<U+0007>this"), "{drawn}");
+        assert!(!drawn.contains(KEY));
+    }
+
     #[test]
     fn the_guard_clears_on_drop_and_while_unwinding() {
         let view = view(KEY, 21);

@@ -1433,3 +1433,223 @@ mod tests {
         assert_eq!(tiles_size(Rect::new(0, 0, 2, 24)), None);
     }
 }
+
+/// Public text in both directions (MUI-057), on an 80 × 24 terminal.
+#[cfg(test)]
+mod bidi_tests {
+    use super::*;
+    use crate::{MissingGlyphs, Theme};
+    use manyui_core::{Align, Column, Direction, TableRow, TreeRow, Widget};
+    use ratatui::{backend::TestBackend, Terminal};
+
+    const HEBREW: &str = "\u{5E9}\u{5DC}\u{5D5}\u{5DD}";
+    const ARABIC: &str = "\u{645}\u{631}\u{62D}\u{628}\u{627}";
+
+    fn reversed(text: &str) -> String {
+        text.chars().rev().collect()
+    }
+
+    fn column(header: &str, align: Align) -> Column {
+        Column {
+            header: header.into(),
+            align,
+        }
+    }
+
+    /// A tree of files named in both directions, one with an override and
+    /// one with a control.
+    fn files() -> Document {
+        let row = |id: &str, name: &str, size: &str| TreeRow {
+            id: id.into(),
+            depth: 0,
+            expandable: false,
+            expanded: false,
+            cells: vec![name.into(), size.into()],
+        };
+        Document::new(
+            "files".into(),
+            "Files".into(),
+            Widget::Tree {
+                id: "t".into(),
+                columns: vec![column("Name", Align::Start), column("Size", Align::End)],
+                rows: vec![
+                    row("a", HEBREW, "4 KiB"),
+                    row("b", ARABIC, "1 KiB"),
+                    row("c", &format!("report-{HEBREW}-2.pdf"), "2 KiB"),
+                    row("d", "a\u{202E}bc", "3 KiB"),
+                    row("e", "bell\u{7}", "5 KiB"),
+                ],
+                window: None,
+                ancestors: Vec::new(),
+                focused: None,
+            },
+        )
+        .unwrap()
+    }
+
+    fn text(text: &str) -> Document {
+        Document::new(
+            "text".into(),
+            "T".into(),
+            Widget::Text {
+                id: "t".into(),
+                text: text.into(),
+            },
+        )
+        .unwrap()
+    }
+
+    /// The inner rows of an 80 × 24 frame, without trailing blanks.
+    fn drawn(
+        document: &Document,
+        presentation: &Presentation<'_>,
+    ) -> Result<Vec<String>, RenderError> {
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let mut result = Ok(());
+        terminal
+            .draw(|frame| {
+                result = render_document_paged_focus(
+                    frame,
+                    frame.area(),
+                    document,
+                    None,
+                    0,
+                    presentation,
+                )
+                .map(|_| ());
+            })
+            .unwrap();
+        result?;
+        let buffer = terminal.backend().buffer();
+        Ok((1..23)
+            .map(|y| {
+                let line: String = (1..79).map(|x| buffer[(x, y)].symbol()).collect();
+                line.trim_end().to_owned()
+            })
+            .collect())
+    }
+
+    #[test]
+    fn a_tree_in_both_directions_is_drawn_in_visual_order() {
+        let presentation = Presentation::new(Labels::english());
+        let expected = [
+            format!("   Name{}Size", " ".repeat(20)),
+            format!("1)     {}{}4 KiB", reversed(HEBREW), " ".repeat(15)),
+            format!("2)     {}{}1 KiB", reversed(ARABIC), " ".repeat(14)),
+            // The Hebrew run and the number after it are reversed.
+            format!("3)     report-2-{}.pdf  2 KiB", reversed(HEBREW)),
+            // The override ends with its cell, before the next column.
+            format!("4)     acb{}3 KiB", " ".repeat(16)),
+            // A control is shown, never sent.
+            format!("5)     bell<U+0007>{}5 KiB", " ".repeat(7)),
+        ];
+        let ltr = drawn(&files(), &presentation).unwrap();
+        assert_eq!(ltr[..6], expected);
+        assert!(ltr[6..].iter().all(String::is_empty), "{ltr:#?}");
+        // On a right-to-left screen, each field still takes the direction
+        // of its first strong character; the layout is mirrored in a later
+        // stage (UT-20).
+        let rtl = drawn(&files().with_dir(Direction::Rtl), &presentation).unwrap();
+        assert_eq!(rtl, ltr);
+    }
+
+    #[test]
+    fn a_field_without_a_strong_character_takes_the_screen_direction() {
+        let presentation = Presentation::new(Labels::english());
+        let ltr = drawn(&text("12 - 34"), &presentation).unwrap();
+        assert_eq!(ltr[0], "12 - 34");
+        let rtl = drawn(&text("12 - 34").with_dir(Direction::Rtl), &presentation).unwrap();
+        assert_eq!(rtl[0], "34 - 12");
+    }
+
+    #[test]
+    fn a_literal_column_shows_its_formatting_characters() {
+        let document = files().with_literal_column("t", 0).unwrap();
+        let rows = drawn(&document, &Presentation::new(Labels::english())).unwrap();
+        assert_eq!(
+            rows[1],
+            format!("1)     {}{}4 KiB", reversed(HEBREW), " ".repeat(15))
+        );
+        assert_eq!(rows[4], format!("4)     a<U+202E>bc{}3 KiB", " ".repeat(8)));
+        assert_eq!(rows[5], format!("5)     bell<U+0007>{}5 KiB", " ".repeat(7)));
+    }
+
+    #[test]
+    fn a_cut_right_to_left_name_has_its_marker_at_its_logical_end() {
+        let name = format!("{HEBREW} {HEBREW} {HEBREW}");
+        let document = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Table {
+                id: "t".into(),
+                columns: vec![column("Name", Align::Start), column("Size", Align::End)],
+                sort: None,
+                rows: vec![TableRow {
+                    id: "a".into(),
+                    cells: vec![name, "1 KiB".into()],
+                }],
+                window: None,
+                focused: None,
+            },
+        )
+        .unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(22, 6)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_document_paged(frame, frame.area(), &document, None, 0, &Labels::english())
+                    .unwrap();
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let row: String = (1..21).map(|x| buffer[(x, 2)].symbol()).collect();
+        // Cut between grapheme clusters, the marker on the left.
+        let kept = reversed(HEBREW);
+        assert_eq!(row, format!("1) ~{kept} {kept}  1 KiB"));
+    }
+
+    #[test]
+    fn the_console_shows_a_placeholder_for_each_right_to_left_run() {
+        let presentation = Presentation::console(Labels::english(), Theme::plain());
+        let rows = drawn(&files(), &presentation).unwrap();
+        let expected = [
+            format!("     Name{}Size", " ".repeat(27)),
+            format!("  1)     [Hebrew, 4]{}4 KiB", " ".repeat(15)),
+            format!("  2)     [Arabic, 5]{}1 KiB", " ".repeat(15)),
+            "  3)     report-[Hebrew, 4]-2.pdf  2 KiB".to_owned(),
+            format!("  4)     acb{}3 KiB", " ".repeat(23)),
+            format!("  5)     bell<U+0007>{}5 KiB", " ".repeat(14)),
+        ];
+        assert_eq!(rows[..6], expected);
+    }
+
+    #[test]
+    fn the_console_can_refuse_what_its_font_cannot_draw() {
+        let replace = Presentation::console(Labels::english(), Theme::plain());
+        let refuse = Presentation {
+            missing_glyphs: MissingGlyphs::Refuse,
+            ..replace
+        };
+        assert_eq!(drawn(&files(), &refuse), Err(RenderError::MissingGlyph));
+        assert_eq!(
+            drawn(&text("\u{1F600} smile"), &refuse),
+            Err(RenderError::MissingGlyph)
+        );
+        // What the font draws is drawn as when replacing.
+        let plain = text("caf\u{E9} \u{2013} \u{2018}1\u{2019}");
+        assert_eq!(drawn(&plain, &refuse), drawn(&plain, &replace));
+        assert_eq!(drawn(&plain, &refuse).unwrap()[0], "caf\u{E9} - '1'");
+    }
+
+    #[test]
+    fn a_terminal_that_reorders_gets_logical_order() {
+        let presentation = Presentation {
+            terminal_bidi: true,
+            ..Presentation::new(Labels::english())
+        };
+        let rows = drawn(&files(), &presentation).unwrap();
+        assert_eq!(rows[1], format!("1)     {HEBREW}{}4 KiB", " ".repeat(15)));
+        assert_eq!(rows[3], format!("3)     report-{HEBREW}-2.pdf  2 KiB"));
+        // The override is never sent, and its field ends before the next.
+        assert_eq!(rows[4], format!("4)     abc{}3 KiB", " ".repeat(16)));
+    }
+}

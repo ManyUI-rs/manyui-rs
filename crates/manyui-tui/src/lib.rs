@@ -974,6 +974,26 @@ mod entry_tests {
         assert_eq!(cursor, Position::new(15, 1));
     }
 
+    /// MUI-057: a right-to-left value is drawn in visual order, and its
+    /// caret on its character as drawn.
+    #[test]
+    fn the_caret_stays_on_its_character_in_visual_order() {
+        let doc = screen(vec![host("\u{5E9}\u{5DC}\u{5D5}\u{5DD}", 1), ok()]);
+        let mut c = DocumentController::new(&doc);
+        let (buffer, cursor) = drawn(&doc, &mut c, 40);
+        // "Host name: " is 11 columns, then the value from right to left:
+        // its second character is the third cell.
+        assert!(
+            line(&buffer, 1).starts_with("\u{2502}Host name: \u{5DD}\u{5D5}\u{5DC}\u{5E9} "),
+            "{}",
+            line(&buffer, 1)
+        );
+        assert_eq!(buffer[(14, 1)].symbol(), "\u{5DC}");
+        assert!(reversed(&buffer, 14, 1));
+        assert!(!reversed(&buffer, 13, 1) && !reversed(&buffer, 15, 1));
+        assert_eq!(cursor, Position::new(14, 1));
+    }
+
     /// A row that wraps keeps its caret on the line that holds it.
     #[test]
     fn a_wrapped_entry_marks_the_caret_on_its_line() {
