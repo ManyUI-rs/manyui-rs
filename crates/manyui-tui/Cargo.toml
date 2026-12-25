@@ -7,14 +7,13 @@ rust-version.workspace = true
 
 [dependencies]
 manyui-core.workspace = true
+# Text in both directions, shared with line mode (MUI-057).
+manyui-cli = { path = "../manyui-cli" }
 ratatui.workspace = true
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
 # Zeroizes intermediate rows that held on-screen-only text (MIT OR Apache-2.0).
 zeroize = "1.8"
-
-[dev-dependencies]
-manyui-cli = { path = "../manyui-cli" }
 
 [features]
 # Optional terminal key decoding and the interactive example.

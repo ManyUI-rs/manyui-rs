@@ -1,13 +1,36 @@
 //! Presentation choices shared by the document renderers (MUI-023).
+//!
+//! Public text in both directions (MUI-057): each text field is prepared
+//! by [`manyui_cli::bidi`], its controls escaped and the field isolated,
+//! rows are laid out and wrapped in logical order, then each drawn line is
+//! reordered to visual order, its bidirectional formatting characters left
+//! out once applied. A private view keeps its text as before and refuses
+//! controls and bidirectional formatting characters (UT-15).
+use std::borrow::Cow;
+use std::ops::Range;
+
 use crate::RenderError;
-use manyui_core::{Document, Entry, Exposed, Labels, PrivateView, Widget};
+use manyui_cli::bidi;
+use manyui_core::{Document, Entry, Exposed, FieldValue, Labels, LinkTarget, PrivateView, Widget};
 use ratatui::style::{Color, Modifier, Style};
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 /// Text the Linux console font can draw: typographic quotes, dashes,
 /// ellipsis and no-break or thin spaces become ASCII; any other character
 /// from U+0100 upward becomes `?`.
 pub fn console_safe(text: &str) -> String {
+    console_map(text, false, '?')
+}
+
+/// What [`MissingGlyphs::Refuse`] puts in place of a character the console
+/// font cannot draw, before the frame is refused.
+const MISSING: char = '\u{FFFD}';
+
+/// [`console_safe`], except that each bidirectional formatting character is
+/// kept when `keep_bidi`, to be applied and never drawn (MUI-057), and that
+/// a character the font cannot draw becomes `missing`.
+fn console_map(text: &str, keep_bidi: bool, missing: char) -> String {
     let mut safe = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -17,10 +40,18 @@ pub fn console_safe(text: &str) -> String {
             '\u{2026}' => safe.push_str("..."),
             '\u{00A0}' | '\u{202F}' | '\u{2009}' => safe.push(' '),
             c if u32::from(c) < 0x100 => safe.push(c),
-            _ => safe.push('?'),
+            c if keep_bidi && manyui_core::is_bidi_control(c) => safe.push(c),
+            _ => safe.push(missing),
         }
     }
     safe
+}
+
+/// The terminal columns `text` takes as Ratatui draws it, one grapheme
+/// cluster after another: a bidirectional formatting character takes none.
+/// The same as its width for text without a right-to-left ligature.
+pub(crate) fn drawn_width(text: &str) -> usize {
+    text.graphemes(true).map(UnicodeWidthStr::width).sum()
 }
 
 /// Whether [`console_safe`] keeps the character unchanged. Lets on-screen-only
@@ -101,6 +132,22 @@ impl Theme {
     }
 }
 
+/// What the console profile does with text its font cannot draw (UT-14,
+/// UT-14a).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MissingGlyphs {
+    /// Draw a visible replacement: `?` for a character, as
+    /// [`console_safe`] does, and one placeholder naming the script and the
+    /// grapheme clusters for each run of Hebrew, Arabic or another
+    /// right-to-left script, such as `[Arabic, 12]` (UT-32).
+    #[default]
+    Replace,
+    /// Refuse the frame with [`RenderError::MissingGlyph`] before anything
+    /// is drawn, so that two different names never look alike: for a
+    /// destructive confirmation, which a host then shows otherwise.
+    Refuse,
+}
+
 /// How a document is drawn. `Presentation::new` keeps choice IDs visible for
 /// development; `Presentation::console` follows MUI-023.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +165,15 @@ pub struct Presentation<'a> {
     /// Draw the frame with `+`, `-` and `|` for terminals without UTF-8
     /// line drawing, such as many serial consoles.
     pub ascii_borders: bool,
+    /// The terminal applies the bidirectional algorithm itself (UT-31):
+    /// public text is drawn in logical order, its fields still prepared
+    /// (controls escaped, overrides ended with their field), without
+    /// reordering. Ratatui's cells cannot carry the isolates, so they are
+    /// left out. Off by default: most terminals draw in logical order, and
+    /// text is then drawn in visual order.
+    pub terminal_bidi: bool,
+    /// Text the console font cannot draw, with `console_font` (UT-14a).
+    pub missing_glyphs: MissingGlyphs,
 }
 
 impl<'a> Presentation<'a> {
@@ -133,6 +189,8 @@ impl<'a> Presentation<'a> {
             focus_marker: false,
             pad_title: false,
             ascii_borders: false,
+            terminal_bidi: false,
+            missing_glyphs: MissingGlyphs::Replace,
         }
     }
 
@@ -145,6 +203,8 @@ impl<'a> Presentation<'a> {
             focus_marker: true,
             pad_title: true,
             ascii_borders: false,
+            terminal_bidi: false,
+            missing_glyphs: MissingGlyphs::Replace,
         }
     }
 
@@ -166,20 +226,181 @@ impl<'a> Presentation<'a> {
         }
     }
 
+    /// Public text as the console font draws it: as [`console_safe`] gives
+    /// it, bidirectional formatting characters kept to be applied.
     pub(crate) fn text(&self, text: &str) -> String {
         if self.console_font {
-            console_safe(text)
+            console_map(text, true, self.missing())
         } else {
             text.to_owned()
         }
     }
 
-    pub(crate) fn title(&self, document: &Document) -> String {
-        let title = self.text(document.title());
-        if self.pad_title {
+    /// What replaces a character the console font cannot draw.
+    fn missing(&self) -> char {
+        match self.missing_glyphs {
+            MissingGlyphs::Replace => '?',
+            MissingGlyphs::Refuse => MISSING,
+        }
+    }
+}
+
+/// How the text of one document is drawn: public text as MUI-057 has it, or
+/// a private view's text as before it (UT-15), refused by the renderer when
+/// it holds a control or a bidirectional formatting character.
+#[derive(Clone, Copy)]
+pub(crate) struct Shown<'d> {
+    /// The document, for its base direction and literal marks (UT-05,
+    /// UT-13); `None` for a private view.
+    document: Option<&'d Document>,
+    /// A line feed breaks the row (paged views); otherwise it is escaped.
+    breaks: bool,
+    console: bool,
+    missing: char,
+    missing_glyphs: MissingGlyphs,
+    terminal_bidi: bool,
+}
+
+impl<'d> Shown<'d> {
+    /// `document`'s text, private when `view` is given.
+    pub(crate) fn new(
+        document: &'d Document,
+        view: Option<&PrivateView>,
+        presentation: &Presentation<'_>,
+        breaks: bool,
+    ) -> Self {
+        Self {
+            document: if view.is_none() { Some(document) } else { None },
+            ..Self::private(presentation, breaks)
+        }
+    }
+
+    /// Text drawn as before MUI-057.
+    pub(crate) fn private(presentation: &Presentation<'_>, breaks: bool) -> Self {
+        Self {
+            document: None,
+            breaks,
+            console: presentation.console_font,
+            missing: presentation.missing(),
+            missing_glyphs: presentation.missing_glyphs,
+            terminal_bidi: presentation.terminal_bidi,
+        }
+    }
+
+    /// Public text, prepared and reordered.
+    pub(crate) fn public(&self) -> bool {
+        self.document.is_some()
+    }
+
+    /// Whether the host marks widget `id` literal (UT-13).
+    pub(crate) fn literal(&self, id: &str) -> bool {
+        self.document.is_some_and(|document| document.is_literal(id))
+    }
+
+    fn field_of(&self, literal: bool) -> Option<bidi::Field> {
+        self.document.map(|document| bidi::Field {
+            base: document.base_direction(),
+            literal,
+            breaks: self.breaks,
+            placeholders: self.console && self.missing_glyphs == MissingGlyphs::Replace,
+        })
+    }
+
+    /// One text field as drawn, in logical order (`bidi::prepare`); as
+    /// given in a private view.
+    pub(crate) fn field<'t>(&self, text: &'t str, literal: bool) -> Cow<'t, str> {
+        match self.field_of(literal) {
+            Some(field) => bidi::prepare(text, field),
+            None => Cow::Borrowed(text),
+        }
+    }
+
+    /// [`Shown::field`], and where byte `mark` of `text` is drawn in it.
+    fn field_marked<'t>(&self, text: &'t str, literal: bool, mark: usize) -> (Cow<'t, str>, usize) {
+        match self.field_of(literal) {
+            Some(field) => bidi::prepare_marked(text, field, mark),
+            None => (Cow::Borrowed(text), mark),
+        }
+    }
+
+    /// The text of a row through the console font, when the presentation
+    /// has it; a private view's exactly as [`console_safe`] gives it.
+    pub(crate) fn console(&self, text: &str) -> String {
+        if self.console {
+            console_map(text, self.public(), self.missing)
+        } else {
+            text.to_owned()
+        }
+    }
+
+    /// `title`, a document's title, as drawn, in logical order: one line,
+    /// a line feed escaped.
+    pub(crate) fn title(&self, title: &str, pad: bool) -> String {
+        let one_line = Self {
+            breaks: false,
+            ..*self
+        };
+        let title = self.console(&one_line.field(title, false));
+        if pad {
             format!(" {title} ")
         } else {
             title
+        }
+    }
+
+    /// The line `range` of `text`, a row's text, as drawn: in visual order,
+    /// or in logical order for a terminal that reorders (UT-31), without
+    /// bidirectional formatting characters; borrowed in a private view.
+    pub(crate) fn drawn<'t>(&self, text: &'t str, range: Range<usize>) -> Cow<'t, str> {
+        if !self.public() {
+            Cow::Borrowed(&text[range])
+        } else if self.terminal_bidi {
+            bidi::logical(&text[range])
+        } else {
+            bidi::visual_slice(text, range)
+        }
+    }
+
+    /// [`Shown::drawn`], and the offset in the line drawn of the grapheme
+    /// cluster that starts at byte `at` of `text`, if it is drawn there.
+    pub(crate) fn drawn_at<'t>(
+        &self,
+        text: &'t str,
+        range: Range<usize>,
+        at: usize,
+    ) -> (Cow<'t, str>, Option<usize>) {
+        let inside = (range.start..range.end).contains(&at);
+        if !self.public() {
+            return (Cow::Borrowed(&text[range.clone()]), inside.then(|| at - range.start));
+        }
+        if self.terminal_bidi {
+            let mut drawn = String::with_capacity(range.len());
+            let mut found = None;
+            for (offset, c) in text[range.clone()].char_indices() {
+                if range.start + offset == at {
+                    found = Some(drawn.len());
+                }
+                if !manyui_core::is_bidi_control(c) {
+                    drawn.push(c);
+                }
+            }
+            return (Cow::Owned(drawn), found.filter(|_| inside));
+        }
+        let (drawn, map) = bidi::visual_map(text, range);
+        let found = map
+            .iter()
+            .find(|(logical, _)| *logical == at)
+            .map(|(_, offset)| *offset);
+        (Cow::Owned(drawn), found)
+    }
+
+    /// Refuse text holding a character the console font cannot draw, when
+    /// the presentation asks so (`MissingGlyphs::Refuse`).
+    pub(crate) fn check(&self, text: &str) -> Result<(), RenderError> {
+        if self.console && self.missing_glyphs == MissingGlyphs::Refuse && text.contains(MISSING) {
+            Err(RenderError::MissingGlyph)
+        } else {
+            Ok(())
         }
     }
 }
@@ -343,6 +564,30 @@ fn pack(tokens: &[&str], room: usize, width: fn(&str) -> usize) -> Option<Vec<St
     Some(lines)
 }
 
+/// Rows of prepared text cut from one text (MUI-057), each closing the
+/// isolates and embeddings it leaves open and the next opening them again,
+/// so that each row is drawn in visual order on its own.
+pub(crate) fn balance(lines: Vec<String>) -> Vec<String> {
+    let mut open = String::new();
+    lines
+        .into_iter()
+        .map(|line| {
+            let whole = format!("{open}{line}");
+            open = bidi::reopen(&whole);
+            bidi::balanced(&whole)
+        })
+        .collect()
+}
+
+/// The item IDs of a tree's or table's rows, in order.
+fn item_ids(widget: &Widget) -> Vec<&str> {
+    match widget {
+        Widget::Tree { rows, .. } => rows.iter().map(|row| row.id.as_str()).collect(),
+        Widget::Table { rows, .. } => rows.iter().map(|row| row.id.as_str()).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The longest prefix of `text` at most `room` columns wide, cut between
 /// grapheme clusters, so that no wide or combining sequence is split.
 pub(crate) fn cut(text: &str, room: usize) -> String {
@@ -391,14 +636,9 @@ pub(crate) fn focus_index(
         .ok_or(RenderError::InvalidFocus)
 }
 
-/// Rows for displayed entries; `focus` only changes the marker.
-///
-/// A slot takes its content from `view`; without one the document is refused
-/// (`OnScreenOnly`). On-screen text that the console font cannot draw exactly
-/// is refused rather than altered (`UnsupportedOnScreenText`): a recovery key
-/// with a `?` in place of a character would be silently wrong.
-/// `untrusted` is the document's untrusted columns
-/// (`Document::untrusted_columns`, MUI-046).
+/// Rows for displayed entries, their text as before MUI-057; `focus` only
+/// changes the marker.
+#[cfg(test)]
 pub(crate) fn rows<'a>(
     entries: &[Entry<'a>],
     presentation: &Presentation<'_>,
@@ -407,14 +647,45 @@ pub(crate) fn rows<'a>(
     columns: usize,
     untrusted: &[(String, usize)],
 ) -> Result<Vec<Row<'a>>, RenderError> {
+    let shown = Shown::private(presentation, true);
+    shown_rows(entries, presentation, focus, view, columns, untrusted, &shown)
+}
+
+/// Rows for displayed entries; `focus` only changes the marker.
+///
+/// A slot takes its content from `view`; without one the document is refused
+/// (`OnScreenOnly`). On-screen text that the console font cannot draw exactly
+/// is refused rather than altered (`UnsupportedOnScreenText`): a recovery key
+/// with a `?` in place of a character would be silently wrong.
+/// `untrusted` is the document's untrusted columns
+/// (`Document::untrusted_columns`, MUI-046).
+///
+/// Public text is shown as `shown` has it (MUI-057): each field prepared,
+/// its controls escaped and the field isolated, in logical order, so that a
+/// row is wrapped, then drawn line by line with [`Shown::drawn`]. The
+/// application's labels are fields of their own.
+pub(crate) fn shown_rows<'a>(
+    entries: &[Entry<'a>],
+    presentation: &Presentation<'_>,
+    focus: Option<Focus<'_>>,
+    view: Option<&'a PrivateView>,
+    columns: usize,
+    untrusted: &[(String, usize)],
+    shown: &Shown<'_>,
+) -> Result<Vec<Row<'a>>, RenderError> {
     let focused_choice = match focus {
         Some(Focus::Choice(id)) => Some(id),
         _ => None,
     };
-    let labels = &presentation.labels;
+    let label_texts =
+        bidi::LabelTexts::new(&presentation.labels, |text| shown.field(text, false).into_owned());
+    let labels = &label_texts.labels();
     let mut result = Vec::with_capacity(entries.len());
     for entry in entries {
         let indent = "  ".repeat(entry.depth);
+        // The host marks text literal (UT-13): shown, never applied.
+        let literal = shown.literal(entry.widget.id());
+        let field = |text: &str| -> String { shown.field(text, literal).into_owned() };
         if let Widget::Slot { id } = entry.widget {
             let content = view
                 .and_then(|view| view.slot(id))
@@ -444,7 +715,7 @@ pub(crate) fn rows<'a>(
                     modules,
                     fallback,
                 } => Row {
-                    text: presentation.text(&format!("{indent}{fallback}")),
+                    text: shown.console(&format!("{indent}{}", field(fallback))),
                     choice: None,
                     item: None,
                     kind: RowKind::Matrix { width, modules },
@@ -467,7 +738,7 @@ pub(crate) fn rows<'a>(
                 _ => selected.as_deref(),
             };
             result.push(Row {
-                text: presentation.text(&format!("{indent}{fallback}")),
+                text: shown.console(&format!("{indent}{}", field(fallback))),
                 choice: None,
                 item: None,
                 kind: RowKind::Tiles {
@@ -480,10 +751,11 @@ pub(crate) fn rows<'a>(
             });
             continue;
         }
-        let width: fn(&str) -> usize = if presentation.console_font {
-            |text| UnicodeWidthStr::width(console_safe(text).as_str())
-        } else {
-            UnicodeWidthStr::width
+        // Public text is measured once through the console font.
+        let width: fn(&str) -> usize = match (shown.public(), presentation.console_font) {
+            (true, _) => drawn_width,
+            (false, true) => |text| UnicodeWidthStr::width(console_safe(text).as_str()),
+            (false, false) => UnicodeWidthStr::width,
         };
         // A text entry (MUI-048): exactly as a text holding
         // `{label}{separator}{value}`, then its error exactly as a warning.
@@ -498,33 +770,61 @@ pub(crate) fn rows<'a>(
             ..
         } = entry.widget
         {
-            let text = manyui_core::text_entry_text(labels.separator, label, value);
-            let kind = match focus {
-                Some(Focus::Entry(widget)) if widget == id && *enabled => {
+            let focused = matches!(focus, Some(Focus::Entry(widget)) if widget == id && *enabled);
+            let (text, kind) = if shown.public() {
+                // One field on one line, a line feed escaped: the caret is
+                // on its character as drawn, or after the field.
+                let one_line = Shown {
+                    breaks: false,
+                    ..*shown
+                };
+                let separator = presentation.labels.separator;
+                let whole = manyui_core::text_entry_text(separator, label, value);
+                let at = value
+                    .char_indices()
+                    .nth(*caret as usize)
+                    .map_or(value.len(), |(at, _)| at);
+                let mark = label.len() + separator.len() + at;
+                let (prepared, mark) = one_line.field_marked(&whole, literal, mark);
+                let kind = if focused {
+                    let lead = format!("{indent}{}", &prepared[..mark]);
+                    RowKind::Entry {
+                        caret: shown.console(&lead).len(),
+                    }
+                } else {
+                    RowKind::Normal
+                };
+                (shown.console(&format!("{indent}{prepared}")), kind)
+            } else {
+                let text = manyui_core::text_entry_text(labels.separator, label, value);
+                let kind = if focused {
                     // The text is transliterated character by character, so
                     // the drawn text before the caret is a prefix of the row.
                     let before: String = value.chars().take(*caret as usize).collect();
                     let lead = format!("{indent}{label}{}{before}", labels.separator);
                     RowKind::Entry {
-                        caret: presentation.text(&lead).len(),
+                        caret: shown.console(&lead).len(),
                     }
-                }
-                _ => RowKind::Normal,
+                } else {
+                    RowKind::Normal
+                };
+                (shown.console(&format!("{indent}{text}")), kind)
             };
             result.push(Row {
-                text: presentation.text(&format!("{indent}{text}")),
+                text,
                 choice: None,
                 item: None,
                 kind,
             });
             if let Some(error) = error {
+                let error = field(error);
                 let text = if labels.warning.is_empty() {
                     format!("{indent}{error}")
                 } else {
                     format!("{indent}{}{}{error}", labels.warning, labels.separator)
                 };
                 result.push(Row {
-                    text: presentation.text(&text),
+                    text: shown.console(&text),
                     choice: None,
                     item: None,
                     kind: RowKind::Warning,
@@ -538,8 +838,9 @@ pub(crate) fn rows<'a>(
         // pass for the product's text.
         if let Widget::Untrusted { label, lines, .. } = entry.widget {
             result.push(Row {
-                text: presentation.text(&format!(
-                    "{indent}{label} ({}){}",
+                text: shown.console(&format!(
+                    "{indent}{} ({}){}",
+                    field(label),
                     labels.untrusted,
                     labels.separator.trim_end()
                 )),
@@ -550,12 +851,18 @@ pub(crate) fn rows<'a>(
             let lead = format!("{indent}  | ");
             let room = columns.saturating_sub(width(&lead));
             for line in lines {
-                let escaped = manyui_core::escape_untrusted(line);
-                let pieces = pack(&tokens(&escaped, true), room, width)
-                    .ok_or(RenderError::ContentDoesNotFit)?;
-                for piece in pieces {
+                let pieces = if shown.public() {
+                    // Literal and isolated (UT-12), through the console
+                    // font, then wrapped between escapes and placeholders.
+                    let escaped = shown.console(&shown.field(line, true));
+                    pack(&bidi::units(&escaped), room, width).map(balance)
+                } else {
+                    let escaped = manyui_core::escape_untrusted(line);
+                    pack(&tokens(&escaped, true), room, width)
+                };
+                for piece in pieces.ok_or(RenderError::ContentDoesNotFit)? {
                     result.push(Row {
-                        text: presentation.text(&format!("{lead}{piece}")),
+                        text: shown.console(&format!("{lead}{piece}")),
                         choice: None,
                         item: None,
                         kind: RowKind::Muted,
@@ -575,11 +882,28 @@ pub(crate) fn rows<'a>(
             Some(Focus::Item { widget, item }) if widget == entry.widget.id() => Some(item),
             _ => None,
         };
-        // Rows fit the width: a long name is cut, never refused.
-        let cut: fn(&str, usize) -> String = if presentation.console_font {
-            |text, room| cut(&console_safe(text), room)
-        } else {
-            cut
+        // Public text: a copy holding every header, ancestor and cell as
+        // drawn, through the console font, untrusted columns escaped as
+        // literal ones are and their headers marked (MUI-057).
+        let copy = match shown.document {
+            Some(document) => bidi::collection(
+                entry.widget,
+                document,
+                &shown.console(labels.untrusted),
+                |text, literal| shown.console(&shown.field(text, literal)),
+            ),
+            None => None,
+        };
+        let core_untrusted: &[usize] = match copy {
+            Some(_) => &[],
+            None => &marked,
+        };
+        // Rows fit the width: a long name is cut, never refused, and a
+        // public cut never falls inside an escape or a placeholder.
+        let cut: fn(&str, usize) -> String = match (shown.public(), presentation.console_font) {
+            (true, _) => |text, room| bidi::cut(text, room, drawn_width),
+            (false, true) => |text, room| cut(&console_safe(text), room),
+            (false, false) => cut,
         };
         let layout = manyui_core::CollectionLayout {
             marker: presentation.focus_marker,
@@ -589,17 +913,28 @@ pub(crate) fn rows<'a>(
                 columns: columns.saturating_sub(indent.len()),
                 cut,
             }),
-            untrusted: &marked,
+            untrusted: core_untrusted,
             untrusted_mark: labels.untrusted,
         };
-        if let Some(lines) = manyui_core::collection_lines(entry.widget, &layout) {
+        let laid_out = copy.as_ref().unwrap_or(entry.widget);
+        if let Some(lines) = manyui_core::collection_lines(laid_out, &layout) {
             let widget = entry.widget.id();
+            // Lines hold the rows in order: their item IDs, borrowed from
+            // the document.
+            let mut items = item_ids(entry.widget).into_iter();
             for line in lines {
+                let item = line.item.and_then(|_| items.next());
+                let text = if shown.public() {
+                    // The cut marker at the cut field's logical end (UT-21).
+                    bidi::marker_inside(&line.text, '~')
+                } else {
+                    Cow::Borrowed(line.text.as_str())
+                };
                 result.push(Row {
-                    text: presentation.text(&format!("{indent}{}", line.text)),
+                    text: shown.console(&format!("{indent}{text}")),
                     choice: None,
-                    item: line.item.map(|item| (widget, item)),
-                    kind: if line.item.is_some() {
+                    item: item.map(|item| (widget, item)),
+                    kind: if item.is_some() {
                         RowKind::Item
                     } else {
                         RowKind::Normal
@@ -607,13 +942,12 @@ pub(crate) fn rows<'a>(
                 });
                 // Rows cut alike must not be acted on unseen: the focused
                 // one is also shown whole.
-                if let (true, Some(item), Some(position)) = (line.cut, line.item, line.position) {
+                if let (true, Some(item), Some(position)) = (line.cut, item, line.position) {
                     if focused == Some(item) {
-                        let cells = row_cells(entry.widget, item).unwrap_or_default();
+                        let cells = row_cells(laid_out, item).unwrap_or_default();
                         if marked.is_empty() {
                             result.push(Row {
-                                text: presentation
-                                    .text(&format!("{position}) {}", cells.join("  "))),
+                                text: shown.console(&format!("{position}) {}", cells.join("  "))),
                                 choice: None,
                                 item: None,
                                 kind: RowKind::Detail,
@@ -622,32 +956,44 @@ pub(crate) fn rows<'a>(
                             // Untrusted cells escaped, and wrapped here so
                             // that no escape is split across rows.
                             let lead = format!("{position}) ");
-                            let escaped: Vec<(String, bool)> = cells
-                                .iter()
-                                .enumerate()
-                                .map(|(index, cell)| {
-                                    if marked.contains(&index) {
-                                        (manyui_core::escape_untrusted(cell), true)
-                                    } else {
-                                        (cell.clone(), false)
-                                    }
-                                })
-                                .collect();
-                            let mut pieces = Vec::new();
-                            for (index, (text, untrusted)) in escaped.iter().enumerate() {
-                                if index > 0 {
-                                    pieces.extend(tokens("  ", false));
-                                }
-                                pieces.extend(tokens(text, *untrusted));
-                            }
                             let room = columns.saturating_sub(width(&lead));
-                            let lines =
-                                pack(&pieces, room, width).ok_or(RenderError::ContentDoesNotFit)?;
+                            let lines = if copy.is_some() {
+                                // Escaped in the copy already.
+                                let mut pieces = Vec::new();
+                                for (index, cell) in cells.iter().enumerate() {
+                                    if index > 0 {
+                                        pieces.extend(tokens("  ", false));
+                                    }
+                                    pieces.extend(bidi::units(cell));
+                                }
+                                pack(&pieces, room, width).map(balance)
+                            } else {
+                                let escaped: Vec<(String, bool)> = cells
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(index, cell)| {
+                                        if marked.contains(&index) {
+                                            (manyui_core::escape_untrusted(cell), true)
+                                        } else {
+                                            (cell.clone(), false)
+                                        }
+                                    })
+                                    .collect();
+                                let mut pieces = Vec::new();
+                                for (index, (text, untrusted)) in escaped.iter().enumerate() {
+                                    if index > 0 {
+                                        pieces.extend(tokens("  ", false));
+                                    }
+                                    pieces.extend(tokens(text, *untrusted));
+                                }
+                                pack(&pieces, room, width)
+                            };
+                            let lines = lines.ok_or(RenderError::ContentDoesNotFit)?;
                             let blank = " ".repeat(width(&lead));
                             for (index, line) in lines.iter().enumerate() {
                                 let start = if index == 0 { &lead } else { &blank };
                                 result.push(Row {
-                                    text: presentation.text(&format!("{start}{line}")),
+                                    text: shown.console(&format!("{start}{line}")),
                                     choice: None,
                                     item: None,
                                     kind: RowKind::Detail,
@@ -668,17 +1014,27 @@ pub(crate) fn rows<'a>(
                 Widget::TextEntry { .. } => unreachable!("handled above"),
                 // Console widgets (MUI-046), as in line mode. A critical
                 // status is drawn like a warning; its tone is in the text.
-                Widget::Link { label, target, .. } => (
-                    format!("{indent}{}", manyui_core::link_text(label, target)),
-                    None,
-                    RowKind::Normal,
-                ),
+                // Each piece is shown as a field, then the shared text is
+                // built.
+                Widget::Link { label, target, .. } => {
+                    let target = match target {
+                        LinkTarget::Route(to) => LinkTarget::Route(shown.field(to, false).into()),
+                        LinkTarget::External(to) => {
+                            LinkTarget::External(shown.field(to, false).into())
+                        }
+                    };
+                    (
+                        format!("{indent}{}", manyui_core::link_text(&field(label), &target)),
+                        None,
+                        RowKind::Normal,
+                    )
+                }
                 Widget::Status {
                     label, value, tone, ..
                 } => (
                     format!(
                         "{indent}{}",
-                        manyui_core::status_text(label, value, *tone, labels)
+                        manyui_core::status_text(&field(label), &field(value), *tone, labels)
                     ),
                     None,
                     if *tone == manyui_core::StatusTone::Critical {
@@ -692,14 +1048,25 @@ pub(crate) fn rows<'a>(
                     options,
                     selected,
                     ..
-                } => (
-                    format!(
-                        "{indent}{}",
-                        manyui_core::filter_text_with(labels, label, options, selected.as_deref())
-                    ),
-                    None,
-                    RowKind::Normal,
-                ),
+                } => {
+                    let options: Vec<manyui_core::FilterOption> = options
+                        .iter()
+                        .map(|option| manyui_core::FilterOption {
+                            id: option.id.clone(),
+                            label: field(&option.label),
+                        })
+                        .collect();
+                    (
+                        format!(
+                            "{indent}{}",
+                            manyui_core::filter_text_with(
+                                labels, &field(label), &options, selected.as_deref()
+                            )
+                        ),
+                        None,
+                        RowKind::Normal,
+                    )
+                }
                 Widget::Pager {
                     label,
                     previous,
@@ -708,14 +1075,17 @@ pub(crate) fn rows<'a>(
                 } => (
                     format!(
                         "{indent}{}",
-                        manyui_core::pager_text(label, *previous, *next)
+                        manyui_core::pager_text(&field(label), *previous, *next)
                     ),
                     None,
                     RowKind::Normal,
                 ),
                 // The host's text equivalent, never the strokes (MUI-055).
                 Widget::Drawing { name, text, .. } => (
-                    format!("{indent}{}", manyui_core::drawing_text(labels, name, text)),
+                    format!(
+                        "{indent}{}",
+                        manyui_core::drawing_text(labels, &field(name), &field(text))
+                    ),
                     None,
                     RowKind::Normal,
                 ),
@@ -723,13 +1093,17 @@ pub(crate) fn rows<'a>(
                 Widget::Instrument { name, text, .. } => (
                     format!(
                         "{indent}{}",
-                        manyui_core::instrument_text(labels, name, text)
+                        manyui_core::instrument_text(labels, &field(name), &field(text))
                     ),
                     None,
                     RowKind::Normal,
                 ),
-                Widget::Group { label, .. } => (format!("{indent}{label}"), None, RowKind::Normal),
-                Widget::Text { text, .. } => (format!("{indent}{text}"), None, RowKind::Normal),
+                Widget::Group { label, .. } => {
+                    (format!("{indent}{}", field(label)), None, RowKind::Normal)
+                }
+                Widget::Text { text, .. } => {
+                    (format!("{indent}{}", field(text)), None, RowKind::Normal)
+                }
                 // Exactly as a text holding the same characters (MUI-047).
                 Widget::SecretEntry {
                     label,
@@ -741,33 +1115,38 @@ pub(crate) fn rows<'a>(
                     format!(
                         "{indent}{}",
                         manyui_core::secret_entry_text_with(
-                            labels, label, *repeat, *length, *cursor
+                            labels, &field(label), *repeat, *length, *cursor
                         )
                     ),
                     None,
                     RowKind::Normal,
                 ),
-                Widget::Muted { text, .. } => (format!("{indent}{text}"), None, RowKind::Muted),
+                Widget::Muted { text, .. } => {
+                    (format!("{indent}{}", field(text)), None, RowKind::Muted)
+                }
                 Widget::Warning { text, .. } => {
                     let text = if labels.warning.is_empty() {
-                        format!("{indent}{text}")
+                        format!("{indent}{}", field(text))
                     } else {
-                        format!("{indent}{}{}{text}", labels.warning, labels.separator)
+                        format!("{indent}{}{}{}", labels.warning, labels.separator, field(text))
                     };
                     (text, None, RowKind::Warning)
                 }
-                Widget::Field { label, value, .. } => (
-                    format!(
-                        "{indent}{label}{}{}",
-                        labels.separator,
-                        value.display(labels)
-                    ),
-                    None,
-                    RowKind::Normal,
-                ),
+                Widget::Field { label, value, .. } => {
+                    let value = match value {
+                        FieldValue::Known(value) => field(value),
+                        _ => value.display(labels).to_owned(),
+                    };
+                    (
+                        format!("{indent}{}{}{value}", field(label), labels.separator),
+                        None,
+                        RowKind::Normal,
+                    )
+                }
                 Widget::Check { label, state, .. } => (
                     format!(
-                        "{indent}{label}{}{}",
+                        "{indent}{}{}{}",
+                        field(label),
                         labels.separator,
                         state.display(labels)
                     ),
@@ -775,7 +1154,7 @@ pub(crate) fn rows<'a>(
                     RowKind::Normal,
                 ),
                 Widget::Step { label, state, .. } => (
-                    format!("{indent}{} {label}", state.mark()),
+                    format!("{indent}{} {}", state.mark(), field(label)),
                     None,
                     // A failed step stays distinguishable without colour.
                     if *state == manyui_core::StepState::Failed {
@@ -793,7 +1172,9 @@ pub(crate) fn rows<'a>(
                 } => (
                     format!(
                         "{indent}{}",
-                        manyui_core::elapsed_text_with(labels, label, *seconds, *running, *frame)
+                        manyui_core::elapsed_text_with(
+                            labels, &field(label), *seconds, *running, *frame
+                        )
                     ),
                     None,
                     RowKind::Normal,
@@ -805,6 +1186,7 @@ pub(crate) fn rows<'a>(
                     unit,
                     ..
                 } => {
+                    let unit = unit.as_deref().map(field);
                     let amount = manyui_core::progress_amount(*done, *total, unit.as_deref());
                     let bar = match total {
                         Some(total) if *total > 0 => {
@@ -822,7 +1204,7 @@ pub(crate) fn rows<'a>(
                     let label = if label.is_empty() {
                         String::new()
                     } else {
-                        format!("{label} ")
+                        format!("{} ", field(label))
                     };
                     (
                         format!("{indent}{label}{bar}{amount}"),
@@ -836,8 +1218,9 @@ pub(crate) fn rows<'a>(
                         (true, Some(id)) if id == choice.id => "> ",
                         (true, _) => "  ",
                     };
+                    // The ID is what a person types: shown literal.
                     let id = if presentation.choice_ids {
-                        format!(" ({})", choice.id)
+                        format!(" ({})", shown.field(&choice.id, true))
                     } else {
                         String::new()
                     };
@@ -847,7 +1230,7 @@ pub(crate) fn rows<'a>(
                         format!(" [{}]", labels.unavailable)
                     };
                     (
-                        format!("{indent}{marker}{}{id}{suffix}", choice.label),
+                        format!("{indent}{marker}{}{id}{suffix}", field(&choice.label)),
                         Some(choice.id.as_str()),
                         RowKind::Choice {
                             enabled: choice.enabled,
@@ -856,7 +1239,7 @@ pub(crate) fn rows<'a>(
                 }
             };
             Row {
-                text: presentation.text(&text),
+                text: shown.console(&text),
                 choice,
                 item: None,
                 kind,

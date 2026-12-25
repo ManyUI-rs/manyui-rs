@@ -1,8 +1,11 @@
 //! Explicit paging of public documents; the active choice remains visible.
+use std::borrow::Cow;
+
 use crate::{
-    present::{self, Focus, Presentation, RowKind},
+    present::{self, drawn_width, Focus, Presentation, RowKind, Shown},
     RenderError,
 };
+use manyui_cli::bidi;
 use manyui_core::{Document, Labels, PrivateView};
 use ratatui::{
     layout::Rect,
@@ -52,9 +55,11 @@ pub fn tiles_size(area: Rect) -> Option<(u16, u16)> {
 /// render offsets from zero through `PageInfo::max_offset`. An enabled focused
 /// choice stays visible independent of offset: in reading order when its
 /// position is on the page, otherwise at the nearest edge of the body. The
-/// footer is pinned at the bottom. Unsupported control characters,
-/// an invalid focus, insufficient space, or a grapheme wider than the
-/// viewport are reported before a frame is drawn.
+/// footer is pinned at the bottom. An invalid focus, insufficient space, a
+/// grapheme wider than the viewport, or text the console font cannot draw
+/// while the presentation refuses it (`MissingGlyphs::Refuse`) are reported
+/// before a frame is drawn. Public text is drawn as MUI-057 has it: controls
+/// escaped, each field isolated, each line in visual order.
 pub fn render_document_paged(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -258,27 +263,45 @@ fn render(
     }
     let width = usize::from(area.width - 2);
     let height = usize::from(area.height - 2);
-    let title = presentation.title(document);
-    if title
-        .chars()
-        .any(|ch| ch.is_control() || manyui_core::is_bidi_control(ch))
-    {
+    // Public text as MUI-057 has it; a private view's as before (UT-15),
+    // refused when it holds a control or a bidirectional formatting
+    // character. Escaped already in public text: what remains is a bug.
+    let shown = Shown::new(document, view, presentation, true);
+    let refused =
+        |ch: char| ch.is_control() || (!shown.public() && manyui_core::is_bidi_control(ch));
+    let title = shown.title(document.title(), presentation.pad_title);
+    if title.chars().any(refused) {
         return Err(RenderError::UnsupportedControl);
     }
-    if Line::from(title.as_str()).width() > width {
+    shown.check(&title)?;
+    let title = shown.drawn(&title, 0..title.len()).into_owned();
+    if drawn_width(&title) > width {
         return Err(RenderError::ContentDoesNotFit);
     }
     let entries = document.display_entries();
     let footer_entries = document.footer_entries();
     let untrusted = document.untrusted_columns();
-    let rows = present::rows(&entries, presentation, focus, view, width, untrusted)?;
-    let footer_rows = present::rows(&footer_entries, presentation, focus, view, width, untrusted)?;
-    if rows.iter().chain(&footer_rows).any(|row| {
-        row.text
-            .chars()
-            .any(|ch| (ch.is_control() && ch != '\n') || manyui_core::is_bidi_control(ch))
-    }) {
+    let rows = present::shown_rows(&entries, presentation, focus, view, width, untrusted, &shown)?;
+    let footer_rows = present::shown_rows(
+        &footer_entries,
+        presentation,
+        focus,
+        view,
+        width,
+        untrusted,
+        &shown,
+    )?;
+    if rows
+        .iter()
+        .chain(&footer_rows)
+        .any(|row| row.text.chars().any(|ch| ch != '\n' && refused(ch)))
+    {
         return Err(RenderError::UnsupportedControl);
+    }
+    for row in rows.iter().chain(&footer_rows) {
+        if !matches!(row.kind, RowKind::OnScreen) {
+            shown.check(&row.text)?;
+        }
     }
     let focus_index = present::focus_index(&rows, focus)?;
     // A focused text entry must be drawn, in the body or the footer.
@@ -327,7 +350,26 @@ fn render(
             if focused {
                 tiles_focus = Some((body.len(), block));
             }
-            let drawn = crate::tiles::tile_lines(tiles, selected, width, block, presentation);
+            // Labels as drawn: each a field, in visual order.
+            let literal = shown.literal(widget);
+            let field = |text: &str| shown.console(&shown.field(text, literal));
+            let label = |text: &str| {
+                let text = field(text);
+                shown.drawn(&text, 0..text.len()).into_owned()
+            };
+            let mut labelled = Vec::with_capacity(tiles.len());
+            for tile in tiles {
+                let tile = manyui_core::Tile {
+                    label: tile.label.as_deref().map(label),
+                    detail: tile.detail.as_deref().map(label),
+                    ..tile.clone()
+                };
+                for text in [&tile.label, &tile.detail].into_iter().flatten() {
+                    shown.check(text)?;
+                }
+                labelled.push(tile);
+            }
+            let drawn = crate::tiles::tile_lines(&labelled, selected, width, block, presentation);
             body.extend(drawn.lines);
             // The focused selection's label when it is not drawn whole in
             // the tile: pinned with the footer, as a cut focused row is.
@@ -336,22 +378,23 @@ fn render(
                 let text = [&tile.label, &tile.detail]
                     .into_iter()
                     .flatten()
-                    .map(|text| presentation.text(text))
+                    .map(|text| field(text))
                     .collect::<Vec<_>>()
                     .join("  ");
                 if !text.is_empty() {
                     let style = row.style(presentation, false);
                     let cap = 3.min(height / 3).max(1);
-                    let wrapped = wrap(&text, width)?;
+                    let wrapped = drawn_lines(&shown, &text, width)?;
                     if wrapped.len() > cap {
-                        for line in tail_from("", &text, width, cap) {
+                        for line in tail_from(&shown, "", &text, width, cap) {
+                            let line = shown.drawn(&line, 0..line.len()).into_owned();
                             detail.push(Line::styled(line, style));
                         }
                     } else {
                         detail.extend(
                             wrapped
                                 .into_iter()
-                                .map(|line| Line::styled(line.to_owned(), style)),
+                                .map(|line| Line::styled(line.into_owned(), style)),
                         );
                     }
                 }
@@ -359,13 +402,13 @@ fn render(
             continue;
         }
         if let RowKind::Entry { caret } = row.kind {
-            let (lines, cell) = entry_lines(&row.text, caret, width)?;
+            let (lines, cell) = entry_lines(&shown, &row.text, caret, width)?;
             entry_line = Some(body.len() + cell.map_or(0, |(line, _)| line));
             body_caret = cell.map(|(line, column)| (body.len() + line, column));
             body.extend(lines);
             continue;
         }
-        let wrapped = wrap(&row.text, width)?;
+        let wrapped = drawn_lines(&shown, &row.text, width)?;
         if matches!(row.kind, RowKind::Detail) {
             let style = row.style(presentation, false);
             // At most three lines, or a third of the height: beyond, the
@@ -374,7 +417,8 @@ fn render(
             // the host with the item's whole identity (MUI-031).
             let cap = 3.min(height / 3).max(1);
             if wrapped.len() > cap {
-                for line in tail_lines(&row.text, width, cap) {
+                for line in tail_lines(&shown, &row.text, width, cap) {
+                    let line = shown.drawn(&line, 0..line.len()).into_owned();
                     detail.push(Line::styled(line, style));
                 }
             } else {
@@ -405,14 +449,14 @@ fn render(
     let mut footer = detail;
     for row in &footer_rows {
         if let RowKind::Entry { caret } = row.kind {
-            let (lines, cell) = entry_lines(&row.text, caret, width)?;
+            let (lines, cell) = entry_lines(&shown, &row.text, caret, width)?;
             footer_caret = cell.map(|(line, column)| (footer.len() + line, column));
             footer.extend(lines);
             continue;
         }
         let style = row.style(presentation, false);
         footer.extend(
-            wrap(&row.text, width)?
+            drawn_lines(&shown, &row.text, width)?
                 .into_iter()
                 .map(|line| Line::styled(line, style)),
         );
@@ -526,61 +570,92 @@ fn render(
     })
 }
 
-/// Wrap at word boundaries, breaking a word only when it is wider than the
-/// line, and never inside a grapheme cluster. Whitespace at a break is
-/// dropped; every other character is kept in order. Each line borrows from
-/// `text`, so wrapping copies nothing.
+/// `text`, a row's text, wrapped as [`wrap`] wraps it, each line as drawn
+/// ([`Shown::drawn`]): in visual order for public text, in the isolates
+/// and embeddings left open before it on its line of `text`.
+fn drawn_lines<'t>(
+    shown: &Shown<'_>,
+    text: &'t str,
+    width: usize,
+) -> Result<Vec<Cow<'t, str>>, RenderError> {
+    Ok(wrap(text, width)?
+        .into_iter()
+        .map(|line| {
+            let start = line.as_ptr() as usize - text.as_ptr() as usize;
+            shown.drawn(text, start..start + line.len())
+        })
+        .collect())
+}
+
 /// `text` in at most `cap` lines of `width` columns: its start up to the
 /// row number (`12) `), then `~` and as much of its end as fits, cut
-/// between grapheme clusters.
-fn tail_lines(text: &str, width: usize, cap: usize) -> Vec<String> {
+/// between grapheme clusters, and in public text between escapes and
+/// placeholders. Lines are in logical order, each closing the isolates it
+/// leaves open, to be drawn one by one.
+fn tail_lines(shown: &Shown<'_>, text: &str, width: usize, cap: usize) -> Vec<String> {
     let lead = text.find(") ").map_or("", |end| &text[..end + 2]);
-    tail_from(lead, &text[lead.len()..], width, cap)
+    tail_from(shown, lead, &text[lead.len()..], width, cap)
 }
 
 /// `lead`, then `~` and as much of the end of `rest` as fits in `cap`
 /// lines of `width` columns.
-fn tail_from(lead: &str, rest: &str, width: usize, cap: usize) -> Vec<String> {
-    let room = (width * cap).saturating_sub(lead.width() + 1);
-    let mut tail: Vec<&str> = Vec::new();
+fn tail_from(shown: &Shown<'_>, lead: &str, rest: &str, width: usize, cap: usize) -> Vec<String> {
+    fn pieces(public: bool, text: &str) -> Vec<&str> {
+        if public {
+            bidi::units(text)
+        } else {
+            text.graphemes(true).collect()
+        }
+    }
+    let room = (width * cap).saturating_sub(drawn_width(lead) + 1);
+    let all = pieces(shown.public(), rest);
+    let mut kept = 0;
     let mut used = 0;
-    for grapheme in rest.graphemes(true).rev() {
-        let size = grapheme.width();
+    for piece in all.iter().rev() {
+        let size = drawn_width(piece);
         if used + size > room {
             break;
         }
         used += size;
-        tail.push(grapheme);
+        kept += 1;
     }
+    let first = all.len() - kept;
+    // What the tail is inside: opened again after the `~`.
+    let skipped: usize = all[..first].iter().map(|piece| piece.len()).sum();
+    let open = bidi::reopen(&rest[..skipped]);
     let mut lines = vec![String::new()];
     let mut column = 0;
-    let pieces = [lead.graphemes(true).collect::<Vec<_>>(), vec!["~"]];
-    for grapheme in pieces
+    let head = [pieces(shown.public(), lead), vec!["~", open.as_str()]];
+    for piece in head
         .iter()
         .flatten()
         .copied()
-        .chain(tail.into_iter().rev())
+        .chain(all[first..].iter().copied())
     {
-        let size = grapheme.width();
+        let size = drawn_width(piece);
         if column + size > width {
             lines.push(String::new());
             column = 0;
         }
         column += size;
-        lines.last_mut().expect("one line").push_str(grapheme);
+        lines.last_mut().expect("one line").push_str(piece);
     }
     lines.truncate(cap);
-    lines
+    present::balance(lines)
 }
 
 /// The lines of a focused text entry's row (MUI-048), wrapped as any row,
 /// with the cell at the caret in reverse video: the grapheme cluster that
 /// starts at byte `caret` of `text`, or a space after the text when the
 /// caret is at its end and the last line has room for it. Also the line
-/// and column of that cell; `None` when wrapping dropped it, so that the
-/// cursor is never placed on another cell.
-fn entry_lines(text: &str, caret: usize, width: usize) -> Result<EntryLines<'_>, RenderError> {
-    let reversed = Style::default().add_modifier(Modifier::REVERSED);
+/// and column of that cell, as drawn; `None` when wrapping dropped it, so
+/// that the cursor is never placed on another cell.
+fn entry_lines<'t>(
+    shown: &Shown<'_>,
+    text: &'t str,
+    caret: usize,
+    width: usize,
+) -> Result<EntryLines<'t>, RenderError> {
     let wrapped = wrap(text, width)?;
     let last = wrapped.len().saturating_sub(1);
     let mut cell = None;
@@ -589,33 +664,65 @@ fn entry_lines(text: &str, caret: usize, width: usize) -> Result<EntryLines<'_>,
         // Each line borrows from `text`: its byte range there.
         let start = line.as_ptr() as usize - text.as_ptr() as usize;
         let end = start + line.len();
-        let after = caret == text.len() && end == caret && index == last && line.width() < width;
+        let after =
+            caret == text.len() && end == caret && index == last && drawn_width(line) < width;
         let holds = (start..end).contains(&caret) || after;
         if cell.is_some() || !holds {
-            lines.push(Line::raw(line));
+            lines.push(Line::raw(shown.drawn(text, start..end)));
             continue;
         }
-        let at = caret - start;
-        let size = line[at..].graphemes(true).next().map_or(0, str::len);
-        cell = Some((index, line[..at].width()));
-        let marked = if size == 0 {
-            Span::styled(" ", reversed)
-        } else {
-            Span::styled(&line[at..at + size], reversed)
+        let (drawn, at) = shown.drawn_at(text, start..end, caret);
+        let range = match at {
+            Some(at) => {
+                let size = drawn[at..].graphemes(true).next().map_or(0, str::len);
+                at..at + size
+            }
+            None if after => drawn.len()..drawn.len(),
+            // The caret's cluster is not drawn (a formatting character).
+            None => {
+                lines.push(Line::raw(drawn));
+                continue;
+            }
         };
-        lines.push(Line::from(vec![
-            Span::raw(&line[..at]),
-            marked,
-            Span::raw(&line[at + size..]),
-        ]));
+        cell = Some((index, drawn_width(&drawn[..range.start])));
+        lines.push(caret_line(drawn, range));
     }
     Ok((lines, cell))
+}
+
+/// `line` with the cell `range` in reverse video, or a space after it when
+/// `range` is empty.
+fn caret_line(line: Cow<'_, str>, range: std::ops::Range<usize>) -> Line<'_> {
+    let reversed = Style::default().add_modifier(Modifier::REVERSED);
+    let (before, at, after) = match line {
+        Cow::Borrowed(line) => (
+            Cow::Borrowed(&line[..range.start]),
+            Cow::Borrowed(&line[range.clone()]),
+            Cow::Borrowed(&line[range.end..]),
+        ),
+        Cow::Owned(line) => (
+            Cow::Owned(line[..range.start].to_owned()),
+            Cow::Owned(line[range.clone()].to_owned()),
+            Cow::Owned(line[range.end..].to_owned()),
+        ),
+    };
+    let at = if at.is_empty() { Cow::Borrowed(" ") } else { at };
+    Line::from(vec![
+        Span::raw(before),
+        Span::styled(at, reversed),
+        Span::raw(after),
+    ])
 }
 
 /// The wrapped lines of a focused entry's row, and the line and column of
 /// its caret cell when it is certain.
 type EntryLines<'a> = (Vec<Line<'a>>, Option<(usize, usize)>);
 
+/// Wrap at word boundaries, breaking a word only when it is wider than the
+/// line, and never inside a grapheme cluster. Whitespace at a break is
+/// dropped; every other character is kept in order. Each line borrows from
+/// `text`, so wrapping copies nothing. Widths are as drawn
+/// ([`drawn_width`]).
 fn wrap(text: &str, width: usize) -> Result<Vec<&str>, RenderError> {
     // Byte offset of a part borrowed from `text`.
     let at = |part: &str| part.as_ptr() as usize - text.as_ptr() as usize;
@@ -631,7 +738,7 @@ fn wrap(text: &str, width: usize) -> Result<Vec<&str>, RenderError> {
             *end = at(part) + part.len();
         };
         for token in tokens(logical) {
-            let size = token.width();
+            let size = drawn_width(token);
             let blank = token.chars().all(char::is_whitespace);
             if cells + size <= width {
                 append(token, &mut start, &mut end);
@@ -891,7 +998,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_invalid_focus_controls_and_small_area() {
+    fn reports_invalid_focus_and_small_area_and_escapes_controls() {
         let doc = document();
         let mut terminal = Terminal::new(TestBackend::new(24, 6)).unwrap();
         terminal
@@ -939,11 +1046,17 @@ mod tests {
                         None,
                         0,
                         &Labels::english()
-                    ),
-                    Err(RenderError::UnsupportedControl)
+                    )
+                    .map(|page| page.content_rows),
+                    Ok(1)
                 )
             })
             .unwrap();
+        // Shown escaped, never sent raw (MUI-057).
+        let row: String = (1..23)
+            .map(|x| terminal.backend().buffer()[(x, 1)].symbol())
+            .collect();
+        assert_eq!(row.trim_end(), "bad<ESC>text");
     }
 
     #[test]
@@ -1213,7 +1326,9 @@ mod tests {
 
     #[test]
     fn a_long_whole_row_keeps_its_end_in_a_few_lines() {
-        let lines = tail_lines(&format!("12) {}.tar.gz  1 KiB", "x".repeat(300)), 20, 3);
+        let shown = Shown::private(&Presentation::new(Labels::english()), true);
+        let text = format!("12) {}.tar.gz  1 KiB", "x".repeat(300));
+        let lines = tail_lines(&shown, &text, 20, 3);
         assert_eq!(lines.len(), 3);
         assert!(lines[0].starts_with("12) ~"));
         assert!(lines[2].ends_with(".tar.gz  1 KiB"));
