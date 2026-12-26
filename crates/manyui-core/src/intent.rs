@@ -1,7 +1,7 @@
 //! Intents on the items of a tree, table or tiles (MUI-024 to MUI-029), and
 //! their check against the document shown (MUI-027). Nothing here executes
 //! an intent: the application decides, after its own checks.
-use crate::{Document, LinkTarget, PageStep, SortDirection, Widget, WINDOW_ROWS};
+use crate::{Document, LinkTarget, PageStep, SortDirection, StandardCommand, Widget, WINDOW_ROWS};
 
 /// An action on a collection, made against one revision of one screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,8 +15,11 @@ pub struct ItemIntent {
     pub action: ItemAction,
 }
 
-/// What an item intent asks. Exhaustive: an application decides on each
-/// action, and a new one is a deliberate change.
+/// What an item intent asks. An application decides on each action.
+///
+/// More actions may come (MUI-069): match with a wildcard arm that fails
+/// closed, refusing an action it does not know.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ItemAction {
     /// Focus reached an item (a row or a tile). Host state, such as a details
@@ -38,8 +41,13 @@ pub enum ItemAction {
     /// or table are needed (MUI-026).
     Need { first: u64, count: u32 },
     /// Leave the current tiles level (zoom out). The host ignores it at the
-    /// top level.
+    /// top level. Also the standard command Back of a tree, table or tiles
+    /// that declares it (MUI-068 SC-03), such as a file manager's previous
+    /// folder.
     Back,
+    /// The standard command Forward of a tree, table or tiles that
+    /// declares it (MUI-068 SC-03).
+    Forward,
     /// Follow a link to a route of the console (MUI-046).
     Follow,
     /// Choose a filter's option (MUI-046).
@@ -77,7 +85,9 @@ pub enum IntentError {
     /// A need on a collection that is not windowed, empty, longer than
     /// [`WINDOW_ROWS`], or beyond its total.
     InvalidRange,
-    /// An edit of a text entry that is disabled (MUI-048).
+    /// An edit of a text entry that is disabled (MUI-048), or a host
+    /// command (MUI-061 IA-03) or a standard command (MUI-068 SC-03) that
+    /// is declared disabled.
     Disabled,
     /// An insert that is empty, longer than [`crate::MAX_INSERT_BYTES`], or
     /// holds a control, line or paragraph separator.
@@ -87,6 +97,19 @@ pub enum IntentError {
     Direction,
     /// A caret position beyond the value or inside a grapheme cluster.
     InvalidCaret,
+    /// A host command that the widget does not declare (MUI-061 IA-03).
+    UnknownCommand,
+    /// A standard command that the widget does not declare (MUI-068
+    /// SC-03). One it declares disabled is [`Self::Disabled`].
+    StandardNotDeclared,
+    /// A command target that the command does not take: the widget for a
+    /// host command, Copy or Cut, an item for Paste or Undo (MUI-068 CM-04,
+    /// SC-03).
+    UnsupportedTarget,
+    /// A host command outside the command set declared for the item
+    /// (MUI-061 IA-02, [`Document::with_item_command_set`]): declared by
+    /// the widget and enabled, but not one that applies to this item.
+    NotApplicable,
 }
 
 impl Document {
@@ -94,6 +117,10 @@ impl Document {
     /// screen and revision, a collection that holds the item named, an action
     /// that widget supports. A frontend checks before emitting, and the
     /// application checks again on receipt.
+    ///
+    /// Back and Forward on a widget that declares them as standard commands
+    /// (MUI-068 SC-03) pass while enabled, and are
+    /// [`IntentError::Disabled`] otherwise.
     pub fn check_item_intent(&self, intent: &ItemIntent) -> Result<(), IntentError> {
         if intent.screen_id != self.screen_id() {
             return Err(IntentError::StaleScreen);
@@ -118,17 +145,23 @@ impl Document {
                 ) && widget.id() == intent.widget
             })
             .ok_or(IntentError::UnknownWidget)?;
-        let held = |item: &str| -> bool {
-            match widget {
-                Widget::Tree { rows, .. } => rows.iter().any(|row| row.id == item),
-                Widget::Table { rows, .. } => rows.iter().any(|row| row.id == item),
-                Widget::Tiles { tiles, .. } => tiles.iter().any(|tile| tile.id == item),
-                _ => false,
-            }
+        // A widget that declares Back or Forward (MUI-068 SC-03) takes it
+        // while enabled; without the mark, tiles take Back as before.
+        let declared = match intent.action {
+            ItemAction::Back => self.standard_command(&intent.widget, StandardCommand::Back),
+            ItemAction::Forward => self.standard_command(&intent.widget, StandardCommand::Forward),
+            _ => None,
         };
+        if let Some(declared) = declared {
+            return if declared.enabled {
+                Ok(())
+            } else {
+                Err(IntentError::Disabled)
+            };
+        }
         match (&intent.action, widget) {
             (ItemAction::Select(item) | ItemAction::Activate(item), _) => {
-                if !held(item) {
+                if !holds_item(widget, item) {
                     return Err(IntentError::UnknownItem);
                 }
             }
@@ -193,6 +226,17 @@ impl Document {
             _ => return Err(IntentError::UnsupportedAction),
         }
         Ok(())
+    }
+}
+
+/// Whether the tree, table or tiles `widget` holds the item `item` in the
+/// revision shown: a row of its window, or a tile.
+pub(crate) fn holds_item(widget: &Widget, item: &str) -> bool {
+    match widget {
+        Widget::Tree { rows, .. } => rows.iter().any(|row| row.id == item),
+        Widget::Table { rows, .. } => rows.iter().any(|row| row.id == item),
+        Widget::Tiles { tiles, .. } => tiles.iter().any(|tile| tile.id == item),
+        _ => false,
     }
 }
 

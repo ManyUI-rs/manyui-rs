@@ -1670,3 +1670,802 @@ mod full_view {
         );
     }
 }
+
+mod commands {
+    use super::*;
+    use manyui_core::{
+        CommandIntent, CommandName, CommandTarget, ItemAction, ItemCommand, ItemIntent, Shortcut,
+        ShortcutKey, StandardCommand, StandardDecl, MAX_ITEM_COMMANDS,
+    };
+
+    fn schema_errors(value: &Value) -> Vec<String> {
+        validator()
+            .iter_errors(value)
+            .map(|error| error.to_string())
+            .collect()
+    }
+
+    /// A file list with a treemap and a quit action, without marks.
+    fn folder() -> Document {
+        let table = Widget::Table {
+            id: "files".into(),
+            columns: vec![Column {
+                header: "Name".into(),
+                align: Align::Start,
+            }],
+            sort: None,
+            rows: ["a1", "b7"]
+                .into_iter()
+                .map(|id| TableRow {
+                    id: id.into(),
+                    cells: vec![id.into()],
+                })
+                .collect(),
+            window: None,
+            focused: None,
+        };
+        let tiles = Widget::Tiles {
+            id: "map".into(),
+            equivalent: "files".into(),
+            tiles: vec![Tile {
+                id: "a1".into(),
+                x: 0,
+                y: 0,
+                w: 10_000,
+                h: 10_000,
+                tone: Tone::Neutral,
+                depth: 0,
+                frame: false,
+                label: None,
+                detail: None,
+            }],
+            selected: None,
+            shading: Shading::Flat,
+            fallback: String::new(),
+        };
+        let quit = Widget::Choice(Choice {
+            id: "quit".into(),
+            label: "Quit".into(),
+            enabled: true,
+        });
+        let root = Widget::Group {
+            id: "body".into(),
+            label: String::new(),
+            children: vec![table, tiles, quit],
+        };
+        Document::new("folder".into(), "Documents".into(), root)
+            .unwrap()
+            .with_revision(4)
+            .with_action("quit")
+            .unwrap()
+    }
+
+    /// The folder with every kind of mark, the tiles' commands first.
+    fn marked() -> Document {
+        let trash = ItemCommand {
+            destructive: true,
+            shortcut: Some(Shortcut::new(ShortcutKey::Delete)),
+            ..ItemCommand::new("trash", "Move to the trash")
+        };
+        let rename = ItemCommand {
+            shortcut: Some(Shortcut::new(ShortcutKey::F(2))),
+            ..ItemCommand::new("rename", "Rename")
+        };
+        let open = ItemCommand {
+            enabled: false,
+            ..ItemCommand::new("open", "Open")
+        };
+        let copy = StandardDecl {
+            command: StandardCommand::Copy,
+            enabled: true,
+            shortcut: Some(Shortcut::new(ShortcutKey::Insert).with_primary()),
+        };
+        let paste = StandardDecl {
+            command: StandardCommand::Paste,
+            enabled: false,
+            shortcut: None,
+        };
+        let forward = StandardDecl {
+            command: StandardCommand::Forward,
+            ..paste
+        };
+        folder()
+            .with_item_commands("map", vec![open])
+            .unwrap()
+            .with_item_commands("files", vec![rename, trash])
+            .unwrap()
+            .with_shortcut(
+                "quit",
+                Shortcut::new(ShortcutKey::Letter('w'))
+                    .with_primary()
+                    .with_shift(),
+            )
+            .unwrap()
+            .with_standard_commands("files", vec![copy, paste, forward])
+            .unwrap()
+    }
+
+    fn marked_value() -> Value {
+        serde_json::from_str(&encode(&marked()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn marks_round_trip_in_order_and_match_the_schema() {
+        let document = marked();
+        let json = encode(&document).unwrap();
+        assert_eq!(decode(&json).unwrap(), document);
+        assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+        // Members in their order, the tiles' before the table's.
+        assert!(json.find(r#""map":["#).unwrap() < json.find(r#""files":["#).unwrap());
+        // The new members come last, in this order.
+        let at = |member: &str| json.find(member).unwrap();
+        assert!(at(r#""actions":"#) < at(r#""item_commands":"#));
+        assert!(at(r#""item_commands":"#) < at(r#""shortcuts":"#));
+        assert!(at(r#""shortcuts":"#) < at(r#""standard_commands":"#));
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert!(schema_errors(&value).is_empty(), "{json}");
+    }
+
+    #[test]
+    fn the_wire_form_is_stable() {
+        let value = marked_value();
+        assert_eq!(
+            value["item_commands"],
+            json!({
+                "map": [{"id": "open", "label": "Open", "enabled": false, "destructive": false}],
+                "files": [
+                    {"id": "rename", "label": "Rename", "enabled": true, "destructive": false,
+                     "shortcut": {"key": "f2"}},
+                    {"id": "trash", "label": "Move to the trash", "enabled": true,
+                     "destructive": true, "shortcut": {"key": "delete"}}
+                ]
+            })
+        );
+        assert_eq!(
+            value["shortcuts"],
+            json!({"quit": {"key": "w", "primary": true, "shift": true}})
+        );
+        assert_eq!(
+            value["standard_commands"],
+            json!({"files": [
+                {"command": "copy", "enabled": true,
+                 "shortcut": {"key": "insert", "primary": true}},
+                {"command": "paste", "enabled": false},
+                {"command": "forward", "enabled": false}
+            ]})
+        );
+    }
+
+    #[test]
+    fn every_key_is_written_and_read_back() {
+        let keys = [
+            (ShortcutKey::Letter('r'), "r"),
+            (ShortcutKey::Digit(0), "0"),
+            (ShortcutKey::Digit(9), "9"),
+            (ShortcutKey::F(1), "f1"),
+            (ShortcutKey::F(12), "f12"),
+            (ShortcutKey::Delete, "delete"),
+            (ShortcutKey::Insert, "insert"),
+        ];
+        for (key, name) in keys {
+            // With Alt: Shift+Insert is the clipboard's
+            // (MK-10a), and Alt with a function key a console's (MK-10).
+            let (shortcut, modifier) = match key {
+                ShortcutKey::F(_) => (Shortcut::new(key).with_shift(), "shift"),
+                _ => (Shortcut::new(key).with_alt(), "alt"),
+            };
+            let document = folder().with_shortcut("quit", shortcut).unwrap();
+            let json = encode(&document).unwrap();
+            let value: Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(
+                value["shortcuts"],
+                json!({"quit": {"key": name, modifier: true}}),
+                "{json}"
+            );
+            assert_eq!(decode(&json).unwrap(), document);
+            assert!(schema_errors(&value).is_empty(), "{json}");
+        }
+    }
+
+    #[test]
+    fn a_document_without_marks_encodes_as_before() {
+        for document in [everything(), console(), secret_screen(), folder()] {
+            let json = encode(&document).unwrap();
+            for member in [
+                "item_commands",
+                "\"shortcuts\"",
+                "standard_commands",
+                "item_command_sets",
+            ] {
+                assert!(!json.contains(member), "{json}");
+            }
+            assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+        }
+        let text = Widget::Text {
+            id: "t".into(),
+            text: "Ready".into(),
+        };
+        let document = Document::new("s".into(), "Files".into(), text).unwrap();
+        assert_eq!(
+            encode(&document).unwrap(),
+            r#"{"version":"manyui-document/1","screen_id":"s","title":"Files","root":{"type":"text","id":"t","text":"Ready"}}"#
+        );
+    }
+
+    /// The marked folder where `a1` takes only rename, `b7` no command, and
+    /// the tiles' `a1` only open, the tiles' sets last.
+    fn restricted() -> Document {
+        marked()
+            .with_item_command_set("files", "a1", &["rename"])
+            .unwrap()
+            .with_item_command_set("files", "b7", &[])
+            .unwrap()
+            .with_item_command_set("map", "a1", &["open"])
+            .unwrap()
+    }
+
+    fn restricted_value() -> Value {
+        serde_json::from_str(&encode(&restricted()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn command_sets_round_trip_and_match_the_schema() {
+        let document = restricted();
+        let json = encode(&document).unwrap();
+        assert_eq!(decode(&json).unwrap(), document);
+        assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            value["item_command_sets"],
+            json!({"files": {"a1": ["rename"], "b7": []}, "map": {"a1": ["open"]}})
+        );
+        // The empty list is written: it means that no command applies.
+        assert!(json.contains(r#""b7":[]"#), "{json}");
+        // The new member comes last, and the other marks are as before.
+        let at = |member: &str| json.find(member).unwrap();
+        assert!(at(r#""standard_commands":"#) < at(r#""item_command_sets":"#));
+        assert!(json.ends_with(r#""map":{"a1":["open"]}}}"#), "{json}");
+        let before: Value = serde_json::from_str(&encode(&marked()).unwrap()).unwrap();
+        for member in ["item_commands", "shortcuts", "standard_commands"] {
+            assert_eq!(value[member], before[member]);
+        }
+        assert!(schema_errors(&value).is_empty(), "{json}");
+        // Without sets, the marked folder has no such member.
+        assert!(!encode(&marked()).unwrap().contains("item_command_sets"));
+    }
+
+    #[test]
+    fn command_sets_keep_their_order() {
+        let document = marked()
+            .with_item_command_set("map", "a1", &[])
+            .unwrap()
+            .with_item_command_set("files", "b7", &["trash", "rename"])
+            .unwrap()
+            .with_item_command_set("files", "a1", &[])
+            .unwrap();
+        let json = encode(&document).unwrap();
+        let sets = &json[json.find(r#""item_command_sets":"#).unwrap()..];
+        assert_eq!(
+            sets,
+            r#""item_command_sets":{"map":{"a1":[]},"files":{"b7":["trash","rename"],"a1":[]}}}"#
+        );
+        assert_eq!(decode(&json).unwrap(), document);
+        assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+    }
+
+    #[test]
+    fn empty_or_malformed_command_sets_are_refused_by_shape() {
+        let mut cases = Vec::new();
+        for sets in [
+            json!({}),
+            json!({"files": {}}),
+            json!({"files": {"a1": null}}),
+            json!({"files": {"a1": [1]}}),
+            json!({"files": {"a1": "rename"}}),
+            json!({"files": ["rename"]}),
+            json!(["files"]),
+        ] {
+            let mut value = restricted_value();
+            value["item_command_sets"] = sets;
+            cases.push(value);
+        }
+        for value in cases {
+            assert_eq!(refused(&value).code(), "json.shape", "{value}");
+            assert!(!schema_errors(&value).is_empty(), "{value}");
+        }
+    }
+
+    #[test]
+    fn invalid_command_sets_are_refused_with_their_code() {
+        let mut cases: Vec<(Value, &str, &str)> = Vec::new();
+        let mut value = restricted_value();
+        value["item_command_sets"]["quit"] = json!({"a1": []});
+        cases.push((value, "command.widget", "quit"));
+        let mut value = restricted_value();
+        value["item_command_sets"]["files"]["c3"] = json!([]);
+        cases.push((value, "command.item", "files"));
+        // The tiles' command is not the table's.
+        let mut value = restricted_value();
+        value["item_command_sets"]["files"]["a1"] = json!(["open"]);
+        cases.push((value, "command.unknown", "files"));
+        let mut value = restricted_value();
+        value["item_command_sets"]["map"]["a1"] = json!(["open", "open"]);
+        cases.push((value, "command.set-duplicate", "map"));
+        // A set without the widget's commands.
+        let mut value = restricted_value();
+        value["item_commands"]
+            .as_object_mut()
+            .unwrap()
+            .remove("map");
+        cases.push((value, "command.unknown", "map"));
+        for (value, code, widget) in cases {
+            assert_eq!(
+                code_and_widget(&value),
+                (code, Some(widget.to_owned())),
+                "{value}"
+            );
+        }
+        // The schema sees a command named twice, not an unknown one.
+        let mut value = restricted_value();
+        value["item_command_sets"]["map"]["a1"] = json!(["open", "open"]);
+        assert!(!schema_errors(&value).is_empty());
+        let mut value = restricted_value();
+        value["item_command_sets"]["files"]["a1"] = json!(["open"]);
+        assert!(schema_errors(&value).is_empty());
+    }
+
+    #[test]
+    fn a_repeated_set_is_refused_not_dropped() {
+        let json = encode(&restricted()).unwrap();
+        for (member, extra, widget) in [
+            // The same item twice in one widget.
+            (r#""files":{"#, r#""b7":["rename"],"#, "files"),
+            // The same widget twice.
+            (r#""item_command_sets":{"#, r#""map":{"a1":[]},"#, "map"),
+        ] {
+            assert!(json.contains(member), "{json}");
+            let repeated = json.replacen(member, &format!("{member}{extra}"), 1);
+            let error = decode(&repeated).unwrap_err();
+            assert_eq!(
+                (error.code(), error.widget_id()),
+                ("command.set-repeated", Some(widget)),
+                "{repeated}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_marks_and_false_modifiers_are_refused_by_shape() {
+        let mut cases = Vec::new();
+        for member in ["item_commands", "shortcuts", "standard_commands"] {
+            let mut value = marked_value();
+            value[member] = json!({});
+            cases.push(value);
+        }
+        for member in ["item_commands", "standard_commands"] {
+            let mut value = marked_value();
+            value[member]["files"] = json!([]);
+            cases.push(value);
+        }
+        for modifier in ["primary", "shift", "alt"] {
+            let mut value = marked_value();
+            value["shortcuts"]["quit"][modifier] = json!(false);
+            cases.push(value);
+        }
+        let mut value = marked_value();
+        value["item_commands"]["files"][0]["destructive"] = Value::Null;
+        cases.push(value);
+        let mut value = marked_value();
+        value["item_commands"]["files"][0]["multiple"] = json!(true);
+        cases.push(value);
+        let mut value = marked_value();
+        value["standard_commands"]["files"][0]["command"] = json!("print");
+        cases.push(value);
+        for value in cases {
+            assert_eq!(refused(&value).code(), "json.shape", "{value}");
+            assert!(!schema_errors(&value).is_empty(), "{value}");
+        }
+    }
+
+    fn code_and_widget(value: &Value) -> (&'static str, Option<String>) {
+        let error = refused(value);
+        (error.code(), error.widget_id().map(str::to_owned))
+    }
+
+    #[test]
+    fn invalid_marks_are_refused_with_their_code() {
+        let mut cases: Vec<(Value, &str, &str)> = Vec::new();
+        let command =
+            |id: &str| json!({"id": id, "label": id, "enabled": true, "destructive": false});
+        let mut value = marked_value();
+        value["item_commands"]["quit"] = json!([command("x")]);
+        cases.push((value, "command.widget", "quit"));
+        let mut value = marked_value();
+        value["item_commands"]["files"][1]["id"] = json!("rename");
+        cases.push((value, "command.duplicate", "files"));
+        let mut value = marked_value();
+        value["item_commands"]["map"] = Value::Array(
+            (0..=MAX_ITEM_COMMANDS)
+                .map(|index| command(&format!("c{index}")))
+                .collect(),
+        );
+        cases.push((value, "command.too-many", "map"));
+        let mut value = marked_value();
+        value["standard_commands"]["nowhere"] = json!([{"command": "copy", "enabled": true}]);
+        cases.push((value, "standard.widget", "nowhere"));
+        let mut value = marked_value();
+        value["standard_commands"]["files"][1]["command"] = json!("copy");
+        cases.push((value, "standard.duplicate", "files"));
+        let mut value = marked_value();
+        value["standard_commands"]["map"] = json!([{"command": "select_all", "enabled": true}]);
+        cases.push((value, "standard.select-all", "map"));
+        for (key, code) in [
+            ("f13", "shortcut.key"),
+            ("f0", "shortcut.key"),
+            ("f01", "shortcut.key"),
+            ("home", "shortcut.key"),
+            ("F2", "shortcut.key"),
+            (".", "shortcut.key"),
+            ("é", "shortcut.key"),
+            ("", "shortcut.key"),
+            ("R", "shortcut.case"),
+            ("f10", "shortcut.reserved"),
+            ("j", "shortcut.reserved"),
+        ] {
+            let mut value = marked_value();
+            value["item_commands"]["files"][0]["shortcut"] = json!({ "key": key });
+            cases.push((value, code, "files"));
+        }
+        let mut value = marked_value();
+        value["shortcuts"]["quit"] = json!({"key": "c", "primary": true});
+        cases.push((value, "shortcut.reserved", "quit"));
+        let mut value = marked_value();
+        value["shortcuts"]["quit"] = json!({"key": "f2"});
+        cases.push((value, "shortcut.duplicate", "quit"));
+        let mut value = marked_value();
+        value["standard_commands"]["files"][1]["shortcut"] = json!({"key": "delete"});
+        cases.push((value, "shortcut.duplicate", "files"));
+        let mut value = marked_value();
+        value["shortcuts"]["files"] = json!({"key": "f5"});
+        cases.push((value, "shortcut.target", "files"));
+        for (value, code, widget) in cases {
+            assert_eq!(
+                code_and_widget(&value),
+                (code, Some(widget.to_owned())),
+                "{value}"
+            );
+        }
+        // The schema refuses what it can see: another key, a reserved key
+        // is only the decoder's.
+        let mut value = marked_value();
+        value["item_commands"]["files"][0]["shortcut"] = json!({"key": "R"});
+        assert!(!schema_errors(&value).is_empty());
+        let mut value = marked_value();
+        value["item_commands"]["files"][0]["label"] = json!("");
+        assert_eq!(
+            code_and_widget(&value),
+            ("command.label", Some("files".into()))
+        );
+        assert!(!schema_errors(&value).is_empty());
+        let mut value = marked_value();
+        value["item_commands"]["files"][0]["id"] = json!("");
+        assert_eq!(
+            code_and_widget(&value),
+            ("command.id", Some("files".into()))
+        );
+        assert!(!schema_errors(&value).is_empty());
+    }
+
+    #[test]
+    fn the_cua_clipboard_keys_are_only_their_own_standard_commands() {
+        let paste_key = json!({"key": "insert", "shift": true});
+        // Shift+Insert on Paste is read, written back and valid (MK-10a).
+        let mut value = marked_value();
+        value["standard_commands"]["files"][1]["shortcut"] = paste_key.clone();
+        let document = decode(&value.to_string()).unwrap();
+        let shift_insert = Shortcut::new(ShortcutKey::Insert).with_shift();
+        assert_eq!(
+            document
+                .standard_command("files", StandardCommand::Paste)
+                .and_then(|declared| declared.shortcut),
+            Some(shift_insert)
+        );
+        let json = encode(&document).unwrap();
+        assert_eq!(decode(&json).unwrap(), document);
+        assert!(schema_errors(&value).is_empty(), "{value}");
+        // Anywhere else it is reserved: on Copy, an item command, an action.
+        let mut on_copy = marked_value();
+        on_copy["standard_commands"]["files"][0]["shortcut"] = paste_key.clone();
+        let mut on_command = marked_value();
+        on_command["item_commands"]["files"][0]["shortcut"] = paste_key.clone();
+        let mut on_action = marked_value();
+        on_action["shortcuts"]["quit"] = paste_key;
+        for (value, widget) in [
+            (on_copy, "files"),
+            (on_command, "files"),
+            (on_action, "quit"),
+        ] {
+            assert_eq!(
+                code_and_widget(&value),
+                ("shortcut.reserved", Some(widget.to_owned())),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repeated_member_is_refused_not_dropped() {
+        let json = encode(&marked()).unwrap();
+        for (member, extra, code, widget) in [
+            (
+                r#""item_commands":{"#,
+                r#""files":[{"id":"x","label":"X","enabled":true,"destructive":false}],"#,
+                "command.repeated",
+                "files",
+            ),
+            (
+                r#""shortcuts":{"#,
+                r#""quit":{"key":"f9"},"#,
+                "shortcut.target",
+                "quit",
+            ),
+            (
+                r#""standard_commands":{"#,
+                r#""files":[{"command":"undo","enabled":true}],"#,
+                "standard.repeated",
+                "files",
+            ),
+        ] {
+            assert!(json.contains(member), "{json}");
+            let repeated = json.replacen(member, &format!("{member}{extra}"), 1);
+            let error = decode(&repeated).unwrap_err();
+            assert_eq!(
+                (error.code(), error.widget_id()),
+                (code, Some(widget)),
+                "{repeated}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_secret_screen_refuses_every_mark() {
+        let mut value: Value = serde_json::from_str(&encode(&secret_screen()).unwrap()).unwrap();
+        value["root"] = json!({"type": "group", "id": "body", "label": "", "children": [
+            {"type": "table", "id": "files", "columns": [{"header": "Name", "align": "start"}],
+             "rows": [{"id": "a1", "cells": ["a1"]}]},
+            {"type": "choice", "id": "quit", "label": "Quit", "enabled": true}
+        ]});
+        value["actions"] = json!(["quit"]);
+        assert!(decode(&value.to_string()).is_ok());
+        let mut commands = value.clone();
+        commands["item_commands"] =
+            json!({"files": [{"id": "x", "label": "X", "enabled": true, "destructive": false}]});
+        assert_eq!(refused(&commands).code(), "command.secret-entry");
+        let mut standard = value.clone();
+        standard["standard_commands"] = json!({"files": [{"command": "copy", "enabled": true}]});
+        assert_eq!(refused(&standard).code(), "command.secret-entry");
+        let mut shortcuts = value.clone();
+        shortcuts["shortcuts"] = json!({"quit": {"key": "f1"}});
+        assert_eq!(refused(&shortcuts).code(), "shortcut.secret-entry");
+        // Even an empty set, which names no command.
+        let mut sets = value;
+        sets["item_command_sets"] = json!({"files": {"a1": []}});
+        assert_eq!(refused(&sets).code(), "command.secret-entry");
+        for value in [commands, standard, shortcuts, sets] {
+            assert!(schema_errors(&value).is_empty(), "{value}");
+        }
+    }
+
+    #[test]
+    fn the_schema_follows_the_command_limit() {
+        let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+        assert_eq!(
+            schema["properties"]["item_commands"]["additionalProperties"]["maxItems"],
+            json!(MAX_ITEM_COMMANDS)
+        );
+        let sets = &schema["properties"]["item_command_sets"]["additionalProperties"];
+        assert_eq!(
+            sets["additionalProperties"]["maxItems"],
+            json!(MAX_ITEM_COMMANDS)
+        );
+    }
+
+    fn command(target: CommandTarget, command: CommandName) -> Event {
+        Event::Command(CommandIntent {
+            screen_id: "folder".into(),
+            revision: Some(4),
+            widget: "files".into(),
+            target,
+            command,
+        })
+    }
+
+    #[test]
+    fn command_events_round_trip_and_match_the_schema() {
+        let schema: Value = serde_json::from_str(INTENT_SCHEMA).unwrap();
+        let validator = jsonschema::draft202012::new(&schema).unwrap();
+        let mut events = vec![
+            command(
+                CommandTarget::Item("a1".into()),
+                CommandName::Host("rename".into()),
+            ),
+            command(
+                CommandTarget::Item("a1".into()),
+                CommandName::Host("standard".into()),
+            ),
+            command(
+                CommandTarget::Widget,
+                CommandName::Standard(StandardCommand::Paste),
+            ),
+            Event::Item(ItemIntent {
+                screen_id: "folder".into(),
+                revision: None,
+                widget: "files".into(),
+                action: ItemAction::Forward,
+            }),
+        ];
+        for standard in [
+            StandardCommand::Copy,
+            StandardCommand::Cut,
+            StandardCommand::Paste,
+            StandardCommand::SelectAll,
+            StandardCommand::Undo,
+            StandardCommand::Back,
+            StandardCommand::Forward,
+        ] {
+            events.push(command(
+                CommandTarget::Item("a1".into()),
+                CommandName::Standard(standard),
+            ));
+        }
+        let mut no_revision = command(CommandTarget::Widget, CommandName::Host("x".into()));
+        if let Event::Command(intent) = &mut no_revision {
+            intent.revision = None;
+        }
+        events.push(no_revision);
+        for event in events {
+            let json = encode_event(&event).unwrap();
+            assert_eq!(decode_event(&json).unwrap(), event, "{json}");
+            let value: Value = serde_json::from_str(&json).unwrap();
+            let errors: Vec<String> = validator
+                .iter_errors(&value)
+                .map(|e| e.to_string())
+                .collect();
+            assert!(errors.is_empty(), "{json}: {errors:#?}");
+        }
+    }
+
+    #[test]
+    fn the_command_wire_form_is_stable() {
+        assert_eq!(
+            encode_event(&command(
+                CommandTarget::Item("a1".into()),
+                CommandName::Host("rename".into())
+            ))
+            .unwrap(),
+            r#"{"type":"command","version":"manyui-intent/1","screen_id":"folder","revision":4,"widget":"files","target":{"item":"a1"},"command":"rename"}"#
+        );
+        assert_eq!(
+            encode_event(&command(
+                CommandTarget::Widget,
+                CommandName::Standard(StandardCommand::SelectAll)
+            ))
+            .unwrap(),
+            r#"{"type":"command","version":"manyui-intent/1","screen_id":"folder","revision":4,"widget":"files","target":"widget","command":{"standard":"select_all"}}"#
+        );
+        assert_eq!(
+            encode_event(&Event::Item(ItemIntent {
+                screen_id: "folder".into(),
+                revision: Some(4),
+                widget: "files".into(),
+                action: ItemAction::Forward,
+            }))
+            .unwrap(),
+            r#"{"type":"item","version":"manyui-intent/1","screen_id":"folder","revision":4,"widget":"files","action":{"type":"forward"}}"#
+        );
+    }
+
+    #[test]
+    fn malformed_command_events_are_refused() {
+        let event = |target: &str, command: &str| {
+            format!(
+                r#"{{"type":"command","version":"manyui-intent/1","screen_id":"s","widget":"files","target":{target},"command":{command}}}"#
+            )
+        };
+        for json in [
+            event(r#""row""#, r#""rename""#),
+            event(r#"{"item":"a1","extra":1}"#, r#""rename""#),
+            event(
+                r#"{"selection":{"count":3,"generation":17}}"#,
+                r#""rename""#,
+            ),
+            event(r#""widget""#, r#"{"standard":"print"}"#),
+            event(r#""widget""#, r#"{"standard":"copy","force":true}"#),
+            event(r#""widget""#, "3"),
+        ] {
+            assert_eq!(
+                decode_event(&json).unwrap_err().code(),
+                "json.shape",
+                "{json}"
+            );
+        }
+        let unsafe_revision = r#"{"type":"command","version":"manyui-intent/1","screen_id":"s","revision":9007199254740992,"widget":"files","target":"widget","command":"x"}"#;
+        assert_eq!(
+            decode_event(unsafe_revision).unwrap_err().code(),
+            "unsafe-integer"
+        );
+    }
+
+    #[test]
+    fn a_decoded_command_is_checked_against_the_document_shown() {
+        let document = marked();
+        let check = |json: &str| match decode_event(json).unwrap() {
+            Event::Command(intent) => document.check_command_intent(&intent),
+            other => panic!("{other:?}"),
+        };
+        let rename = encode_event(&command(
+            CommandTarget::Item("a1".into()),
+            CommandName::Host("rename".into()),
+        ))
+        .unwrap();
+        assert_eq!(check(&rename), Ok(()));
+        let copy = encode_event(&command(
+            CommandTarget::Item("b7".into()),
+            CommandName::Standard(StandardCommand::Copy),
+        ))
+        .unwrap();
+        assert_eq!(check(&copy), Ok(()));
+        let paste = encode_event(&command(
+            CommandTarget::Widget,
+            CommandName::Standard(StandardCommand::Paste),
+        ))
+        .unwrap();
+        // Declared disabled, not undeclared.
+        assert_eq!(check(&paste), Err(manyui_core::IntentError::Disabled));
+        let cut = encode_event(&command(
+            CommandTarget::Item("b7".into()),
+            CommandName::Standard(StandardCommand::Cut),
+        ))
+        .unwrap();
+        assert_eq!(
+            check(&cut),
+            Err(manyui_core::IntentError::StandardNotDeclared)
+        );
+    }
+
+    #[test]
+    fn a_decoded_command_outside_the_items_set_is_not_applicable() {
+        let document = decode(&encode(&restricted()).unwrap()).unwrap();
+        let check = |item: &str, name: &str| {
+            let event = command(
+                CommandTarget::Item(item.into()),
+                CommandName::Host(name.into()),
+            );
+            match decode_event(&encode_event(&event).unwrap()).unwrap() {
+                Event::Command(intent) => document.check_command_intent(&intent),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(check("a1", "rename"), Ok(()));
+        assert_eq!(
+            check("a1", "trash"),
+            Err(manyui_core::IntentError::NotApplicable)
+        );
+        assert_eq!(
+            check("b7", "rename"),
+            Err(manyui_core::IntentError::NotApplicable)
+        );
+        // Without the sets, every command applies to every item.
+        let document = marked();
+        for item in ["a1", "b7"] {
+            let intent = CommandIntent {
+                screen_id: "folder".into(),
+                revision: Some(4),
+                widget: "files".into(),
+                target: CommandTarget::Item(item.into()),
+                command: CommandName::Host("trash".into()),
+            };
+            assert_eq!(document.check_command_intent(&intent), Ok(()));
+        }
+    }
+}

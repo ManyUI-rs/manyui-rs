@@ -65,6 +65,11 @@ pub enum OnScreenError {
     /// The document holds a text entry (MUI-048), which is never in a
     /// private view; names the entry's public widget ID.
     EntryInPrivateView { widget: String },
+    /// The document declares an item command, a shortcut, a standard
+    /// command or an item command set (MUI-068 MK-04, SC-02): a private
+    /// view has no menu and takes no shortcut. Names the public ID of the
+    /// widget or choice declaring the first one.
+    ShortcutInPrivateView { widget: String },
 }
 
 impl OnScreen {
@@ -206,6 +211,29 @@ impl PrivateView {
         if let Some(entry) = entry {
             return Err(OnScreenError::EntryInPrivateView {
                 widget: entry.widget.id().to_owned(),
+            });
+        }
+        let declared = document
+            .item_command_marks()
+            .iter()
+            .map(|(widget, _)| widget)
+            .chain(document.shortcuts().iter().map(|(choice, _)| choice))
+            .chain(
+                document
+                    .standard_command_marks()
+                    .iter()
+                    .map(|(widget, _)| widget),
+            )
+            .chain(
+                document
+                    .item_command_set_marks()
+                    .iter()
+                    .map(|(widget, _)| widget),
+            )
+            .next();
+        if let Some(widget) = declared {
+            return Err(OnScreenError::ShortcutInPrivateView {
+                widget: widget.clone(),
             });
         }
         let mut expected: Vec<&str> = document

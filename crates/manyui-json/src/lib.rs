@@ -17,13 +17,18 @@
 //! ([`MAX_SAFE_INTEGER`]), and groups nest at most [`GROUP_DEPTH`] deep, so
 //! that every document [`encode`] writes, [`decode`] reads back.
 use manyui_core::{
-    Align, CheckState, Choice, Column, ControlProblem, Direction, Document, DocumentError,
-    DrawingProblem, EntryProblem, FieldValue, FilterOption, InstrumentKind, InstrumentProblem,
-    LinkTarget, NonFinite, Range, RangeRole, SecretRepeat, Shading, Sort, SortDirection,
-    StatusTone, StepState, Stroke, StrokePoint, TableRow, Tile, Tone, TraitValue, TreeRow, Widget,
-    Window,
+    Align, CheckState, Choice, Column, CommandProblem, CommandSetProblem, ControlProblem,
+    Direction, Document, DocumentError, DrawingProblem, EntryProblem, FieldValue, FilterOption,
+    InstrumentKind, InstrumentProblem, LinkTarget, NonFinite, Range, RangeRole, SecretRepeat,
+    Shading, ShortcutProblem, Sort, SortDirection, StandardProblem, StatusTone, StepState, Stroke,
+    StrokePoint, TableRow, Tile, Tone, TraitValue, TreeRow, Widget, Window,
 };
 use serde::{Deserialize, Serialize};
+
+use command::{
+    command_from, command_to, shortcut_from, shortcut_to, standard_decl_from, standard_decl_to,
+    ItemCommandJson, Keyed, ShortcutJson, StandardDeclJson,
+};
 
 /// The format's version, the value of its `version` member.
 pub const VERSION: &str = "manyui-document/1";
@@ -137,6 +142,56 @@ impl From<DocumentError> for JsonError {
             DocumentError::LiteralColumn { widget, .. } => Self::widget("literal-column", &widget),
             DocumentError::FullViewWindow { widget } => Self::widget("full-view.window", &widget),
             DocumentError::FullViewPager { widget } => Self::widget("full-view.pager", &widget),
+            DocumentError::InvalidCommand { widget, problem } => Self::widget(
+                match problem {
+                    CommandProblem::Widget => "command.widget",
+                    CommandProblem::Repeated => "command.repeated",
+                    CommandProblem::Id => "command.id",
+                    CommandProblem::Duplicate => "command.duplicate",
+                    CommandProblem::Label => "command.label",
+                    CommandProblem::TooMany => "command.too-many",
+                    _ => "command.invalid",
+                },
+                &widget,
+            ),
+            DocumentError::InvalidCommandSet {
+                widget, problem, ..
+            } => Self::widget(
+                match problem {
+                    CommandSetProblem::Widget => "command.widget",
+                    CommandSetProblem::Item => "command.item",
+                    CommandSetProblem::Unknown => "command.unknown",
+                    CommandSetProblem::Duplicate => "command.set-duplicate",
+                    CommandSetProblem::Repeated => "command.set-repeated",
+                    _ => "command.invalid",
+                },
+                &widget,
+            ),
+            DocumentError::InvalidStandard { widget, problem } => Self::widget(
+                match problem {
+                    StandardProblem::Widget => "standard.widget",
+                    StandardProblem::Repeated => "standard.repeated",
+                    StandardProblem::Duplicate => "standard.duplicate",
+                    StandardProblem::SelectAll => "standard.select-all",
+                    _ => "standard.invalid",
+                },
+                &widget,
+            ),
+            DocumentError::InvalidShortcut { widget, problem } => Self::widget(
+                match problem {
+                    ShortcutProblem::Key => "shortcut.key",
+                    ShortcutProblem::Case => "shortcut.case",
+                    ShortcutProblem::Duplicate => "shortcut.duplicate",
+                    ShortcutProblem::Target => "shortcut.target",
+                    _ => "shortcut.invalid",
+                },
+                &widget,
+            ),
+            DocumentError::ReservedShortcut { widget } => {
+                Self::widget("shortcut.reserved", &widget)
+            }
+            DocumentError::ShortcutWithSecretEntry => Self::new("shortcut.secret-entry"),
+            DocumentError::CommandWithSecretEntry => Self::new("command.secret-entry"),
             DocumentError::DrawingInFooter => Self::new("drawing-in-footer"),
             DocumentError::InvalidDrawing { widget, problem } => Self::widget(
                 match problem {
@@ -315,7 +370,70 @@ pub fn decode(json: &str) -> Result<Document, JsonError> {
         Some(true) => built = built.with_requires_full_view()?,
         Some(false) => return Err(JsonError::new("json.shape")),
     }
+    // Present only when not empty, so that decoding then encoding gives
+    // back the same bytes (MUI-061, MUI-068 §8).
+    for (widget, commands) in present(document.item_commands, Vec::is_empty)? {
+        let commands = commands
+            .into_iter()
+            .map(|command| command_from(command, &widget))
+            .collect::<Result<Vec<_>, _>>()?;
+        built = built.with_item_commands(&widget, commands)?;
+    }
+    for (choice, shortcut) in present(document.shortcuts, |_| false)? {
+        built = built.with_shortcut(&choice, shortcut_from(shortcut, &choice)?)?;
+    }
+    for (widget, declarations) in present(document.standard_commands, Vec::is_empty)? {
+        let declarations = declarations
+            .into_iter()
+            .map(|declared| standard_decl_from(declared, &widget))
+            .collect::<Result<Vec<_>, _>>()?;
+        built = built.with_standard_commands(&widget, declarations)?;
+    }
+    // A widget's sets are one member, and each item's set one member of it
+    // (MUI-061 IA-02); an empty list is kept, since it means that no
+    // command applies.
+    for (widget, Keyed(sets)) in present(document.item_command_sets, |sets| sets.0.is_empty())? {
+        let repeated = built
+            .item_command_set_marks()
+            .iter()
+            .any(|(marked, _)| *marked == widget);
+        if repeated {
+            return Err(JsonError::widget("command.set-repeated", &widget));
+        }
+        for (item, commands) in sets {
+            let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
+            built = built.with_item_command_set(&widget, &item, &commands)?;
+        }
+    }
     Ok(built)
+}
+
+/// The members of an optional object of marks by widget or choice ID,
+/// refusing an empty object, or a member that `empty` says is an empty
+/// list (`json.shape`): each is absent when empty.
+fn present<V>(
+    object: Option<Keyed<V>>,
+    empty: fn(&V) -> bool,
+) -> Result<Vec<(String, V)>, JsonError> {
+    let Some(Keyed(members)) = object else {
+        return Ok(Vec::new());
+    };
+    if members.is_empty() || members.iter().any(|(_, mark)| empty(mark)) {
+        return Err(JsonError::new("json.shape"));
+    }
+    Ok(members)
+}
+
+/// An object of marks by widget or choice ID, absent when there are none.
+fn keyed<M, V>(
+    marks: &[(String, M)],
+    mut to: impl FnMut(&M, &str) -> Result<V, JsonError>,
+) -> Result<Option<Keyed<V>>, JsonError> {
+    let members = marks
+        .iter()
+        .map(|(id, mark)| Ok((id.clone(), to(mark, id)?)))
+        .collect::<Result<Vec<_>, JsonError>>()?;
+    Ok((!members.is_empty()).then_some(Keyed(members)))
 }
 
 /// Write a document as `manyui-document/1`, compact.
@@ -362,6 +480,26 @@ pub fn encode(document: &Document) -> Result<String, JsonError> {
             })
             .collect::<Result<_, JsonError>>()?,
         requires_full_view: document.requires_full_view().then_some(true),
+        item_commands: keyed(document.item_command_marks(), |commands, widget| {
+            commands
+                .iter()
+                .map(|command| command_to(command, widget))
+                .collect::<Result<Vec<_>, _>>()
+        })?,
+        shortcuts: keyed(document.shortcuts(), shortcut_to)?,
+        standard_commands: keyed(document.standard_command_marks(), |declarations, widget| {
+            declarations
+                .iter()
+                .map(|declared| standard_decl_to(declared, widget))
+                .collect::<Result<Vec<_>, _>>()
+        })?,
+        item_command_sets: keyed(document.item_command_set_marks(), |sets, _| {
+            let sets: Vec<(String, Vec<String>)> = sets
+                .iter()
+                .map(|set| (set.item.clone(), set.commands.clone()))
+                .collect();
+            Ok(Keyed(sets))
+        })?,
     };
     serde_json::to_string(&json).map_err(json_error)
 }
@@ -428,6 +566,23 @@ struct DocumentJson {
     /// not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     requires_full_view: Option<bool>,
+    /// Item commands by tree, table or tiles ID (MUI-061), absent when
+    /// there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item_commands: Option<Keyed<Vec<ItemCommandJson>>>,
+    /// Shortcuts of actions by choice ID (MUI-061), absent when there are
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shortcuts: Option<Keyed<ShortcutJson>>,
+    /// Standard commands by tree, table or tiles ID (MUI-068), absent when
+    /// there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    standard_commands: Option<Keyed<Vec<StandardDeclJson>>>,
+    /// Item command sets by tree, table or tiles ID, then by item ID
+    /// (MUI-061 IA-02), absent when there are none. An empty list is
+    /// written: no command applies to that item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item_command_sets: Option<Keyed<Keyed<Vec<String>>>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1705,6 +1860,7 @@ fn window_to(window: &Window, widget: &str) -> Result<WindowJson, JsonError> {
     })
 }
 
+mod command;
 mod intent;
 pub use intent::{decode_event, encode_event, Event, INTENT_SCHEMA, INTENT_VERSION};
 

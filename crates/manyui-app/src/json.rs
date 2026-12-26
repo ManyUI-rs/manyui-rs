@@ -17,6 +17,7 @@
 //! with a stable error code and changes nothing. Neither side ever puts a
 //! credential in this JSON.
 
+use manyui_core::ItemAction;
 use serde_json::{json, Map, Value};
 
 use crate::{
@@ -158,12 +159,42 @@ fn intent(value: &Value) -> Result<AppIntent, &'static str> {
     }
     match manyui_json::decode_event(&value.to_string()) {
         Ok(manyui_json::Event::Choice(select)) => Ok(AppIntent::Choice(select)),
-        Ok(manyui_json::Event::Item(item)) => Ok(AppIntent::Item(item)),
+        Ok(manyui_json::Event::Item(item)) if known_action(&item.action) => {
+            Ok(AppIntent::Item(item))
+        }
+        // An action this version does not know (MUI-069 adds some) is
+        // refused, never handed to an engine that cannot expect it.
+        Ok(manyui_json::Event::Item(_)) => Err("action"),
         // The engine is the host of its entries (MUI-048): it answers each
         // edit with a new revision of the view.
         Ok(manyui_json::Event::Entry(entry)) => Ok(AppIntent::Entry(entry)),
+        // Product consoles declare no item command yet (MUI-061, MUI-068):
+        // a command is refused, never dropped silently.
+        Ok(manyui_json::Event::Command(_)) => Err("command"),
+        // So is an event this version does not know: fail closed.
+        Ok(_) => Err("event"),
         Err(error) => Err(error.code()),
     }
+}
+
+/// Whether this version passes `action` to an engine: the item actions it
+/// knows, listed so that one added to the non-exhaustive [`ItemAction`]
+/// is refused until it is listed here.
+fn known_action(action: &ItemAction) -> bool {
+    matches!(
+        action,
+        ItemAction::Select(_)
+            | ItemAction::Activate(_)
+            | ItemAction::Toggle(_)
+            | ItemAction::Parent(_)
+            | ItemAction::Sort { .. }
+            | ItemAction::Need { .. }
+            | ItemAction::Back
+            | ItemAction::Forward
+            | ItemAction::Follow
+            | ItemAction::Filter(_)
+            | ItemAction::Page(_)
+    )
 }
 
 fn effects_of(
