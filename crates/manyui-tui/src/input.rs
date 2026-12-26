@@ -17,8 +17,10 @@ use ratatui::{layout::Rect, Frame};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentKey {
     /// Focus the previous enabled choice, or scroll one row without choices.
+    /// With no focused choice, focus the last enabled one.
     Previous,
     /// Focus the next enabled choice, or scroll one row without choices.
+    /// With no focused choice, focus the first enabled one.
     Next,
     LineUp,
     LineDown,
@@ -259,7 +261,11 @@ impl DocumentController {
     /// Set the focused choice from the host's own selection, as the paged
     /// renderers' `focused_choice` argument does: `Some(id)` focuses that
     /// enabled choice and moves focus to the choices; `None` leaves no
-    /// choice focused, so `Activate` on the choices selects nothing.
+    /// choice focused, so `Activate` on the choices selects nothing. The
+    /// choices are still reached from the keyboard: there, the first
+    /// `Next` focuses the first enabled choice and the first `Previous` the
+    /// last one, and `NextZone` or `PreviousZone` into the choices focuses
+    /// the first one. The key that focuses a choice never selects it.
     ///
     /// An ID that is not an enabled choice of the screen is refused and
     /// nothing changes: focus is never moved to another choice instead.
@@ -506,7 +512,9 @@ impl DocumentController {
                 None => Outcome::Continue,
             });
         }
-        let has_focus = self.navigation.focused().is_some();
+        // A focused choice to move, or, with none (a host's `None`), an
+        // enabled one the first Up or Down focuses.
+        let has_focus = self.navigation.focused().is_some() || self.has_enabled_choice();
         match key {
             DocumentKey::Previous | DocumentKey::PreviousZone if has_focus => {
                 self.navigation.handle(&self.screen, Key::Previous)?;
@@ -609,11 +617,18 @@ impl DocumentController {
         Outcome::Continue
     }
 
+    /// Whether the screen has an enabled choice.
+    fn has_enabled_choice(&self) -> bool {
+        self.screen.choices.iter().any(|choice| choice.enabled)
+    }
+
     /// Zones in order: each tree, table or tiles, each enabled text entry,
-    /// then the choices when one is enabled.
+    /// then the choices when one is enabled. Entered with no focused choice
+    /// (a host's `None`), in either direction, the choices focus their
+    /// first enabled one.
     fn next_zone(&mut self, forward: bool) {
         let focusable = self.lists.len() + self.entries.len();
-        let choices = self.navigation.focused().is_some();
+        let choices = self.navigation.focused().is_some() || self.has_enabled_choice();
         let zones = focusable + usize::from(choices);
         let current = self.zone.unwrap_or(focusable);
         let next = if forward {
@@ -622,6 +637,9 @@ impl DocumentController {
             (current + zones - 1) % zones
         };
         self.zone = (next < focusable).then_some(next);
+        if self.zone.is_none() && self.navigation.focused().is_none() {
+            self.navigation = Navigation::new(&self.screen);
+        }
     }
 
     fn scroll_to(&mut self, next: impl FnOnce(usize, PageInfo) -> usize) {
@@ -867,6 +885,83 @@ mod tests {
         c.set_focused_choice(&doc, None).unwrap();
         assert_eq!(c.focused_choice(), None);
         assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
+    }
+
+    #[test]
+    fn with_no_focused_choice_down_and_up_focus_the_first_and_last_enabled_ones() {
+        let doc = document(
+            "s",
+            2,
+            vec![
+                choice("off", false),
+                choice("a", true),
+                choice("b", true),
+                choice("x", false),
+            ],
+        );
+        let mut c = DocumentController::new(&doc);
+        c.set_focused_choice(&doc, None).unwrap();
+        assert_eq!(c.handle(&doc, DocumentKey::Next), Ok(Outcome::Continue));
+        assert_eq!(c.focused_choice(), Some("a"));
+        assert_eq!(c.handle(&doc, DocumentKey::Next), Ok(Outcome::Continue));
+        assert_eq!(c.focused_choice(), Some("b"));
+        c.set_focused_choice(&doc, None).unwrap();
+        assert_eq!(c.handle(&doc, DocumentKey::Previous), Ok(Outcome::Continue));
+        assert_eq!(c.focused_choice(), Some("b"));
+        // Without other zones, Tab and Shift+Tab are Down and Up.
+        c.set_focused_choice(&doc, None).unwrap();
+        c.handle(&doc, DocumentKey::NextZone).unwrap();
+        assert_eq!(c.focused_choice(), Some("a"));
+        c.set_focused_choice(&doc, None).unwrap();
+        c.handle(&doc, DocumentKey::PreviousZone).unwrap();
+        assert_eq!(c.focused_choice(), Some("b"));
+        // Enter with no focused choice never selects.
+        c.set_focused_choice(&doc, None).unwrap();
+        assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
+        assert_eq!(c.focused_choice(), None);
+    }
+
+    #[test]
+    fn with_no_focused_choice_tab_into_the_choices_focuses_the_first_enabled_one() {
+        let children = vec![
+            entry("host", "", true),
+            choice("off", false),
+            choice("a", true),
+            choice("b", true),
+        ];
+        let doc = document("form", 0, children);
+        for key in [DocumentKey::NextZone, DocumentKey::PreviousZone] {
+            let mut c = DocumentController::new(&doc);
+            c.set_focused_choice(&doc, None).unwrap();
+            assert_eq!(c.focused_entry(), Some("host"));
+            assert_eq!(c.handle(&doc, key.clone()), Ok(Outcome::Continue));
+            assert_eq!(c.focused_choice(), Some("a"), "{key:?}");
+            // The next one goes back to the entry, as before.
+            c.handle(&doc, key).unwrap();
+            assert_eq!(c.focused_entry(), Some("host"));
+        }
+    }
+
+    #[test]
+    fn with_no_enabled_choice_the_keys_do_what_they_did() {
+        let doc = document("s", 30, vec![choice("off", false)]);
+        let mut terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+        let mut c = DocumentController::new(&doc);
+        c.set_focused_choice(&doc, None).unwrap();
+        draw(&mut terminal, &mut c, &doc);
+        c.handle(&doc, DocumentKey::Next).unwrap();
+        assert_eq!(c.offset(), 1);
+        c.handle(&doc, DocumentKey::PreviousZone).unwrap();
+        assert_eq!(c.offset(), 0);
+        assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
+        assert_eq!(c.focused_choice(), None);
+        // With a text entry, Tab never enters the choices.
+        let children = vec![entry("host", "", true), choice("off", false)];
+        let doc = document("form", 0, children);
+        let mut c = DocumentController::new(&doc);
+        c.handle(&doc, DocumentKey::NextZone).unwrap();
+        assert_eq!(c.focused_entry(), Some("host"));
+        assert_eq!(c.focused_choice(), None);
     }
 
     #[test]

@@ -75,11 +75,20 @@ impl Navigation {
     }
 
     /// Move focus or return a selection event; this does not execute the intent.
+    ///
+    /// With no focused choice (a host's `None`), `Next` focuses the first
+    /// enabled choice and `Previous` the last one, so that the choices are
+    /// reached from the keyboard (WCAG 2.1.1); `Activate` selects nothing.
     pub fn handle(&mut self, screen: &Screen, key: Key) -> Result<Option<Select>, StaleScreen> {
         if self.screen_id != screen.id {
             return Err(StaleScreen);
         }
         let Some(current) = self.focused else {
+            self.focused = match key {
+                Key::Next => screen.choices.iter().position(|choice| choice.enabled),
+                Key::Previous => screen.choices.iter().rposition(|choice| choice.enabled),
+                Key::Activate => None,
+            };
             return Ok(None);
         };
         match key {
@@ -366,6 +375,31 @@ mod tests {
         let mut other = screen.clone();
         other.id = "another-instance".into();
         assert_eq!(nav.handle(&other, Key::Activate), Err(StaleScreen));
+    }
+
+    #[test]
+    fn without_a_focused_choice_next_and_previous_focus_the_ends() {
+        let screen = screen();
+        let unfocused = || Navigation {
+            screen_id: screen.id.clone(),
+            focused: None,
+        };
+        let mut nav = unfocused();
+        assert_eq!(nav.handle(&screen, Key::Activate), Ok(None));
+        assert_eq!(nav.focused(), None);
+        assert_eq!(nav.handle(&screen, Key::Next), Ok(None));
+        assert_eq!(nav.focused(), Some(0));
+        let mut nav = unfocused();
+        assert_eq!(nav.handle(&screen, Key::Previous), Ok(None));
+        assert_eq!(nav.focused(), Some(2));
+        // Without an enabled choice, nothing is focused.
+        let mut disabled = screen.clone();
+        disabled.choices.iter_mut().for_each(|c| c.enabled = false);
+        let mut nav = Navigation::new(&disabled);
+        for key in [Key::Next, Key::Previous, Key::Activate] {
+            assert_eq!(nav.handle(&disabled, key), Ok(None), "{key:?}");
+            assert_eq!(nav.focused(), None);
+        }
     }
 
     #[test]

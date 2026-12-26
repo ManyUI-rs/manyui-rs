@@ -681,3 +681,28 @@ fn host_without_a_focused_choice_selects_nothing() {
     gate.presented(token).unwrap();
     assert_eq!(gate.handle(DocumentKey::Activate), Ok(Outcome::Continue));
 }
+
+#[test]
+fn host_without_a_focused_choice_reaches_the_choices_from_the_keyboard() {
+    let mut renderer = renderer();
+    let mut gate = ControllerGate::new_focused(choices("Disque"), None).unwrap();
+    let token = draw(&mut renderer, &mut gate);
+    gate.presented(token).unwrap();
+    // Down focuses the first choice (WCAG 2.1.1); Enter does not act on it
+    // before a frame shows it.
+    assert_eq!(gate.handle(DocumentKey::Next), Ok(Outcome::Continue));
+    assert_eq!(gate.focused_choice(), Some("keep"));
+    assert_eq!(
+        gate.handle(DocumentKey::Activate),
+        Err(GateError::UnseenFocus)
+    );
+    let token = draw(&mut renderer, &mut gate);
+    gate.presented(token).unwrap();
+    assert!(selects_choice(&gate.handle(DocumentKey::Activate), "keep"));
+    // Up focuses the last one.
+    let mut gate = ControllerGate::new_focused(choices("Disque"), None).unwrap();
+    let token = draw(&mut renderer, &mut gate);
+    gate.presented(token).unwrap();
+    assert_eq!(gate.handle(DocumentKey::Previous), Ok(Outcome::Continue));
+    assert_eq!(gate.focused_choice(), Some("erase"));
+}
