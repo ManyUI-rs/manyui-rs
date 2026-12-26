@@ -21,7 +21,7 @@ use manyui_core::{Document, ItemAction};
 use manyui_gate::{Controller, FocusRefused, KeyKind, StaleScreen};
 use manyui_tui::{DocumentController, DocumentKey, Outcome, PageInfo};
 
-pub use manyui_gate::{FrameToken, GateError};
+pub use manyui_gate::{FocusCause, FrameToken, GateError};
 
 /// The gate of the cell renderer and the text console.
 pub type ControllerGate = manyui_gate::ControllerGate<TuiController>;

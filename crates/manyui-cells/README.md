@@ -36,6 +36,11 @@ A host that keeps the selection itself, as Installer's Session does, gives
 it to the gate with `ControllerGate::new_focused(document, focus)` and
 `replace_document_focused(document, focus)`: the frame drawn and the choice
 `Activate` selects are then the host's, as with the TUI's `focused_choice`.
+On the same screen, `replace_document_focused_by(document, focus, cause)`
+also says why the focus changed: `FocusCause::Person` when the person's key
+moved it this turn, else `FocusCause::Revision`, which
+`replace_document_focused` assumes. The cells ignore the cause; the
+graphical renderer shows a focus that moved by itself before acting on it.
 An ID that is not an enabled choice of the document is refused
 (`GateError::UnknownChoice`), never moved to another choice, and draws are
 refused (`DrawError::FocusRefused`) until a document is accepted. A host

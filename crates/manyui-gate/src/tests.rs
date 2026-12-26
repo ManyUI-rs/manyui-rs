@@ -9,6 +9,8 @@ struct Fake {
     focus: Option<usize>,
     /// Set by a draw on its copy; visible only once that frame commits.
     laid_out: bool,
+    /// The cause of the last host focus given with one.
+    cause: Option<FocusCause>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +58,7 @@ impl Controller for Fake {
             choices,
             focus,
             laid_out: false,
+            cause: None,
         }
     }
 
@@ -119,9 +122,58 @@ impl Controller for Fake {
         self.focus = focus;
         Ok(())
     }
+
+    fn set_focused_choice_by(
+        &mut self,
+        document: &Document,
+        id: Option<&str>,
+        cause: FocusCause,
+    ) -> Result<(), FocusRefused> {
+        self.set_focused_choice(document, id)?;
+        self.cause = Some(cause);
+        Ok(())
+    }
 }
 
 type Gate = ControllerGate<Fake>;
+
+/// [`Fake`] without `set_focused_choice_by`: the trait's default.
+#[derive(Clone, Debug)]
+struct Plain(Fake);
+
+impl Controller for Plain {
+    type Key = Key;
+    type Outcome = Outcome;
+    type Page = u32;
+
+    fn new(document: &Document) -> Self {
+        Self(Fake::new(document))
+    }
+
+    fn handle(&mut self, document: &Document, key: Key) -> Result<Outcome, StaleScreen> {
+        self.0.handle(document, key)
+    }
+
+    fn kind(outcome: &Outcome) -> KeyKind {
+        Fake::kind(outcome)
+    }
+
+    fn focused_item(&self) -> Option<(&str, &str)> {
+        self.0.focused_item()
+    }
+
+    fn focused_choice(&self) -> Option<&str> {
+        self.0.focused_choice()
+    }
+
+    fn set_focused_choice(
+        &mut self,
+        document: &Document,
+        id: Option<&str>,
+    ) -> Result<(), FocusRefused> {
+        self.0.set_focused_choice(document, id)
+    }
+}
 
 fn document_on(screen: &str, choices: &[&str]) -> Document {
     let choice = |id: &&str| {
@@ -386,6 +438,50 @@ fn host_focus_on_the_same_screen_keeps_the_rest_of_the_state() {
     gate.replace_document_focused(document_on("t", &["a"]), Some("a"))
         .unwrap();
     assert_eq!(gate.focused_item(), None);
+}
+
+#[test]
+fn the_host_focus_cause_reaches_the_controller_on_the_same_screen() {
+    let mut gate = presented();
+    // Without a cause: a revision, the safe default.
+    gate.replace_document_focused(document(), Some("b"))
+        .unwrap();
+    assert_eq!(gate.controller.cause, Some(FocusCause::Revision));
+    assert!(!gate.can_act());
+    gate.replace_document_focused_by(document(), Some("a"), FocusCause::Person)
+        .unwrap();
+    assert_eq!(gate.controller.cause, Some(FocusCause::Person));
+    assert_eq!(gate.focused_choice(), Some("a"));
+    assert!(!gate.can_act());
+    let token = draw(&mut gate);
+    gate.presented(token).unwrap();
+    assert!(gate.can_act());
+    // A new screen has no earlier focus: nothing moved, no cause given.
+    gate.replace_document_focused_by(document_on("t", &["c"]), Some("c"), FocusCause::Revision)
+        .unwrap();
+    assert_eq!(gate.controller.cause, None);
+    assert_eq!(gate.focused_choice(), Some("c"));
+    // A refused focus is refused whatever the cause, and changes nothing.
+    assert_eq!(
+        gate.replace_document_focused_by(document_on("t", &["c"]), Some("z"), FocusCause::Person),
+        Err(GateError::UnknownChoice)
+    );
+    assert_eq!(gate.controller.cause, None);
+}
+
+#[test]
+fn a_controller_without_causes_takes_the_host_focus_as_before() {
+    let mut gate = ControllerGate::<Plain>::new(document()).unwrap();
+    gate.replace_document_focused_by(document(), Some("b"), FocusCause::Person)
+        .unwrap();
+    assert_eq!(gate.focused_choice(), Some("b"));
+    gate.replace_document_focused_by(document(), Some("a"), FocusCause::Revision)
+        .unwrap();
+    assert_eq!(gate.focused_choice(), Some("a"));
+    assert_eq!(
+        gate.replace_document_focused_by(document(), Some("z"), FocusCause::Revision),
+        Err(GateError::UnknownChoice)
+    );
 }
 
 #[test]
