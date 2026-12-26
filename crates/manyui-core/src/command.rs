@@ -329,9 +329,11 @@ pub fn scroll_key(character: char) -> Option<ScrollAction> {
 }
 
 /// The standard command whose CUA clipboard key `shortcut` is, if it is
-/// one (MUI-068 MK-10a): Shift+Insert pastes, Shift+Delete cuts and
-/// Primary+Insert copies, in X11 and VTE terminals and in GTK, Qt and
-/// Windows text fields.
+/// one (MUI-068 MK-10a): Shift+Insert pastes and Primary+Insert copies,
+/// in X11 and VTE terminals and in GTK, Qt and Windows text fields.
+/// Shift+Delete is not one: on a list it is a file manager's "delete
+/// permanently", and it cuts only in a focused text field, whose keys stay
+/// the entry's (MK-17); it may also be Cut's shortcut.
 fn cua_clipboard_command(shortcut: &Shortcut) -> Option<StandardCommand> {
     match *shortcut {
         Shortcut {
@@ -340,12 +342,6 @@ fn cua_clipboard_command(shortcut: &Shortcut) -> Option<StandardCommand> {
             alt: false,
             key: ShortcutKey::Insert,
         } => Some(StandardCommand::Paste),
-        Shortcut {
-            primary: false,
-            shift: true,
-            alt: false,
-            key: ShortcutKey::Delete,
-        } => Some(StandardCommand::Cut),
         Shortcut {
             primary: true,
             shift: false,

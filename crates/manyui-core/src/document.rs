@@ -806,7 +806,7 @@ pub enum DocumentError {
     },
     /// A shortcut takes a key that the gate, text editing, a terminal or a
     /// console keeps (MUI-061 IA-11, MUI-068 MK-10), or a CUA clipboard key
-    /// (Shift+Insert, Shift+Delete, Primary+Insert) other than as its own
+    /// (Shift+Insert, Primary+Insert) other than as its own
     /// standard command's (MK-10a).
     ReservedShortcut {
         widget: String,
@@ -1465,7 +1465,7 @@ impl Document {
     /// ([`DocumentError::CommandWithSecretEntry`], SC-02), and for a
     /// shortcut as [`Self::with_item_commands`] refuses one, except that a
     /// CUA clipboard key is accepted as its own command's: Shift+Insert for
-    /// Paste, Shift+Delete for Cut and Primary+Insert for Copy (MK-10a).
+    /// Paste and Primary+Insert for Copy (MK-10a).
     pub fn with_standard_commands(
         mut self,
         widget: &str,

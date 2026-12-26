@@ -465,13 +465,15 @@ fn the_keys_file_manager_asked_for_are_accepted() {
         letter('m').with_primary(),
         letter('h').with_primary(),
         letter('j').with_primary(),
-        // Bare letters and keys (IA-13), Ctrl+F10, Insert. Shift+Delete
-        // and Primary+Insert are the clipboard's (MK-10a).
+        // Bare letters and keys (IA-13), Ctrl+F10, Insert, and Shift+Delete
+        // for "delete permanently". Shift+Insert and Primary+Insert are the
+        // clipboard's (MK-10a).
         letter('r'),
         letter('b').with_shift(),
         letter('r').with_alt(),
         key(ShortcutKey::F(10)).with_primary(),
         key(ShortcutKey::Insert),
+        key(ShortcutKey::Delete).with_shift(),
     ];
     for shortcut in accepted {
         assert!(
@@ -509,11 +511,6 @@ fn the_cua_clipboard_keys_are_only_their_own_standard_commands() {
             key(ShortcutKey::Insert).with_shift(),
             StandardCommand::Paste,
             StandardCommand::Copy,
-        ),
-        (
-            key(ShortcutKey::Delete).with_shift(),
-            StandardCommand::Cut,
-            StandardCommand::Paste,
         ),
         (
             key(ShortcutKey::Insert).with_primary(),
@@ -572,6 +569,30 @@ fn the_cua_clipboard_keys_are_only_their_own_standard_commands() {
     assert_eq!(
         files(Vec::new()).with_standard_commands("files", vec![word]),
         reserved("files")
+    );
+    // Shift+Delete is no clipboard key (MK-10a): an item command's, an
+    // action's or Cut's, once per screen (IA-12).
+    let shift_delete = key(ShortcutKey::Delete).with_shift();
+    let purge = files(Vec::new())
+        .with_item_commands("files", vec![command("purge", Some(shift_delete))])
+        .unwrap();
+    assert!(files(Vec::new()).with_shortcut("quit", shift_delete).is_ok());
+    let cut = files(Vec::new())
+        .with_standard_commands("map", vec![declaring(StandardCommand::Cut, shift_delete)])
+        .unwrap();
+    assert_eq!(
+        cut
+            .standard_command("map", StandardCommand::Cut)
+            .and_then(|declared| declared.shortcut),
+        Some(shift_delete)
+    );
+    assert_eq!(
+        purge.with_standard_commands("map", vec![declaring(StandardCommand::Cut, shift_delete)]),
+        Err(shortcut_error("map", ShortcutProblem::Duplicate))
+    );
+    assert_eq!(
+        cut.with_item_commands("files", vec![command("purge", Some(shift_delete))]),
+        Err(shortcut_error("files", ShortcutProblem::Duplicate))
     );
     // The same keys with another modifier are no clipboard key.
     for shortcut in [

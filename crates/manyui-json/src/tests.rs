@@ -1848,7 +1848,7 @@ mod commands {
             (ShortcutKey::Insert, "insert"),
         ];
         for (key, name) in keys {
-            // With Alt: Shift+Delete and Shift+Insert are the clipboard's
+            // With Alt: Shift+Insert is the clipboard's
             // (MK-10a), and Alt with a function key a console's (MK-10).
             let (shortcut, modifier) = match key {
                 ShortcutKey::F(_) => (Shortcut::new(key).with_shift(), "shift"),
