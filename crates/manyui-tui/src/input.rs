@@ -4,8 +4,8 @@ use crate::{
     RenderError, StaleScreen,
 };
 use manyui_core::{
-    CaretMove, Document, EntryIntent, ItemIntent, Labels, ListFocus, ListKey, Screen, Select,
-    TextEdit, TileFocus, TileKey, Widget,
+    CaretMove, Document, EntryIntent, ItemIntent, Labels, ListFocus, ListKey, Screen, ScrollAction,
+    Select, TextEdit, TileFocus, TileKey, Widget,
 };
 use ratatui::{layout::Rect, Frame};
 
@@ -687,6 +687,22 @@ impl DocumentController {
     }
 }
 
+/// The document key of a printable scroll or sort key of
+/// [`manyui_core::SCROLL_KEYS`] (MUI-061 IA-11, MUI-068 MK-10).
+impl From<ScrollAction> for DocumentKey {
+    fn from(action: ScrollAction) -> Self {
+        match action {
+            ScrollAction::PageUp => Self::PageUp,
+            ScrollAction::LineDown => Self::LineDown,
+            ScrollAction::LineUp => Self::LineUp,
+            ScrollAction::Top => Self::Top,
+            ScrollAction::Bottom => Self::Bottom,
+            ScrollAction::SortNext => Self::SortNext,
+            ScrollAction::SortReverse => Self::SortReverse,
+        }
+    }
+}
+
 /// Map a crossterm key event; returns `None` for releases and unmapped keys.
 ///
 /// Up/Shift+Tab and Down/Tab move focus, Page Up/Down, Home and End scroll,
@@ -696,7 +712,9 @@ impl DocumentController {
 /// characters never activate, cancel or move focus. `s` and `S` sort a
 /// table: valid only while no zone takes text input; once one does, typed
 /// letters must go to the field, never to sorting, as
-/// [`DocumentController::decode_key`] does.
+/// [`DocumentController::decode_key`] does. Every printable key but Space
+/// is [`manyui_core::SCROLL_KEYS`], the list the core's shortcut check
+/// reserves, so that no document binds one (MUI-061 IA-11, MUI-068 MK-10).
 #[cfg(feature = "crossterm")]
 pub fn decode_key(event: &ratatui::crossterm::event::KeyEvent) -> Option<DocumentKey> {
     use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
@@ -720,18 +738,12 @@ pub fn decode_key(event: &ratatui::crossterm::event::KeyEvent) -> Option<Documen
         if !(modifiers - KeyModifiers::SHIFT).is_empty() {
             return None;
         }
-        return match ch {
-            ' ' => Some(DocumentKey::PageDown),
-            'b' => Some(DocumentKey::PageUp),
-            'j' => Some(DocumentKey::LineDown),
-            'k' => Some(DocumentKey::LineUp),
-            'g' => Some(DocumentKey::Top),
-            'G' => Some(DocumentKey::Bottom),
-            // Sorting changes no focus and activates nothing.
-            's' => Some(DocumentKey::SortNext),
-            'S' => Some(DocumentKey::SortReverse),
-            _ => None,
-        };
+        if ch == ' ' {
+            return Some(DocumentKey::PageDown);
+        }
+        // The core's list, which no shortcut may take. Sorting changes no
+        // focus and activates nothing.
+        return manyui_core::scroll_key(ch).map(DocumentKey::from);
     }
     if !modifiers.is_empty() {
         return None;
@@ -1252,6 +1264,81 @@ mod tests {
         let mut release = key(KeyCode::Enter, KeyModifiers::NONE);
         release.kind = KeyEventKind::Release;
         assert_eq!(decode_key(&release), None);
+    }
+
+    /// The printable keys the decoder scrolls and sorts with are the core's
+    /// list, which the shortcut check reserves (MUI-061 IA-11, MUI-068
+    /// MK-10), so that the two cannot drift.
+    #[cfg(feature = "crossterm")]
+    #[test]
+    fn printable_scroll_keys_are_the_reserved_shortcuts() {
+        use manyui_core::{
+            Align, Column, DocumentError, ItemCommand, Shortcut, ShortcutKey, TableRow, SCROLL_KEYS,
+        };
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let table = Widget::Table {
+            id: "files".into(),
+            columns: vec![Column {
+                header: "Name".into(),
+                align: Align::Start,
+            }],
+            sort: None,
+            rows: vec![TableRow {
+                id: "a1".into(),
+                cells: vec!["a1".into()],
+            }],
+            window: None,
+            focused: None,
+        };
+        let document = Document::new("s".into(), "T".into(), table).unwrap();
+        let scrolling = [
+            DocumentKey::PageUp,
+            DocumentKey::LineDown,
+            DocumentKey::LineUp,
+            DocumentKey::Top,
+            DocumentKey::Bottom,
+            DocumentKey::SortNext,
+            DocumentKey::SortReverse,
+        ];
+        for (ch, action) in SCROLL_KEYS {
+            let shift = ch.is_ascii_uppercase();
+            // Some terminals report Shift with an upper-case character, and
+            // some do not.
+            let mut modifiers = vec![KeyModifiers::NONE];
+            if shift {
+                modifiers.push(KeyModifiers::SHIFT);
+            }
+            for modifiers in modifiers {
+                let decoded = decode_key(&KeyEvent::new(KeyCode::Char(ch), modifiers));
+                assert_eq!(decoded, Some(DocumentKey::from(action)), "{ch:?}");
+                assert!(
+                    decoded.as_ref().is_some_and(|key| scrolling.contains(key)),
+                    "{ch:?}"
+                );
+            }
+            let mut shortcut = Shortcut::new(ShortcutKey::Letter(ch.to_ascii_lowercase()));
+            if shift {
+                shortcut = shortcut.with_shift();
+            }
+            let open = ItemCommand {
+                shortcut: Some(shortcut),
+                ..ItemCommand::new("open", "Open")
+            };
+            assert_eq!(
+                document.clone().with_item_commands("files", vec![open]),
+                Err(DocumentError::ReservedShortcut {
+                    widget: "files".into()
+                }),
+                "{ch:?}"
+            );
+        }
+        // Other letters, and the scroll letters with Shift, do not scroll.
+        for ch in ['a', 'n', 'y', 'B', 'J'] {
+            assert_eq!(
+                decode_key(&KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+                None
+            );
+        }
     }
 
     fn files(revision: u64, focused: Option<&str>) -> Document {
