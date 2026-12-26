@@ -116,7 +116,9 @@ impl KeyInput {
     /// every mode without a keyboard protocol (MUI-068 MK-12): Caps Lock
     /// then sends `X` for `x` and `x` for Shift+X, so a screen that binds
     /// both a letter alone and the letter with Shift receives neither (see
-    /// [`case_pairs`]). Ctrl with a letter sends one control byte whatever
+    /// [`case_pairs`]), and Shift with a letter that is alone one of the
+    /// TUI's own scroll keys, such as Shift+B, is never received (see
+    /// [`case_swapped`]). Ctrl with a letter sends one control byte whatever
     /// the case, so Caps Lock changes nothing there, and Ctrl with Shift is
     /// never received (MK-13).
     pub(crate) fn shift_from_case(self) -> bool {
@@ -339,11 +341,21 @@ pub(crate) fn case_pairs(document: &Document) -> Vec<char> {
     pairs
 }
 
-/// Whether `shortcut` is a letter that Caps Lock swaps with another key the
-/// screen binds, `pairs` being its [`case_pairs`], so that `input` does not
-/// receive it (MUI-068 MK-12).
+/// Whether `shortcut` is a letter that Caps Lock swaps with another key,
+/// so that `input` does not receive it (MUI-068 MK-12): one the screen
+/// binds in the other case, `pairs` being its [`case_pairs`], or Shift with
+/// a letter that is alone one of the TUI's own printable scroll keys
+/// ([`manyui_core::SCROLL_KEYS`]), which pairs with that key whatever the
+/// screen binds: with Caps Lock on, `b` (Page Up) arrives as `B`, so
+/// Shift+B, Shift+J and Shift+K are never received where Shift is read from
+/// the character's case. The bare keys keep scrolling, and the core already
+/// refuses Shift with `g` and, on a table, with `s`.
 pub(crate) fn case_swapped(input: KeyInput, pairs: &[char], shortcut: &Shortcut) -> bool {
-    input.shift_from_case() && plain_letter(shortcut).is_some_and(|letter| pairs.contains(&letter))
+    let Some(letter) = plain_letter(shortcut) else {
+        return false;
+    };
+    let scrolls = shortcut.shift && manyui_core::scroll_key(letter).is_some();
+    input.shift_from_case() && (scrolls || pairs.contains(&letter))
 }
 
 /// Whether the shortcut `shortcut`, declared by `document`, acts there with
@@ -482,6 +494,36 @@ mod tests {
         }
         let f2 = Shortcut::new(ShortcutKey::F(2)).with_shift();
         assert!(!screen.receives(&f2));
+    }
+
+    /// MK-12: Shift with a letter that is alone a printable scroll key of
+    /// [`manyui_core::SCROLL_KEYS`] pairs with that key in every legacy mode,
+    /// whatever the screen binds; the bare key, Ctrl with it and Shift with
+    /// another letter do not.
+    #[test]
+    fn shift_with_a_scroll_letter_is_swapped_by_caps_lock() {
+        const INPUTS: [KeyInput; 3] = [
+            KeyInput::Legacy,
+            KeyInput::LegacyScreen,
+            KeyInput::LegacyXterm,
+        ];
+        for input in INPUTS {
+            for (key, _) in manyui_core::SCROLL_KEYS {
+                if !key.is_ascii_lowercase() {
+                    continue;
+                }
+                let shifted = letter(key).with_shift();
+                assert!(case_swapped(input, &[], &shifted), "{shifted:?}");
+                assert!(!case_swapped(input, &[], &letter(key)), "{key}");
+                assert!(!case_swapped(input, &[], &ctrl(key)), "{key}");
+            }
+            for key in ['b', 'j', 'k'] {
+                assert!(case_swapped(input, &[], &letter(key).with_shift()));
+            }
+            assert!(!case_swapped(input, &[], &letter('n').with_shift()));
+            assert!(case_swapped(input, &['n'], &letter('n').with_shift()));
+            assert!(case_swapped(input, &['n'], &letter('n')));
+        }
     }
 
     #[test]

@@ -398,7 +398,11 @@ impl DocumentController {
     /// swaps `x` and Shift+X, and on a screen that binds both a letter
     /// alone and the same letter with Shift, to any actions, item commands
     /// or standard commands, neither is received. Both stay reachable from
-    /// the menu. A screen that binds only one of the two keeps it. The
+    /// the menu. A screen that binds only one of the two keeps it. For the
+    /// same reason Shift with a letter that is alone one of this renderer's
+    /// printable scroll keys ([`manyui_core::SCROLL_KEYS`]), Shift+B,
+    /// Shift+J and Shift+K, is never received: with Caps Lock on, `b` (Page
+    /// Up) arrives as `B`. The bare keys keep scrolling. The
     /// screen is the document this controller was made for, or the latest
     /// revision it has followed (through [`Self::render`], [`Self::handle`],
     /// [`Self::release`] or [`Self::set_focused_choice`]). Ctrl with a

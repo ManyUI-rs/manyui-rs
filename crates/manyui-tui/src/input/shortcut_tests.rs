@@ -896,6 +896,52 @@ fn a_letter_bound_in_one_case_is_receivable() {
     assert_eq!(outcome, Outcome::Continue);
 }
 
+/// MK-12: with Caps Lock on, `b`, the TUI's Page Up, arrives as `B`, so
+/// Shift+B, Shift+J and Shift+K, bound alone, are never received in a
+/// legacy mode: no hint, no routing. Shift with another letter is.
+#[test]
+fn shift_with_a_scroll_letter_is_not_receivable() {
+    let mut doc = screen(vec![
+        choice("bottom"),
+        choice("join"),
+        choice("keep"),
+        choice("next"),
+    ]);
+    for (id, shortcut) in [
+        ("bottom", letter('b').with_shift()),
+        ("join", letter('j').with_shift()),
+        ("keep", letter('k').with_shift()),
+        ("next", letter('n').with_shift()),
+    ] {
+        doc = doc
+            .with_action(id)
+            .unwrap()
+            .with_shortcut(id, shortcut)
+            .unwrap();
+    }
+    assert!(keys::case_pairs(&doc).is_empty());
+    for input in INPUTS {
+        let mut c = DocumentController::new(&doc).with_key_input(input);
+        for key in ['b', 'j', 'k'] {
+            let shortcut = letter(key).with_shift();
+            assert!(input.receives(&shortcut), "{shortcut:?}");
+            assert!(!c.receivable(&shortcut), "{shortcut:?}");
+        }
+        assert!(c.receivable(&letter('n').with_shift()));
+        let text = draw(&mut c, &doc);
+        assert!(text.contains("NEXT (next) [Shift+N]"), "{text}");
+        for hint in ["[Shift+B]", "[Shift+J]", "[Shift+K]"] {
+            assert!(!text.contains(hint), "{hint}: {text}");
+        }
+        for key in ['b', 'j', 'k'] {
+            let outcome = press(&mut c, &doc, letter(key).with_shift());
+            assert_eq!(outcome, Outcome::Continue, "{key}");
+        }
+        let outcome = press(&mut c, &doc, letter('n').with_shift());
+        assert_eq!(outcome, select("next"));
+    }
+}
+
 #[cfg(feature = "crossterm")]
 mod decoding {
     use super::*;
@@ -1157,6 +1203,34 @@ mod decoding {
             }
             let o = decode(&c, KeyCode::Char('o'), NONE);
             assert_eq!(o, shortcut(letter('o')));
+        }
+    }
+
+    /// MK-12: on a screen binding Shift+B, `B` never decodes as that
+    /// shortcut in a legacy mode, reported with Shift or not, since Caps
+    /// Lock sends it for `b`; and `b` still pages up.
+    #[test]
+    fn shift_with_a_scroll_letter_is_not_decoded() {
+        let doc = screen(vec![choice("bottom"), choice("next")])
+            .with_action("bottom")
+            .unwrap()
+            .with_shortcut("bottom", letter('b').with_shift())
+            .unwrap()
+            .with_action("next")
+            .unwrap()
+            .with_shortcut("next", letter('n').with_shift())
+            .unwrap();
+        for input in INPUTS {
+            let c = DocumentController::new(&doc).with_key_input(input);
+            for (ch, modifiers) in [('B', NONE), ('B', SHIFT), ('b', NONE)] {
+                let event = KeyEvent::new(KeyCode::Char(ch), modifiers);
+                assert_eq!(c.decode_key(&event), decode_key(&event), "{event:?}");
+            }
+            let b = decode(&c, KeyCode::Char('b'), NONE);
+            assert_eq!(b, Some(DocumentKey::PageUp));
+            assert_eq!(decode(&c, KeyCode::Char('B'), SHIFT), None);
+            let n = decode(&c, KeyCode::Char('N'), SHIFT);
+            assert_eq!(n, shortcut(letter('n').with_shift()));
         }
     }
 }
