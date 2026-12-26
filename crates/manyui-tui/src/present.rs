@@ -12,7 +12,7 @@ use std::borrow::Cow;
 use std::fmt::Write;
 use std::ops::Range;
 
-use crate::RenderError;
+use crate::{keys, KeyInput, RenderError};
 use manyui_cli::bidi;
 use manyui_core::{
     Direction, Document, Entry, Exposed, FieldValue, Labels, LinkTarget, PrivateView, Widget,
@@ -292,6 +292,10 @@ pub(crate) struct Shown<'d> {
     missing: Missing,
     missing_glyphs: MissingGlyphs,
     terminal_bidi: bool,
+    /// The input whose receivable shortcuts are shown beside their actions
+    /// (MUI-068 MK-19); `None` shows none, as for a renderer that decodes
+    /// no shortcut.
+    hints: Option<KeyInput>,
 }
 
 impl<'d> Shown<'d> {
@@ -334,7 +338,26 @@ impl<'d> Shown<'d> {
             missing: presentation.missing(),
             missing_glyphs: presentation.missing_glyphs,
             terminal_bidi: presentation.terminal_bidi,
+            hints: None,
         }
+    }
+
+    /// The same text, with the hints of the shortcuts `hints` receives.
+    pub(crate) fn with_hints(self, hints: Option<KeyInput>) -> Self {
+        Self { hints, ..self }
+    }
+
+    /// The hint of the shortcut of the action `choice`, when the input
+    /// receives it and it acts on this document (MUI-061 IA-16, MUI-068
+    /// MK-12, MK-19): never in a private view, and never for a key that
+    /// would not act.
+    pub(crate) fn hint(&self, choice: &str) -> Option<String> {
+        let (document, input) = (self.document?, self.hints?);
+        let shortcut = document.shortcut(choice)?;
+        if !keys::acts(input, document, &shortcut) {
+            return None;
+        }
+        keys::shortcut_hint(&shortcut)
     }
 
     /// Public text, prepared and reordered.
@@ -1321,13 +1344,21 @@ pub(crate) fn shown_rows<'a>(
                     } else {
                         String::new()
                     };
+                    // A receivable shortcut's hint (MUI-068 MK-19), in the
+                    // style of the unavailable mark; none without one, so
+                    // that a screen without shortcuts draws as before.
+                    let hint = match shown.hint(&choice.id) {
+                        Some(hint) => format!(" [{}]", shown.field(&hint, false)),
+                        None => String::new(),
+                    };
                     let suffix = if choice.enabled {
                         String::new()
                     } else {
                         format!(" [{}]", labels.unavailable)
                     };
+                    let label = field(&choice.label);
                     (
-                        format!("{indent}{marker}{}{id}{suffix}", field(&choice.label)),
+                        format!("{indent}{marker}{label}{id}{hint}{suffix}"),
                         Some(choice.id.as_str()),
                         RowKind::Choice {
                             enabled: choice.enabled,
