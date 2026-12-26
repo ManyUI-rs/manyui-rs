@@ -188,8 +188,15 @@ fn a_document_without_marks_is_unchanged() {
     assert!(plain.item_commands("files").is_empty());
     assert!(plain.standard_commands("files").is_empty());
     assert_eq!(plain.shortcut("quit"), None);
+    assert!(plain.item_command_set_marks().is_empty());
+    assert_eq!(plain.item_command_set("files", "a1"), None);
     let debug = format!("{plain:?}");
-    for member in ["item_commands", "shortcuts", "standard_commands"] {
+    for member in [
+        "item_commands",
+        "shortcuts",
+        "standard_commands",
+        "item_command_sets",
+    ] {
         assert!(!debug.contains(member), "{debug}");
     }
     // An empty list declares nothing.
@@ -401,6 +408,42 @@ fn reserved_keys_are_refused() {
         assert!(no_table()
             .with_item_commands("files", vec![command("open", Some(shortcut))])
             .is_ok());
+    }
+}
+
+#[test]
+fn the_scroll_keys_are_one_list_and_each_is_reserved() {
+    assert_eq!(
+        SCROLL_KEYS.map(|(key, _)| key),
+        ['b', 'j', 'k', 'g', 'G', 's', 'S']
+    );
+    for (typed, action) in SCROLL_KEYS {
+        assert_eq!(scroll_key(typed), Some(action));
+        // A letter is written in lower case, with Shift for upper case.
+        let mut shortcut = letter(typed.to_ascii_lowercase());
+        if typed.is_ascii_uppercase() {
+            shortcut = shortcut.with_shift();
+        }
+        let refused = |document: Document| {
+            document
+                .with_item_commands("files", vec![command("open", Some(shortcut))])
+                .err()
+        };
+        let reserved = Some(DocumentError::ReservedShortcut {
+            widget: "files".into(),
+        });
+        assert_eq!(refused(files(Vec::new())), reserved, "{typed:?}");
+        // The sort keys act only on a table, and are reserved only there.
+        if action.table_only() {
+            assert_eq!(refused(no_table()), None, "{typed:?}");
+        } else {
+            assert_eq!(refused(no_table()), reserved, "{typed:?}");
+        }
+    }
+    assert!(ScrollAction::SortNext.table_only() && ScrollAction::SortReverse.table_only());
+    assert!(!ScrollAction::Top.table_only());
+    for typed in ['a', 'B', 'J', 'K', ' ', 'é'] {
+        assert_eq!(scroll_key(typed), None, "{typed:?}");
     }
 }
 
@@ -894,5 +937,271 @@ fn back_and_forward_follow_the_standard_marks() {
     assert_eq!(
         marked.check_item_intent(&old),
         Err(IntentError::StaleRevision)
+    );
+}
+
+fn set_error(widget: &str, item: &str, problem: CommandSetProblem) -> DocumentError {
+    DocumentError::InvalidCommandSet {
+        widget: widget.into(),
+        item: item.into(),
+        problem,
+    }
+}
+
+/// The declared file list, where `a1` takes only rename and `b7`, such as
+/// a `..` row, no command.
+fn restricted() -> Document {
+    declared()
+        .with_item_command_set("files", "a1", &["rename"])
+        .unwrap()
+        .with_item_command_set("files", "b7", &[])
+        .unwrap()
+}
+
+fn ids(commands: Vec<&ItemCommand>) -> Vec<&str> {
+    commands
+        .into_iter()
+        .map(|command| command.id.as_str())
+        .collect()
+}
+
+#[test]
+fn a_set_says_which_commands_apply_to_an_item() {
+    let nothing: &[String] = &[];
+    // Without a set, every command applies, disabled ones listed too.
+    let all = declared();
+    assert_eq!(all.item_command_set("files", "a1"), None);
+    assert_eq!(
+        ids(all.applicable_commands("files", "a1")),
+        ["rename", "trash"]
+    );
+    assert!(all.command_applies("files", "a1", "trash"));
+    // With one, only the commands it names, in the host's order.
+    let document = restricted();
+    assert_eq!(
+        document.item_command_set("files", "a1"),
+        Some(&["rename".to_owned()][..])
+    );
+    assert_eq!(document.item_command_set("files", "b7"), Some(nothing));
+    assert_eq!(ids(document.applicable_commands("files", "a1")), ["rename"]);
+    assert!(document.applicable_commands("files", "b7").is_empty());
+    assert!(document.command_applies("files", "a1", "rename"));
+    assert!(!document.command_applies("files", "a1", "trash"));
+    assert!(!document.command_applies("files", "b7", "rename"));
+    // Another widget, or a widget without commands, has no set.
+    assert_eq!(document.item_command_set("map", "a1"), None);
+    assert!(document.applicable_commands("map", "a1").is_empty());
+    let both = declared()
+        .with_item_command_set("files", "a1", &["trash", "rename"])
+        .unwrap();
+    assert_eq!(
+        ids(both.applicable_commands("files", "a1")),
+        ["rename", "trash"]
+    );
+    assert_eq!(
+        both.item_command_set("files", "a1"),
+        Some(&["trash".to_owned(), "rename".to_owned()][..])
+    );
+    // Kept by widget, then by item, in the order declared.
+    let marks = document.item_command_set_marks();
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].0, "files");
+    let items: Vec<&str> = marks[0].1.iter().map(|set| set.item.as_str()).collect();
+    assert_eq!(items, ["a1", "b7"]);
+    // Shown in `Debug` only when set, and kept by the other marks.
+    assert_ne!(document, all);
+    assert!(format!("{document:?}").contains("item_command_sets"));
+    assert!(!format!("{all:?}").contains("item_command_sets"));
+    let kept = document
+        .clone()
+        .with_ok()
+        .with_back()
+        .with_revision(5)
+        .with_footer(vec![Widget::Text {
+            id: "hint".into(),
+            text: "F2: rename".into(),
+        }])
+        .unwrap()
+        .with_shortcut("quit", key(ShortcutKey::F(9)))
+        .unwrap();
+    assert_eq!(
+        kept.item_command_set_marks(),
+        document.item_command_set_marks()
+    );
+}
+
+#[test]
+fn sets_go_on_tiles_too() {
+    let tiles = files(Vec::new())
+        .with_item_commands("map", vec![command("open", None)])
+        .unwrap()
+        .with_item_command_set("map", "a1", &["open"])
+        .unwrap();
+    assert_eq!(ids(tiles.applicable_commands("map", "a1")), ["open"]);
+    // An empty set on a widget without commands declares that none applies.
+    let empty = no_table()
+        .with_item_command_set("files", "a1", &[])
+        .unwrap();
+    let nothing: &[String] = &[];
+    assert_eq!(empty.item_command_set("files", "a1"), Some(nothing));
+}
+
+#[test]
+fn invalid_sets_are_refused() {
+    let none: &[&str] = &[];
+    for widget in ["note", "quit", "body", "missing"] {
+        assert_eq!(
+            declared().with_item_command_set(widget, "a1", &[]),
+            Err(set_error(widget, "a1", CommandSetProblem::Widget))
+        );
+    }
+    for (item, commands, problem) in [
+        // Not held by the table: a tile's ID is the tiles'.
+        ("c3", &["rename"][..], CommandSetProblem::Item),
+        ("", none, CommandSetProblem::Item),
+        // Not declared by the table.
+        ("a1", &["open"][..], CommandSetProblem::Unknown),
+        ("a1", &["rename", ""][..], CommandSetProblem::Unknown),
+        ("a1", &["Rename"][..], CommandSetProblem::Unknown),
+        (
+            "a1",
+            &["rename", "rename"][..],
+            CommandSetProblem::Duplicate,
+        ),
+    ] {
+        assert_eq!(
+            declared().with_item_command_set("files", item, commands),
+            Err(set_error("files", item, problem)),
+            "{item:?} {commands:?}"
+        );
+    }
+    // The tiles' own command is not the table's.
+    let map = declared()
+        .with_item_commands("map", vec![command("open", None)])
+        .unwrap();
+    assert_eq!(
+        map.with_item_command_set("files", "a1", &["open"]),
+        Err(set_error("files", "a1", CommandSetProblem::Unknown))
+    );
+    // A widget without commands takes only an empty set.
+    assert_eq!(
+        no_table().with_item_command_set("files", "a1", &["open"]),
+        Err(set_error("files", "a1", CommandSetProblem::Unknown))
+    );
+    // Declared once per item, even with the same commands or none.
+    for commands in [&["rename"][..], none, &["trash"][..]] {
+        assert_eq!(
+            restricted().with_item_command_set("files", "a1", commands),
+            Err(set_error("files", "a1", CommandSetProblem::Repeated))
+        );
+        assert_eq!(
+            restricted().with_item_command_set("files", "b7", commands),
+            Err(set_error("files", "b7", CommandSetProblem::Repeated))
+        );
+    }
+    // The same item of another widget is another item.
+    let tiles = restricted()
+        .with_item_commands("map", vec![command("open", None)])
+        .unwrap()
+        .with_item_command_set("map", "a1", &[]);
+    assert!(tiles.is_ok());
+}
+
+#[test]
+fn a_secret_screen_or_private_view_has_no_set() {
+    let body = files(vec![secret()]);
+    let none: &[&str] = &[];
+    for commands in [none, &["rename"][..]] {
+        assert_eq!(
+            body.clone().with_item_command_set("files", "a1", commands),
+            Err(DocumentError::CommandWithSecretEntry)
+        );
+    }
+    // A secret entry in the footer, before or after the set.
+    let footer = files(Vec::new()).with_footer(vec![secret()]).unwrap();
+    assert_eq!(
+        footer.with_item_command_set("files", "a1", &[]),
+        Err(DocumentError::CommandWithSecretEntry)
+    );
+    let set = files(Vec::new())
+        .with_item_command_set("files", "a1", &[])
+        .unwrap();
+    assert_eq!(
+        set.with_footer(vec![secret()]),
+        Err(DocumentError::CommandWithSecretEntry)
+    );
+    // A private view, even with only an empty set.
+    let slot = Widget::Slot { id: "key".into() };
+    let marked = files(vec![slot])
+        .with_item_command_set("map", "a1", &[])
+        .unwrap();
+    let view = PrivateView::new(
+        marked,
+        vec![("key".into(), OnScreen::text("ABCD-EFGH".into()))],
+    );
+    assert_eq!(
+        view.unwrap_err(),
+        OnScreenError::ShortcutInPrivateView {
+            widget: "map".into()
+        }
+    );
+}
+
+#[test]
+fn a_command_outside_the_items_set_is_not_applicable() {
+    let document = restricted();
+    assert_eq!(
+        document.check_command_intent(&intent(item("a1"), host("rename"))),
+        Ok(())
+    );
+    for (intent, error) in [
+        (
+            intent(item("b7"), host("rename")),
+            IntentError::NotApplicable,
+        ),
+        // Disabled is said first, as without a set.
+        (intent(item("b7"), host("trash")), IntentError::Disabled),
+        (intent(item("c3"), host("rename")), IntentError::UnknownItem),
+        (
+            intent(item("b7"), host("open")),
+            IntentError::UnknownCommand,
+        ),
+    ] {
+        assert_eq!(
+            document.check_command_intent(&intent),
+            Err(error),
+            "{intent:?}"
+        );
+    }
+    // Enabled, the command is still refused outside the set.
+    let enabled = files(Vec::new())
+        .with_item_commands(
+            "files",
+            vec![command("rename", None), command("trash", None)],
+        )
+        .unwrap()
+        .with_item_command_set("files", "a1", &["rename"])
+        .unwrap();
+    assert_eq!(
+        enabled.check_command_intent(&intent(item("a1"), host("trash"))),
+        Err(IntentError::NotApplicable)
+    );
+    assert_eq!(
+        enabled.check_command_intent(&intent(item("b7"), host("trash"))),
+        Ok(())
+    );
+    // Standard and widget-targeted commands have no set.
+    for intent in [
+        intent(item("b7"), CommandName::Standard(StandardCommand::Copy)),
+        intent(
+            CommandTarget::Widget,
+            CommandName::Standard(StandardCommand::Paste),
+        ),
+    ] {
+        assert_eq!(document.check_command_intent(&intent), Ok(()), "{intent:?}");
+    }
+    assert_eq!(
+        document.check_command_intent(&intent(CommandTarget::Widget, host("rename"))),
+        Err(IntentError::UnsupportedTarget)
     );
 }

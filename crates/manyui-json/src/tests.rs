@@ -1866,7 +1866,12 @@ mod commands {
     fn a_document_without_marks_encodes_as_before() {
         for document in [everything(), console(), secret_screen(), folder()] {
             let json = encode(&document).unwrap();
-            for member in ["item_commands", "\"shortcuts\"", "standard_commands"] {
+            for member in [
+                "item_commands",
+                "\"shortcuts\"",
+                "standard_commands",
+                "item_command_sets",
+            ] {
                 assert!(!json.contains(member), "{json}");
             }
             assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
@@ -1880,6 +1885,148 @@ mod commands {
             encode(&document).unwrap(),
             r#"{"version":"manyui-document/1","screen_id":"s","title":"Files","root":{"type":"text","id":"t","text":"Ready"}}"#
         );
+    }
+
+    /// The marked folder where `a1` takes only rename, `b7` no command, and
+    /// the tiles' `a1` only open, the tiles' sets last.
+    fn restricted() -> Document {
+        marked()
+            .with_item_command_set("files", "a1", &["rename"])
+            .unwrap()
+            .with_item_command_set("files", "b7", &[])
+            .unwrap()
+            .with_item_command_set("map", "a1", &["open"])
+            .unwrap()
+    }
+
+    fn restricted_value() -> Value {
+        serde_json::from_str(&encode(&restricted()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn command_sets_round_trip_and_match_the_schema() {
+        let document = restricted();
+        let json = encode(&document).unwrap();
+        assert_eq!(decode(&json).unwrap(), document);
+        assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            value["item_command_sets"],
+            json!({"files": {"a1": ["rename"], "b7": []}, "map": {"a1": ["open"]}})
+        );
+        // The empty list is written: it means that no command applies.
+        assert!(json.contains(r#""b7":[]"#), "{json}");
+        // The new member comes last, and the other marks are as before.
+        let at = |member: &str| json.find(member).unwrap();
+        assert!(at(r#""standard_commands":"#) < at(r#""item_command_sets":"#));
+        assert!(json.ends_with(r#""map":{"a1":["open"]}}}"#), "{json}");
+        let before: Value = serde_json::from_str(&encode(&marked()).unwrap()).unwrap();
+        for member in ["item_commands", "shortcuts", "standard_commands"] {
+            assert_eq!(value[member], before[member]);
+        }
+        assert!(schema_errors(&value).is_empty(), "{json}");
+        // Without sets, the marked folder has no such member.
+        assert!(!encode(&marked()).unwrap().contains("item_command_sets"));
+    }
+
+    #[test]
+    fn command_sets_keep_their_order() {
+        let document = marked()
+            .with_item_command_set("map", "a1", &[])
+            .unwrap()
+            .with_item_command_set("files", "b7", &["trash", "rename"])
+            .unwrap()
+            .with_item_command_set("files", "a1", &[])
+            .unwrap();
+        let json = encode(&document).unwrap();
+        let sets = &json[json.find(r#""item_command_sets":"#).unwrap()..];
+        assert_eq!(
+            sets,
+            r#""item_command_sets":{"map":{"a1":[]},"files":{"b7":["trash","rename"],"a1":[]}}}"#
+        );
+        assert_eq!(decode(&json).unwrap(), document);
+        assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+    }
+
+    #[test]
+    fn empty_or_malformed_command_sets_are_refused_by_shape() {
+        let mut cases = Vec::new();
+        for sets in [
+            json!({}),
+            json!({"files": {}}),
+            json!({"files": {"a1": null}}),
+            json!({"files": {"a1": [1]}}),
+            json!({"files": {"a1": "rename"}}),
+            json!({"files": ["rename"]}),
+            json!(["files"]),
+        ] {
+            let mut value = restricted_value();
+            value["item_command_sets"] = sets;
+            cases.push(value);
+        }
+        for value in cases {
+            assert_eq!(refused(&value).code(), "json.shape", "{value}");
+            assert!(!schema_errors(&value).is_empty(), "{value}");
+        }
+    }
+
+    #[test]
+    fn invalid_command_sets_are_refused_with_their_code() {
+        let mut cases: Vec<(Value, &str, &str)> = Vec::new();
+        let mut value = restricted_value();
+        value["item_command_sets"]["quit"] = json!({"a1": []});
+        cases.push((value, "command.widget", "quit"));
+        let mut value = restricted_value();
+        value["item_command_sets"]["files"]["c3"] = json!([]);
+        cases.push((value, "command.item", "files"));
+        // The tiles' command is not the table's.
+        let mut value = restricted_value();
+        value["item_command_sets"]["files"]["a1"] = json!(["open"]);
+        cases.push((value, "command.unknown", "files"));
+        let mut value = restricted_value();
+        value["item_command_sets"]["map"]["a1"] = json!(["open", "open"]);
+        cases.push((value, "command.set-duplicate", "map"));
+        // A set without the widget's commands.
+        let mut value = restricted_value();
+        value["item_commands"]
+            .as_object_mut()
+            .unwrap()
+            .remove("map");
+        cases.push((value, "command.unknown", "map"));
+        for (value, code, widget) in cases {
+            assert_eq!(
+                code_and_widget(&value),
+                (code, Some(widget.to_owned())),
+                "{value}"
+            );
+        }
+        // The schema sees a command named twice, not an unknown one.
+        let mut value = restricted_value();
+        value["item_command_sets"]["map"]["a1"] = json!(["open", "open"]);
+        assert!(!schema_errors(&value).is_empty());
+        let mut value = restricted_value();
+        value["item_command_sets"]["files"]["a1"] = json!(["open"]);
+        assert!(schema_errors(&value).is_empty());
+    }
+
+    #[test]
+    fn a_repeated_set_is_refused_not_dropped() {
+        let json = encode(&restricted()).unwrap();
+        for (member, extra, widget) in [
+            // The same item twice in one widget.
+            (r#""files":{"#, r#""b7":["rename"],"#, "files"),
+            // The same widget twice.
+            (r#""item_command_sets":{"#, r#""map":{"a1":[]},"#, "map"),
+        ] {
+            assert!(json.contains(member), "{json}");
+            let repeated = json.replacen(member, &format!("{member}{extra}"), 1);
+            let error = decode(&repeated).unwrap_err();
+            assert_eq!(
+                (error.code(), error.widget_id()),
+                ("command.set-repeated", Some(widget)),
+                "{repeated}"
+            );
+        }
     }
 
     #[test]
@@ -2055,10 +2202,14 @@ mod commands {
         let mut standard = value.clone();
         standard["standard_commands"] = json!({"files": [{"command": "copy", "enabled": true}]});
         assert_eq!(refused(&standard).code(), "command.secret-entry");
-        let mut shortcuts = value;
+        let mut shortcuts = value.clone();
         shortcuts["shortcuts"] = json!({"quit": {"key": "f1"}});
         assert_eq!(refused(&shortcuts).code(), "shortcut.secret-entry");
-        for value in [commands, standard, shortcuts] {
+        // Even an empty set, which names no command.
+        let mut sets = value;
+        sets["item_command_sets"] = json!({"files": {"a1": []}});
+        assert_eq!(refused(&sets).code(), "command.secret-entry");
+        for value in [commands, standard, shortcuts, sets] {
             assert!(schema_errors(&value).is_empty(), "{value}");
         }
     }
@@ -2068,6 +2219,11 @@ mod commands {
         let schema: Value = serde_json::from_str(SCHEMA).unwrap();
         assert_eq!(
             schema["properties"]["item_commands"]["additionalProperties"]["maxItems"],
+            json!(MAX_ITEM_COMMANDS)
+        );
+        let sets = &schema["properties"]["item_command_sets"]["additionalProperties"];
+        assert_eq!(
+            sets["additionalProperties"]["maxItems"],
             json!(MAX_ITEM_COMMANDS)
         );
     }
@@ -2226,5 +2382,41 @@ mod commands {
             check(&paste),
             Err(manyui_core::IntentError::StandardNotDeclared)
         );
+    }
+
+    #[test]
+    fn a_decoded_command_outside_the_items_set_is_not_applicable() {
+        let document = decode(&encode(&restricted()).unwrap()).unwrap();
+        let check = |item: &str, name: &str| {
+            let event = command(
+                CommandTarget::Item(item.into()),
+                CommandName::Host(name.into()),
+            );
+            match decode_event(&encode_event(&event).unwrap()).unwrap() {
+                Event::Command(intent) => document.check_command_intent(&intent),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(check("a1", "rename"), Ok(()));
+        assert_eq!(
+            check("a1", "trash"),
+            Err(manyui_core::IntentError::NotApplicable)
+        );
+        assert_eq!(
+            check("b7", "rename"),
+            Err(manyui_core::IntentError::NotApplicable)
+        );
+        // Without the sets, every command applies to every item.
+        let document = marked();
+        for item in ["a1", "b7"] {
+            let intent = CommandIntent {
+                screen_id: "folder".into(),
+                revision: Some(4),
+                widget: "files".into(),
+                target: CommandTarget::Item(item.into()),
+                command: CommandName::Host("trash".into()),
+            };
+            assert_eq!(document.check_command_intent(&intent), Ok(()));
+        }
     }
 }
