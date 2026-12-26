@@ -1718,7 +1718,10 @@ fn requires_full_view_is_written_in_the_template() {
 
 #[test]
 fn requires_full_view_is_never_a_parameter() {
-    let source = minimal(&format!("requires_full_view = {{ param = \"full\" }}\n{}", root()));
+    let source = minimal(&format!(
+        "requires_full_view = {{ param = \"full\" }}\n{}",
+        root()
+    ));
     assert_eq!(
         refused(&source),
         TemplateError::MarkParameter {
