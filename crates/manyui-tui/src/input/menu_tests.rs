@@ -449,6 +449,32 @@ fn no_menu_on_a_secret_screen_or_with_a_slot() {
     assert_eq!(c.menu_target(), None);
 }
 
+/// MUI-068 MK-12, MK-19: an entry's hint goes through the check that
+/// routes its key: Shift+B, which Caps Lock makes `b`, the TUI's Page Up,
+/// has none and never acts, and Shift+R keeps its own.
+#[test]
+fn a_shift_scroll_letter_has_no_hint_in_the_menu() {
+    let commands = vec![
+        command_on("back", Some(letter('b').with_shift())),
+        command_on("refresh", Some(letter('r').with_shift())),
+    ];
+    let doc = plain_files()
+        .with_item_commands("files", commands)
+        .unwrap();
+    for input in [KeyInput::Legacy, KeyInput::LegacyXterm] {
+        let mut c = opened(&doc);
+        c.set_key_input(input);
+        let text = draw(&mut c, &doc);
+        let row = |needle: &str| text.lines().nth(line_of(&text, needle)).unwrap();
+        assert!(!row("> BACK").contains("Shift+B"), "{text}");
+        assert!(row("REFRESH").contains("Shift+R"), "{text}");
+        assert!(!c.receivable(&letter('b').with_shift()));
+        key(&mut c, &doc, DocumentKey::Cancel);
+        let shift_b = DocumentKey::Shortcut(letter('b').with_shift());
+        assert_eq!(key(&mut c, &doc, shift_b), Outcome::Continue);
+    }
+}
+
 /// MUI-068 CM-07: a menu whose entries are all disabled opens, and Enter
 /// chooses nothing.
 #[test]
