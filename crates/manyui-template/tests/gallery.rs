@@ -13,21 +13,13 @@
 //! - `<name>.<variant>.values.toml`, optional, holds other sample values
 //!   for the same template, with a `# description:` line of its own.
 //!
-//! A value is converted by the type of its parameter
-//! ([`Template::parameters`]): a TOML string fills a text, an integer an
-//! integer, a boolean a boolean; for a widget, a list of widgets or a
-//! structured member, any TOML value becomes the JSON value of the same
-//! shape (TOML has no null, and its dates have no place in a document).
-//! The inline table `{ absent = true }` stands for an absent value, of an
-//! optional text, integer or member.
+//! The values are read with [`Values::from_toml`] (TP-15), as the
+//! playground reads them: `{ absent = true }` stands for an absent value.
 
-use std::collections::BTreeSet;
 use std::fs;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
-use manyui_template::{ParamType, Template, Values};
-use serde_json::Value as Json;
+use manyui_template::{Template, TemplateError, Values};
 
 const GALLERY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/gallery");
 const VALUES: &str = ".values.toml";
@@ -76,88 +68,6 @@ fn has_description(source: &str) -> bool {
         })
 }
 
-/// A TOML value as the JSON value of the same shape.
-fn to_json(value: &toml::Value, file: &str, name: &str) -> Json {
-    match value {
-        toml::Value::String(text) => Json::String(text.clone()),
-        toml::Value::Integer(number) => Json::from(*number),
-        toml::Value::Float(number) => serde_json::Number::from_f64(*number)
-            .map(Json::Number)
-            .unwrap_or_else(|| panic!("{file}: `{name}` holds {number}, not a JSON number")),
-        toml::Value::Boolean(flag) => Json::Bool(*flag),
-        toml::Value::Array(items) => {
-            Json::Array(items.iter().map(|item| to_json(item, file, name)).collect())
-        }
-        toml::Value::Table(table) => Json::Object(
-            table
-                .iter()
-                .map(|(key, item)| (key.clone(), to_json(item, file, name)))
-                .collect(),
-        ),
-        toml::Value::Datetime(_) => {
-            panic!("{file}: `{name}` holds a date, which has no JSON shape")
-        }
-    }
-}
-
-/// Whether `value` is the absent marker, `{ absent = true }`.
-fn is_absent(value: &toml::Value) -> bool {
-    value.as_table().is_some_and(|table| {
-        table.len() == 1 && table.get("absent").and_then(toml::Value::as_bool) == Some(true)
-    })
-}
-
-/// Values for `template` from the TOML table `source`, read from `file`:
-/// each key given once, by its parameter's type. Panics, naming the file
-/// and the parameter, on a missing, extra or ill-typed value.
-fn values_from_toml(template: &Template, source: &str, file: &str) -> Values {
-    let table: toml::Table =
-        toml::from_str(source).unwrap_or_else(|error| panic!("{file}: {error}"));
-    let declared: BTreeSet<&str> = template.parameters().map(|(name, _)| name).collect();
-    let given: BTreeSet<&str> = table.keys().map(String::as_str).collect();
-    let missing: Vec<&str> = declared.difference(&given).copied().collect();
-    let extra: Vec<&str> = given.difference(&declared).copied().collect();
-    assert!(missing.is_empty(), "{file}: no value for {missing:?}");
-    assert!(
-        extra.is_empty(),
-        "{file}: values for no parameter: {extra:?}"
-    );
-
-    let mut values = Values::new();
-    for (name, ty) in template.parameters() {
-        let value = &table[name];
-        if is_absent(value) {
-            values = values.absent(name);
-            continue;
-        }
-        values = match ty {
-            ParamType::Text | ParamType::OptionalText => {
-                let text = value
-                    .as_str()
-                    .unwrap_or_else(|| panic!("{file}: `{name}` is {ty}, not {value}"));
-                values.text(name, text)
-            }
-            ParamType::Integer | ParamType::OptionalInteger => {
-                let number = value
-                    .as_integer()
-                    .and_then(|number| u64::try_from(number).ok())
-                    .unwrap_or_else(|| panic!("{file}: `{name}` is {ty}, not {value}"));
-                values.integer(name, number)
-            }
-            ParamType::Boolean => {
-                let flag = value
-                    .as_bool()
-                    .unwrap_or_else(|| panic!("{file}: `{name}` is {ty}, not {value}"));
-                values.boolean(name, flag)
-            }
-            // A widget, a list of widgets, a structured member, and any
-            // type a later version adds: its JSON shape.
-            _ => values.json(name, to_json(value, file, name)),
-        };
-    }
-    values
-}
-
 #[test]
 fn every_gallery_template_fills_with_its_sample_values() {
     let files = gallery_files();
@@ -197,7 +107,8 @@ fn every_gallery_template_fills_with_its_sample_values() {
                     "{sample}: a variant needs a `# description:` line"
                 );
             }
-            let values = values_from_toml(&template, &source, sample);
+            let values = Values::from_toml(&template, &source)
+                .unwrap_or_else(|error| panic!("{sample}: {error}"));
             if let Err(error) = template.fill(&values) {
                 panic!("{file} filled with {sample}: {error}");
             }
@@ -229,29 +140,23 @@ fn every_gallery_file_is_a_template_or_its_values() {
 #[test]
 fn the_values_reader_refuses_missing_and_extra_parameters() {
     let template = Template::load(
-        "format = \"manyui-template/1\"\nscreen_id = \"s\"\ntitle = { param = \"title\" }\n\
-         \n[[widget]]\ntype = \"group\"\nid = \"main\"\nlabel = \"\"\n",
+        "format = \"manyui-template/1\"\nscreen_id = \"s\"\ntitle = { param = \"title\" }\n\n\
+         [[widget]]\ntype = \"group\"\nid = \"main\"\nlabel = \"\"\n",
     )
     .expect("loads");
-    // Refused for the reason named, not for any panic.
-    let reason = |source: &str, file: &str| -> String {
-        let payload = catch_unwind(AssertUnwindSafe(|| {
-            values_from_toml(&template, source, file);
-        }))
-        .expect_err("refused");
-        match payload.downcast::<String>() {
-            Ok(message) => *message,
-            Err(payload) => payload
-                .downcast::<&str>()
-                .map(|message| (*message).to_owned())
-                .unwrap_or_default(),
-        }
+    let missing = |name: &str| TemplateError::MissingParameter {
+        name: name.to_owned(),
     };
-    assert_eq!(reason("", "missing"), "missing: no value for [\"title\"]");
     assert_eq!(
-        reason("title = \"T\"\nother = 1\n", "extra"),
-        "extra: values for no parameter: [\"other\"]"
+        Values::from_toml(&template, "").unwrap_err(),
+        missing("title")
     );
-    let given = values_from_toml(&template, "title = \"T\"\n", "given");
-    assert!(template.fill(&given).is_ok());
+    assert_eq!(
+        Values::from_toml(&template, "title = \"T\"\nother = 1\n").unwrap_err(),
+        TemplateError::UnknownParameter {
+            name: "other".to_owned()
+        }
+    );
+    let given = Values::from_toml(&template, "title = \"T\"\n").expect("reads");
+    let _filled = template.fill(&given).expect("filled");
 }
