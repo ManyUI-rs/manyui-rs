@@ -4,15 +4,19 @@
 //! by [`manyui_cli::bidi`], its controls escaped and the field isolated,
 //! rows are laid out and wrapped in logical order, then each drawn line is
 //! reordered to visual order, its bidirectional formatting characters left
-//! out once applied. A private view keeps its text as before and refuses
-//! controls and bidirectional formatting characters (UT-15).
+//! out once applied. In a right-to-left document, each line is reordered
+//! as a right-to-left paragraph and drawn against the right edge, so that
+//! the layout is mirrored (UT-20). A private view keeps its text as before
+//! and refuses controls and bidirectional formatting characters (UT-15).
 use std::borrow::Cow;
 use std::fmt::Write;
 use std::ops::Range;
 
 use crate::RenderError;
 use manyui_cli::bidi;
-use manyui_core::{Document, Entry, Exposed, FieldValue, Labels, LinkTarget, PrivateView, Widget};
+use manyui_core::{
+    Direction, Document, Entry, Exposed, FieldValue, Labels, LinkTarget, PrivateView, Widget,
+};
 use ratatui::style::{Color, Modifier, Style};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -338,6 +342,20 @@ impl<'d> Shown<'d> {
         self.document.is_some()
     }
 
+    /// The direction each drawn line takes as a paragraph: the document's
+    /// base direction for public text, left to right in a private view.
+    fn base(&self) -> Direction {
+        self.document
+            .map_or(Direction::Ltr, |document| document.base_direction())
+    }
+
+    /// Public text of a right-to-left document: each line is reordered as
+    /// a right-to-left paragraph and drawn against the right edge, so that
+    /// the layout is mirrored (UT-20).
+    pub(crate) fn rtl(&self) -> bool {
+        self.base() == Direction::Rtl
+    }
+
     /// Whether the host marks widget `id` literal (UT-13).
     pub(crate) fn literal(&self, id: &str) -> bool {
         self.document
@@ -399,15 +417,16 @@ impl<'d> Shown<'d> {
     }
 
     /// The line `range` of `text`, a row's text, as drawn: in visual order,
-    /// or in logical order for a terminal that reorders (UT-31), without
-    /// bidirectional formatting characters; borrowed in a private view.
+    /// a paragraph of the document's direction, or in logical order for a
+    /// terminal that reorders (UT-31), without bidirectional formatting
+    /// characters; borrowed in a private view.
     pub(crate) fn drawn<'t>(&self, text: &'t str, range: Range<usize>) -> Cow<'t, str> {
         if !self.public() {
             Cow::Borrowed(&text[range])
         } else if self.terminal_bidi {
             bidi::logical(&text[range])
         } else {
-            bidi::visual_slice(text, range)
+            bidi::visual_slice_in(text, range, self.base())
         }
     }
 
@@ -439,7 +458,7 @@ impl<'d> Shown<'d> {
             }
             return (Cow::Owned(drawn), found.filter(|_| inside));
         }
-        let (drawn, map) = bidi::visual_map(text, range);
+        let (drawn, map) = bidi::visual_map_in(text, range, self.base());
         let found = map
             .iter()
             .find(|(logical, _)| *logical == at)
@@ -904,7 +923,7 @@ pub(crate) fn shown_rows<'a>(
                     "{indent}{} ({}){}",
                     field(label),
                     labels.untrusted,
-                    labels.separator.trim_end()
+                    bidi::trim_end(labels.separator)
                 )),
                 choice: None,
                 item: None,

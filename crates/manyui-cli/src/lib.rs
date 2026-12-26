@@ -3,8 +3,11 @@
 //! Public text holds any character (MUI-057). Each text field is printed
 //! with its controls escaped (`<U+0007>`), as its own bidirectional
 //! isolate, in visual order ([`bidi`]); literal and untrusted text shows
-//! its formatting characters escaped too. A private view keeps the rules of
-//! MUI-043: its text is refused if it is not a printable line (UT-15).
+//! its formatting characters escaped too. A right-to-left document is
+//! mirrored (UT-20): each line is a right-to-left paragraph, so that its
+//! start (a marker, a label) is on the right. A private view keeps the
+//! rules of MUI-043: its text is refused if it is not a printable line
+//! (UT-15).
 use std::borrow::Cow;
 use std::io::Write;
 
@@ -12,6 +15,7 @@ use manyui_core::{
     Direction, Document, Exposed, FieldValue, FilterOption, Labels, LinkTarget, OnScreen,
     PrivateView, Screen, Select, Widget,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 pub mod bidi;
 
@@ -100,7 +104,10 @@ pub struct LineOptions<'a> {
     /// (numbered layout only).
     pub focused_choice: Option<&'a str>,
     /// Terminal width for a QR code in a private view; `None` or too narrow
-    /// writes its public fallback instead.
+    /// writes its public fallback instead. In a right-to-left document
+    /// printed in visual order, also the width each line is right-aligned
+    /// to, with spaces before it (UT-20); `None`, as for a pipe, leaves
+    /// lines unpadded, still in right-to-left order.
     pub columns: Option<usize>,
     /// When set, a line of paragraph text (text, muted text, warnings) in the
     /// body that reads like a numbered choice is replaced by this public
@@ -118,8 +125,10 @@ pub struct LineOptions<'a> {
     /// UT-31), for one that applies the bidirectional algorithm itself:
     /// lines are written in logical order, each field still in its own
     /// isolate, with the isolates and embeddings it holds written as they
-    /// are, balanced. Off by default: lines are written in visual order,
-    /// without any bidirectional formatting character.
+    /// are, balanced. In a right-to-left document, each line starts with
+    /// U+200F RIGHT-TO-LEFT MARK, so that the terminal takes it as a
+    /// right-to-left paragraph (UT-20). Off by default: lines are written in
+    /// visual order, without any bidirectional formatting character.
     pub terminal_bidi: bool,
 }
 
@@ -242,6 +251,9 @@ fn width(text: &str) -> usize {
         .count()
 }
 
+/// U+200F RIGHT-TO-LEFT MARK.
+const RLM: char = '\u{200F}';
+
 /// How the text of a document is printed (MUI-057).
 #[derive(Clone, Copy)]
 struct Printer {
@@ -251,6 +263,10 @@ struct Printer {
     public: bool,
     base: Direction,
     terminal_bidi: bool,
+    /// Public text of a right-to-left document: fields are kept in logical
+    /// order and each line is mirrored whole once laid out
+    /// ([`Printer::mirrored`], UT-20).
+    rtl: bool,
 }
 
 impl Printer {
@@ -277,7 +293,7 @@ impl Printer {
             escapes: false,
         };
         Ok(match bidi::prepare(text, field) {
-            prepared if self.terminal_bidi => prepared,
+            prepared if self.terminal_bidi || self.rtl => prepared,
             Cow::Borrowed(prepared) => bidi::visual(prepared),
             Cow::Owned(prepared) => Cow::Owned(bidi::visual(&prepared).into_owned()),
         })
@@ -314,9 +330,58 @@ impl Printer {
     }
 
     /// Whether a printed line reads like a numbered choice, as written or,
-    /// for a terminal that reorders it, as it may then be shown.
+    /// for a terminal that reorders it, as it may then be shown. A line of
+    /// a right-to-left document, in logical order here, is also read as it
+    /// is mirrored: its logical start is the one a reader sees first, on
+    /// the right, and its visual order is checked as well.
     fn reads_like_choice(&self, line: &str) -> bool {
-        looks_like_choice(line) || (self.terminal_bidi && looks_like_choice(&bidi::visual(line)))
+        looks_like_choice(line)
+            || (self.terminal_bidi && looks_like_choice(&bidi::visual(line)))
+            || (self.rtl && looks_like_choice(&bidi::visual_in(line, Direction::Rtl)))
+    }
+
+    /// A line of a right-to-left document, laid out in logical order, as
+    /// printed (UT-20).
+    ///
+    /// In visual order, it is reordered as a right-to-left paragraph, its
+    /// logical start on the right, then right-aligned to `columns` with
+    /// spaces before it when the width is known; a pipe, without one, gets
+    /// the line unpadded.
+    ///
+    /// In logical order, for a terminal that reorders, it starts with a
+    /// right-to-left mark (U+200F). The terminal finds a paragraph's
+    /// direction by its first strong character outside isolates (UAX #9 P2
+    /// and P3); without the mark, a line made of isolated fields has none
+    /// and is taken as left to right, its label on the left. The mark is
+    /// preferred to a terminal escape that sets the paragraph's direction,
+    /// such as ECMA-48 SCP (`CSI 2 SP k`), which the proposal for BiDi in
+    /// terminal emulators uses: line mode writes text, never a control
+    /// sequence, often to a pipe or a log where an escape would be noise,
+    /// and few terminals implement it; the mark is a character every
+    /// UAX #9 implementation reads, it stays with the line when copied, and
+    /// takes no column.
+    fn mirrored(&self, line: &str, columns: Option<usize>) -> String {
+        if line.is_empty() {
+            return String::new();
+        }
+        if self.terminal_bidi {
+            let mut out = String::with_capacity(line.len() + RLM.len_utf8());
+            out.push(RLM);
+            out.push_str(line);
+            return out;
+        }
+        let drawn = bidi::visual_in(line, Direction::Rtl);
+        // Each grapheme cluster takes one column, as in a table's cells; a
+        // wide character makes the line one column shorter than padded.
+        let used = drawn.graphemes(true).count();
+        match columns {
+            Some(columns) if used < columns => {
+                let mut out = " ".repeat(columns - used);
+                out.push_str(&drawn);
+                out
+            }
+            _ => drawn.into_owned(),
+        }
     }
 }
 
@@ -367,13 +432,15 @@ fn lay_out<'v>(
         public: view.is_none(),
         base: document.base_direction(),
         terminal_bidi: options.terminal_bidi,
+        rtl: view.is_none() && document.base_direction() == Direction::Rtl,
     };
     // The separator joins every label to its value, through the shared
     // text functions too (MUI-049). It is a field of its own, isolated in
     // the document's direction like any field without a strong character
     // (UT-05), never forced into an LRI: in a right-to-left document, an
     // RLI keeps `": "` reading right to left, the colon against the label
-    // and the space before the value, so that "label: value" reads right.
+    // and the space before the value, so that "label: value" reads right,
+    // the label on the right once the line is mirrored (UT-20).
     let separator = printer.text(labels.separator, false)?;
     // The labels the shared text functions take, as printed.
     let printed = bidi::LabelTexts::new(labels, |text| printer.label(text));
@@ -710,7 +777,7 @@ fn lay_out<'v>(
                         "{indent}{} ({}){}",
                         text(label)?,
                         printer.text(labels.untrusted, false)?,
-                        separator.trim_end()
+                        bidi::trim_end(&separator)
                     ),
                     false,
                     &mut lines,
@@ -781,6 +848,15 @@ fn lay_out<'v>(
         });
         if ambiguous {
             return Err(DocumentRenderError::AmbiguousChoice.into());
+        }
+    }
+    // A right-to-left document is mirrored line by line (UT-20), once every
+    // line is laid out and checked in logical order.
+    if printer.rtl {
+        for line in &mut lines {
+            if let Out::Line { text, .. } = line {
+                *text = printer.mirrored(text, options.columns);
+            }
         }
     }
     Ok(lines)
@@ -2095,9 +2171,160 @@ mod tests {
             terminal_bidi: true,
             ..LineOptions::default()
         };
+        // Each line starts with a right-to-left mark, so that the terminal
+        // takes it as a right-to-left paragraph, the label on the right
+        // (UT-20); a left-to-right value is in an LRI (UT-10).
         assert_eq!(
             render_document_lines(&field, &Labels::english(), &options).unwrap(),
-            format!("T\n\u{2067}{HEBREW}\u{2069}\u{2067}: \u{2069}sda\n")
+            format!(
+                "\u{200F}\u{2066}T\u{2069}\n\
+                 \u{200F}\u{2067}{HEBREW}\u{2069}\u{2067}: \u{2069}\u{2066}sda\u{2069}\n"
+            )
+        );
+        // In visual order, the value on the left of the separator.
+        assert_eq!(
+            render_document(&field).unwrap(),
+            format!("T\nsda :{}\n", reversed(HEBREW))
+        );
+    }
+
+    /// The playground's right-to-left example (MUI-067): a settings screen
+    /// in Arabic.
+    const TITLE: &str = "\u{627}\u{644}\u{625}\u{639}\u{62F}\u{627}\u{62F}\u{627}\u{62A}";
+    const INTRO: &str = "\u{627}\u{62E}\u{62A}\u{631} \u{644}\u{63A}\u{629} \
+                         \u{627}\u{644}\u{648}\u{627}\u{62C}\u{647}\u{629}.";
+    const ARABIC: &str = "\u{627}\u{644}\u{639}\u{631}\u{628}\u{64A}\u{629}";
+    const VERSION: &str = "\u{627}\u{644}\u{625}\u{635}\u{62F}\u{627}\u{631}";
+    const DEVICE: &str = "\u{627}\u{633}\u{645} \u{627}\u{644}\u{62C}\u{647}\u{627}\u{632}";
+
+    fn settings() -> Document {
+        let choice = |id: &str, label: &str| {
+            Widget::Choice(Choice {
+                id: id.into(),
+                label: label.into(),
+                enabled: true,
+            })
+        };
+        let field = |id: &str, label: &str, value: &str| Widget::Field {
+            id: id.into(),
+            label: label.into(),
+            value: FieldValue::Known(value.into()),
+        };
+        Document::new(
+            "language".into(),
+            TITLE.into(),
+            Widget::Group {
+                id: "main".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Text {
+                        id: "intro".into(),
+                        text: INTRO.into(),
+                    },
+                    choice("arabic", ARABIC),
+                    choice("english", "English"),
+                    field("version", VERSION, "1.2.0"),
+                    field("device", DEVICE, "node-a"),
+                ],
+            },
+        )
+        .unwrap()
+        .with_dir(Direction::Rtl)
+        .with_ok()
+        .with_back()
+    }
+
+    #[test]
+    fn a_right_to_left_document_is_mirrored_in_visual_order() {
+        // Each line a right-to-left paragraph (UT-20): its start on the
+        // right, a label right of its value, a marker right of its label.
+        let lines = [
+            reversed(TITLE),
+            reversed(INTRO),
+            format!("(arabic) {} -", reversed(ARABIC)),
+            "(english) English -".to_owned(),
+            format!("1.2.0 :{}", reversed(VERSION)),
+            format!("node-a :{}", reversed(DEVICE)),
+        ];
+        let expected: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        assert_eq!(render_document(&settings()).unwrap(), expected);
+        // Right-aligned when the width is known.
+        let options = LineOptions {
+            columns: Some(40),
+            ..LineOptions::default()
+        };
+        let padded: String = lines.iter().map(|line| format!("{line:>40}\n")).collect();
+        assert_eq!(
+            render_document_lines(&settings(), &Labels::english(), &options).unwrap(),
+            padded
+        );
+        // Numbered: the number and the focus marker on the right, mirrored.
+        let options = LineOptions {
+            numbered: true,
+            focused_choice: Some("arabic"),
+            ..LineOptions::default()
+        };
+        let text = render_document_lines(&settings(), &Labels::english(), &options).unwrap();
+        let text: Vec<&str> = text.lines().collect();
+        assert_eq!(text[2], format!("{} (1 <", reversed(ARABIC)));
+        assert_eq!(text[3], "English (2  ");
+        // A typed number still names the same choice: input is not mirrored.
+        assert_eq!(
+            parse(&settings().choice_screen(), &["arabic".into()]),
+            Ok(Input::Select(Select {
+                screen_id: "language".into(),
+                choice_id: "arabic".into()
+            }))
+        );
+    }
+
+    #[test]
+    fn a_right_to_left_document_starts_each_logical_line_with_a_mark() {
+        let options = LineOptions {
+            terminal_bidi: true,
+            ..LineOptions::default()
+        };
+        let text = render_document_lines(&settings(), &Labels::english(), &options).unwrap();
+        assert_eq!(
+            text,
+            format!(
+                "\u{200F}\u{2067}{TITLE}\u{2069}\n\
+                 \u{200F}\u{2067}{INTRO}\u{2069}\n\
+                 \u{200F}- \u{2067}{ARABIC}\u{2069} (\u{2066}arabic\u{2069})\n\
+                 \u{200F}- \u{2066}English\u{2069} (\u{2066}english\u{2069})\n\
+                 \u{200F}\u{2067}{VERSION}\u{2069}\u{2067}: \u{2069}\u{2067}1.2.0\u{2069}\n\
+                 \u{200F}\u{2067}{DEVICE}\u{2069}\u{2067}: \u{2069}\u{2066}node-a\u{2069}\n"
+            )
+        );
+        // Every isolate is closed on its own line.
+        for line in text.lines() {
+            assert!(bidi::reopen(line).is_empty(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_right_to_left_table_is_mirrored_and_right_aligned() {
+        let rows = vec![table_row("a", "alpha", "1 KiB")];
+        let document = one(table(rows, None)).with_dir(Direction::Rtl);
+        let options = LineOptions {
+            columns: Some(20),
+            ..LineOptions::default()
+        };
+        // Columns aligned at the start go right, the sizes, aligned at
+        // the end, left; the row number on the right.
+        assert_eq!(
+            render_document_lines(&document, &Labels::english(), &options).unwrap(),
+            format!("{:>20}\n    v Size   Name   \n    1 KiB   alpha (1\n", "T")
+        );
+        // A choice-like line is still refused, read from the right.
+        let fake = one(Widget::Text {
+            id: "t".into(),
+            text: "2) Proceed".into(),
+        })
+        .with_dir(Direction::Rtl);
+        assert_eq!(
+            render_document_lines(&fake, &Labels::english(), &numbered()),
+            Err(DocumentRenderError::AmbiguousChoice)
         );
     }
 

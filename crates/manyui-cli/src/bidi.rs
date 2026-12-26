@@ -18,16 +18,22 @@
 //!    UT-10), with the isolates it leaves open closed at its end and any
 //!    PDI that closes nothing of its own dropped (UT-11). Each escape is an
 //!    isolate of its own, so that `<U+0007>` reads the same in a
-//!    right-to-left field. Text that is left to right and holds no
-//!    bidirectional formatting character needs no isolate: it comes back
-//!    as the escape functions give it, borrowed when nothing is escaped.
+//!    right-to-left field. On a left-to-right screen, text that is left to
+//!    right and holds no bidirectional formatting character needs no
+//!    isolate: it comes back as the escape functions give it, borrowed
+//!    when nothing is escaped. On a right-to-left screen, such text is in
+//!    an LRI too, since a left-to-right run in a right-to-left line would
+//!    otherwise join the next one across the renderer's text (UT-10).
 //! 2. [`visual`], or [`visual_slice`] for one line of a wrapped text,
 //!    reorders a line made of such fields to visual order. Right-to-left
 //!    runs are reversed by grapheme cluster, so that a base keeps its
 //!    marks, and their brackets are mirrored (UAX #9 L3 and L4). Every
 //!    bidirectional formatting character is then left out: it has been
-//!    applied, and no terminal receives one raw. The line's own direction
-//!    is left to right in this stage; mirroring the layout is UT-20.
+//!    applied, and no terminal receives one raw. Each line is a paragraph
+//!    of the screen's base direction ([`visual_in`]): on a right-to-left
+//!    screen, its logical start is on the right, so that the layout is
+//!    mirrored (UT-20): a label stands right of its value, a marker right
+//!    of its text, and columns go from right to left.
 //!
 //! [`units`] keeps escapes and console placeholders whole, for cuts and
 //! wrapping (UT-21), and [`cut`] cuts between them in logical order.
@@ -243,11 +249,16 @@ pub fn prepare(text: &str, field: Field) -> Cow<'_, str> {
 /// (an escape's `<`, a placeholder's `[`), or the result's length when
 /// nothing is. A text entry's caret is drawn there.
 pub fn prepare_marked(text: &str, field: Field, mark: usize) -> (Cow<'_, str>, usize) {
-    let isolated = text.chars().any(|c| {
-        (right_to_left(c) && !console_escaped(c, &field))
-            || (placeholders(&field) && console_script(c).is_some())
-            || (!field.literal && is_bidi_control(c))
-    });
+    // Nothing to draw, nothing to isolate: an empty label stays empty.
+    if text.is_empty() {
+        return (Cow::Borrowed(text), mark);
+    }
+    let isolated = field.base == Direction::Rtl
+        || text.chars().any(|c| {
+            (right_to_left(c) && !console_escaped(c, &field))
+                || (placeholders(&field) && console_script(c).is_some())
+                || (!field.literal && is_bidi_control(c))
+        });
     let dirs = directions(text, &field);
     if !isolated && dirs.iter().all(|d| *d == Direction::Ltr) {
         if !text.chars().any(|c| escaped(c, &field)) {
@@ -447,10 +458,23 @@ fn needs_reordering(text: &str) -> bool {
 /// documentation). Each line is a paragraph, left to right. Borrowed when
 /// nothing needs reordering.
 pub fn visual(text: &str) -> Cow<'_, str> {
-    if !needs_reordering(text) {
+    visual_in(text, Direction::Ltr)
+}
+
+/// [`visual`] on a screen whose base direction is `base`: each line is a
+/// paragraph of that direction. Right to left, the line's logical start
+/// is drawn on the right and its end on the left, the renderer's own text
+/// between fields (a marker, a number, brackets) mirrored with it (UT-20).
+/// Left to right, the same as [`visual`]; right to left, always owned,
+/// since even text without a strong character is reordered.
+pub fn visual_in(text: &str, base: Direction) -> Cow<'_, str> {
+    if base == Direction::Ltr && !needs_reordering(text) {
         return Cow::Borrowed(text);
     }
-    let lines: Vec<String> = text.split('\n').map(|line| reordered(line).0).collect();
+    let lines: Vec<String> = text
+        .split('\n')
+        .map(|line| reordered(line, base).0)
+        .collect();
     Cow::Owned(lines.join("\n"))
 }
 
@@ -459,22 +483,38 @@ pub fn visual(text: &str) -> Cow<'_, str> {
 /// it on its own line of `text`, so that a field wrapped over several
 /// lines keeps its direction on each.
 pub fn visual_slice(text: &str, range: Range<usize>) -> Cow<'_, str> {
+    visual_slice_in(text, range, Direction::Ltr)
+}
+
+/// [`visual_slice`], the line a paragraph of direction `base`
+/// ([`visual_in`]).
+pub fn visual_slice_in(text: &str, range: Range<usize>, base: Direction) -> Cow<'_, str> {
     let line = &text[range.clone()];
     let open = open_stack(&text[..range.start]);
-    if open.is_empty() && !needs_reordering(line) {
+    if base == Direction::Ltr && open.is_empty() && !needs_reordering(line) {
         return Cow::Borrowed(line);
     }
     let (whole, _) = self_contained(&open, line);
-    Cow::Owned(reordered(&whole).0)
+    Cow::Owned(reordered(&whole, base).0)
 }
 
 /// [`visual_slice`], and where each grapheme cluster drawn comes from:
 /// for each, in visual order, its byte offset in `text` and its byte
 /// offset in the line drawn.
 pub fn visual_map(text: &str, range: Range<usize>) -> (String, Vec<(usize, usize)>) {
+    visual_map_in(text, range, Direction::Ltr)
+}
+
+/// [`visual_map`], the line a paragraph of direction `base`
+/// ([`visual_in`]).
+pub fn visual_map_in(
+    text: &str,
+    range: Range<usize>,
+    base: Direction,
+) -> (String, Vec<(usize, usize)>) {
     let open = open_stack(&text[..range.start]);
     let (whole, prefix) = self_contained(&open, &text[range.clone()]);
-    let (drawn, map) = reordered(&whole);
+    let (drawn, map) = reordered(&whole, base);
     let map = map
         .into_iter()
         .filter(|(at, _)| *at >= prefix && *at - prefix < range.len())
@@ -514,15 +554,19 @@ fn self_contained(open: &[char], line: &str) -> (String, usize) {
     (whole, prefix)
 }
 
-/// One line, one paragraph, left to right: in visual order, clusters of
-/// right-to-left runs reversed whole and their brackets mirrored, without
-/// bidirectional formatting characters; and for each cluster drawn, its
-/// offset in `line` and in the result.
-fn reordered(line: &str) -> (String, Vec<(usize, usize)>) {
+/// One line, one paragraph of direction `base`: in visual order, clusters
+/// of right-to-left runs reversed whole and their brackets mirrored,
+/// without bidirectional formatting characters; and for each cluster
+/// drawn, its offset in `line` and in the result.
+fn reordered(line: &str, base: Direction) -> (String, Vec<(usize, usize)>) {
     if line.is_empty() {
         return (String::new(), Vec::new());
     }
-    let info = ParagraphBidiInfo::new(line, Some(Level::ltr()));
+    let level = match base {
+        Direction::Ltr => Level::ltr(),
+        Direction::Rtl => Level::rtl(),
+    };
+    let info = ParagraphBidiInfo::new(line, Some(level));
     let levels = info.reordered_levels(0..line.len());
     let clusters: Vec<(usize, &str)> = line.grapheme_indices(true).collect();
     let cluster_levels: Vec<Level> = clusters.iter().map(|(at, _)| levels[*at]).collect();
@@ -724,6 +768,23 @@ pub fn balanced(text: &str) -> String {
     out.push_str(text);
     out.push_str(&closing(&open_stack(text)));
     out
+}
+
+/// `text`, prepared, without the whitespace at its end, inside the isolates
+/// and embeddings that close it, which are kept: `\u{2067}: \u{2069}`, an
+/// isolated separator, gives `\u{2067}:\u{2069}`. The same as
+/// [`str::trim_end`] for text that ends with no such character. Borrowed
+/// when nothing is trimmed.
+pub fn trim_end(text: &str) -> Cow<'_, str> {
+    let body = text.trim_end_matches(|c: char| c.is_whitespace() || c == PDI || c == PDF);
+    let tail = &text[body.len()..];
+    if !tail.contains(char::is_whitespace) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    out.push_str(body);
+    out.extend(tail.chars().filter(|c| *c == PDI || *c == PDF));
+    Cow::Owned(out)
 }
 
 /// `line`, laid out from prepared fields, with each `marker` that directly
@@ -983,8 +1044,61 @@ mod tests {
         };
         assert_eq!(drawn("12 - 34", public()), "12 - 34");
         assert_eq!(drawn("12 - 34", rtl), "34 - 12");
-        // A strong character decides over the base.
-        assert!(matches!(prepare("Disk 1", rtl), Cow::Borrowed(_)));
+        // A strong character decides over the base: left to right, in an
+        // isolate of its own on a right-to-left screen (UT-10).
+        assert_eq!(prepare("Disk 1", rtl), "\u{2066}Disk 1\u{2069}");
+        assert_eq!(drawn("Disk 1", rtl), "Disk 1");
+        assert!(matches!(prepare("Disk 1", public()), Cow::Borrowed(_)));
+        // An empty field stays empty.
+        assert!(matches!(prepare("", rtl), Cow::Borrowed("")));
+    }
+
+    #[test]
+    fn a_right_to_left_line_starts_on_the_right() {
+        let rtl = Field {
+            base: Direction::Rtl,
+            ..public()
+        };
+        // A label, a separator and a value, in logical order: the label is
+        // drawn on the right, its value on the left (UT-20).
+        let line = format!(
+            "{}{}{}",
+            prepare(HEBREW, rtl),
+            prepare(": ", rtl),
+            prepare("sda", rtl)
+        );
+        assert_eq!(
+            visual_in(&line, Direction::Rtl),
+            format!("sda :{}", reversed(HEBREW))
+        );
+        // As a left-to-right paragraph, the separator would stand against
+        // the value.
+        assert_eq!(
+            visual_in(&line, Direction::Ltr),
+            format!("{} :sda", reversed(HEBREW))
+        );
+        assert!(matches!(visual_in("a b", Direction::Ltr), Cow::Borrowed(_)));
+        // The renderer's text between fields is mirrored with the line: a
+        // marker before a field goes right of it, brackets turn round.
+        let choice = format!("> 1) {} ({})", prepare("Disk", rtl), prepare("d", rtl));
+        assert_eq!(visual_in(&choice, Direction::Rtl), "(d) Disk (1 <");
+        // Columns go from right to left; each line is a paragraph.
+        let (a, b, c) = (prepare("a", rtl), prepare("b", rtl), prepare("c", rtl));
+        let row = format!("{a}  {b}\n{c}");
+        assert_eq!(visual_in(&row, Direction::Rtl), "b  a\nc");
+        let end = row.find('\n').unwrap_or_default();
+        assert_eq!(visual_slice_in(&row, 0..end, Direction::Rtl), "b  a");
+        let (slice, map) = visual_map_in(&row, 0..end, Direction::Rtl);
+        assert_eq!(slice, "b  a");
+        assert_eq!(map.first().map(|(at, _)| *at), row.find('b'));
+    }
+
+    #[test]
+    fn trimming_keeps_what_closes_a_field() {
+        assert_eq!(trim_end("\u{2067}: \u{2069}"), "\u{2067}:\u{2069}");
+        assert_eq!(trim_end(": "), ":");
+        assert!(matches!(trim_end(":"), Cow::Borrowed(":")));
+        assert!(matches!(trim_end("\u{2067}:\u{2069}"), Cow::Borrowed(_)));
     }
 
     #[test]

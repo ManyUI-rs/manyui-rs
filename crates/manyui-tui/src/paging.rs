@@ -8,7 +8,7 @@ use crate::{
 use manyui_cli::bidi;
 use manyui_core::{Document, Labels, PrivateView};
 use ratatui::{
-    layout::Rect,
+    layout::{Alignment, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph},
@@ -59,7 +59,10 @@ pub fn tiles_size(area: Rect) -> Option<(u16, u16)> {
 /// grapheme wider than the viewport, or text the console font cannot draw
 /// while the presentation refuses it (`MissingGlyphs::Refuse`) are reported
 /// before a frame is drawn. Public text is drawn as MUI-057 has it: controls
-/// escaped, each field isolated, each line in visual order.
+/// escaped, each field isolated, each line in visual order. A right-to-left
+/// document is mirrored (UT-20): each line is a right-to-left paragraph,
+/// drawn against the right edge, and so is the title; tiles keep their
+/// physical layout.
 ///
 /// A document that must be seen whole ([`Document::requires_full_view`],
 /// MUI-072) is never paged, here or through the other paged functions and
@@ -414,14 +417,12 @@ fn render(
                     if wrapped.len() > cap {
                         for line in tail_from(&shown, "", &text, width, cap) {
                             let line = shown.drawn(&line, 0..line.len()).into_owned();
-                            detail.push(Line::styled(line, style));
+                            detail.push(aligned(&shown, Line::styled(line, style)));
                         }
                     } else {
-                        detail.extend(
-                            wrapped
-                                .into_iter()
-                                .map(|line| Line::styled(line.into_owned(), style)),
-                        );
+                        for line in wrapped {
+                            detail.push(aligned(&shown, Line::styled(line.into_owned(), style)));
+                        }
                     }
                 }
             }
@@ -445,10 +446,14 @@ fn render(
             if wrapped.len() > cap {
                 for line in tail_lines(&shown, &row.text, width, cap) {
                     let line = shown.drawn(&line, 0..line.len()).into_owned();
-                    detail.push(Line::styled(line, style));
+                    detail.push(aligned(&shown, Line::styled(line, style)));
                 }
             } else {
-                detail.extend(wrapped.into_iter().map(|line| Line::styled(line, style)));
+                detail.extend(
+                    wrapped
+                        .into_iter()
+                        .map(|line| aligned(&shown, Line::styled(line, style))),
+                );
             }
             continue;
         }
@@ -461,7 +466,7 @@ fn render(
             focused_line = wrapped
                 .into_iter()
                 .next()
-                .map(|line| Line::styled(line, row.style(presentation, true)));
+                .map(|line| aligned(&shown, Line::styled(line, row.style(presentation, true))));
         } else if let Some(lines) = &qr[index] {
             body.extend(lines.iter().map(|line| Line::from(line.as_str())));
         } else if matches!(row.kind, RowKind::Matrix { .. }) {
@@ -469,7 +474,11 @@ fn render(
             body.extend(wrapped.into_iter().map(|line| Line::styled(line, dim)));
         } else {
             let style = row.style(presentation, false);
-            body.extend(wrapped.into_iter().map(|line| Line::styled(line, style)));
+            body.extend(
+                wrapped
+                    .into_iter()
+                    .map(|line| aligned(&shown, Line::styled(line, style))),
+            );
         }
     }
     let mut footer = detail;
@@ -484,7 +493,7 @@ fn render(
         footer.extend(
             drawn_lines(&shown, &row.text, width)?
                 .into_iter()
-                .map(|line| Line::styled(line, style)),
+                .map(|line| aligned(&shown, Line::styled(line, style))),
         );
     }
     let pinned = footer.len() + usize::from(focused_line.is_some());
@@ -573,14 +582,12 @@ fn render(
         lines.resize(body_height + pinned - footer.len(), Line::default());
     }
     lines.extend(footer);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_set(presentation.border_set())
+        .border_style(presentation.theme.border);
     frame.render_widget(
-        Paragraph::new(lines).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_set(presentation.border_set())
-                .border_style(presentation.theme.border)
-                .title(title),
-        ),
+        Paragraph::new(lines).block(titled(&shown, block, title)),
         area,
     );
     let cursor = cursor
@@ -594,6 +601,36 @@ fn render(
         content_rows: body.len(),
         visible_content_rows,
     })
+}
+
+/// `line`, a line of a row's text, against the edge where the document's
+/// lines start: the right edge in a right-to-left document (UT-20), the
+/// left one otherwise, where it is left as it is. Tiles and QR codes are
+/// never aligned so: they keep their physical layout, as instruments do.
+pub(crate) fn aligned<'a>(shown: &Shown<'_>, line: Line<'a>) -> Line<'a> {
+    if shown.rtl() {
+        line.alignment(Alignment::Right)
+    } else {
+        line
+    }
+}
+
+/// `block` with `title`, a document's title as drawn, in its top border: on
+/// the right in a right-to-left document (UT-20). There, the title is one
+/// span per grapheme cluster, so that Ratatui places it by the cells it is
+/// drawn in: as a string, `unicode-width` counts a lam-alef pair as one
+/// column, and a title measured one column short loses its last cell.
+pub(crate) fn titled<'a>(shown: &Shown<'_>, block: Block<'a>, title: String) -> Block<'a> {
+    if !shown.rtl() {
+        return block.title(title);
+    }
+    let spans: Vec<Span<'a>> = title
+        .graphemes(true)
+        .map(|cluster| Span::raw(cluster.to_owned()))
+        .collect();
+    block
+        .title(Line::from(spans))
+        .title_alignment(Alignment::Right)
 }
 
 /// `text`, a row's text, wrapped as [`wrap`] wraps it, each line as drawn
@@ -675,7 +712,9 @@ fn tail_from(shown: &Shown<'_>, lead: &str, rest: &str, width: usize, cap: usize
 /// starts at byte `caret` of `text`, or a space after the text when the
 /// caret is at its end and the last line has room for it. Also the line
 /// and column of that cell, as drawn; `None` when wrapping dropped it, so
-/// that the cursor is never placed on another cell.
+/// that the cursor is never placed on another cell. In a right-to-left
+/// document, lines are drawn against the right edge, and the space after
+/// the text at the line's logical end, on its left (UT-20).
 fn entry_lines<'t>(
     shown: &Shown<'_>,
     text: &'t str,
@@ -694,7 +733,7 @@ fn entry_lines<'t>(
             caret == text.len() && end == caret && index == last && drawn_width(line) < width;
         let holds = (start..end).contains(&caret) || after;
         if cell.is_some() || !holds {
-            lines.push(Line::raw(shown.drawn(text, start..end)));
+            lines.push(aligned(shown, Line::raw(shown.drawn(text, start..end))));
             continue;
         }
         let (drawn, at) = shown.drawn_at(text, start..end, caret);
@@ -706,19 +745,31 @@ fn entry_lines<'t>(
             None if after => drawn.len()..drawn.len(),
             // The caret's cluster is not drawn (a formatting character).
             None => {
-                lines.push(Line::raw(drawn));
+                lines.push(aligned(shown, Line::raw(drawn)));
                 continue;
             }
         };
-        cell = Some((index, drawn_width(&drawn[..range.start])));
-        lines.push(caret_line(drawn, range));
+        let column = if shown.rtl() {
+            // Against the right edge, the space after the text included.
+            let lead = width.saturating_sub(drawn_width(&drawn) + usize::from(range.is_empty()));
+            if range.is_empty() {
+                lead
+            } else {
+                lead + drawn_width(&drawn[..range.start])
+            }
+        } else {
+            drawn_width(&drawn[..range.start])
+        };
+        cell = Some((index, column));
+        lines.push(aligned(shown, caret_line(drawn, range, shown.rtl())));
     }
     Ok((lines, cell))
 }
 
 /// `line` with the cell `range` in reverse video, or a space after it when
-/// `range` is empty.
-fn caret_line(line: Cow<'_, str>, range: std::ops::Range<usize>) -> Line<'_> {
+/// `range` is empty: on its left when `rtl`, where a right-to-left line
+/// ends.
+fn caret_line(line: Cow<'_, str>, range: std::ops::Range<usize>, rtl: bool) -> Line<'_> {
     let reversed = Style::default().add_modifier(Modifier::REVERSED);
     let (before, at, after) = match line {
         Cow::Borrowed(line) => (
@@ -732,6 +783,13 @@ fn caret_line(line: Cow<'_, str>, range: std::ops::Range<usize>) -> Line<'_> {
             Cow::Owned(line[range.end..].to_owned()),
         ),
     };
+    if at.is_empty() && rtl {
+        return Line::from(vec![
+            Span::styled(" ", reversed),
+            Span::raw(before),
+            Span::raw(after),
+        ]);
+    }
     let at = if at.is_empty() {
         Cow::Borrowed(" ")
     } else {
@@ -1469,8 +1527,8 @@ mod tests {
 mod bidi_tests {
     use super::*;
     use crate::{MissingGlyphs, Theme};
-    use manyui_core::{Align, Column, Direction, TableRow, TreeRow, Widget};
-    use ratatui::{backend::TestBackend, Terminal};
+    use manyui_core::{Align, Choice, Column, Direction, FieldValue, TableRow, TreeRow, Widget};
+    use ratatui::{backend::TestBackend, buffer::Buffer, Terminal};
 
     const HEBREW: &str = "\u{5E9}\u{5DC}\u{5D5}\u{5DD}";
     const ARABIC: &str = "\u{645}\u{631}\u{62D}\u{628}\u{627}";
@@ -1577,10 +1635,23 @@ mod bidi_tests {
         assert_eq!(ltr[..6], expected);
         assert!(ltr[6..].iter().all(String::is_empty), "{ltr:#?}");
         // On a right-to-left screen, each field still takes the direction
-        // of its first strong character; the layout is mirrored in a later
-        // stage (UT-20).
+        // of its first strong character, and the layout is mirrored
+        // (UT-20): the row number on the right, the tree's indentation
+        // growing leftwards, the names, aligned at the start, on the right
+        // and the sizes, aligned at the end, on the left; each row against
+        // the right edge, 31 columns wide.
+        let pad = " ".repeat(78 - 31);
+        let expected = [
+            format!("{pad}Size{}Name", " ".repeat(20)),
+            format!("{pad}4 KiB{}{}     (1", " ".repeat(15), reversed(HEBREW)),
+            format!("{pad}1 KiB{}{}     (2", " ".repeat(14), reversed(ARABIC)),
+            format!("{pad}2 KiB  report-2-{}.pdf     (3", reversed(HEBREW)),
+            format!("{pad}3 KiB{}acb     (4", " ".repeat(16)),
+            format!("{pad}5 KiB{}bell<U+0007>     (5", " ".repeat(7)),
+        ];
         let rtl = drawn(&files().with_dir(Direction::Rtl), &presentation).unwrap();
-        assert_eq!(rtl, ltr);
+        assert_eq!(rtl[..6], expected);
+        assert!(rtl[6..].iter().all(String::is_empty), "{rtl:#?}");
     }
 
     #[test]
@@ -1589,7 +1660,7 @@ mod bidi_tests {
         let ltr = drawn(&text("12 - 34"), &presentation).unwrap();
         assert_eq!(ltr[0], "12 - 34");
         let rtl = drawn(&text("12 - 34").with_dir(Direction::Rtl), &presentation).unwrap();
-        assert_eq!(rtl[0], "34 - 12");
+        assert_eq!(rtl[0], format!("{:>78}", "34 - 12"));
     }
 
     #[test]
@@ -1727,7 +1798,7 @@ mod bidi_tests {
         assert!(rows.iter().all(|row| !row.contains('[')), "{rows:#?}");
         // On a right-to-left screen too.
         let rtl = drawn(&text(ARABIC).with_dir(Direction::Rtl), &escape).unwrap();
-        assert_eq!(rtl[0], arabic);
+        assert_eq!(rtl[0], format!("{arabic:>78}"));
         // A base and its mark are escaped one by one.
         assert_eq!(drawn(&text("e\u{301}"), &escape).unwrap()[0], "e<U+0301>");
         // What the font draws, or transliterates, is drawn as when
@@ -1786,6 +1857,196 @@ mod bidi_tests {
         assert_eq!(rows[3], format!("3)     report-{HEBREW}-2.pdf  2 KiB"));
         // The override is never sent, and its field ends before the next.
         assert_eq!(rows[4], format!("4)     abc{}3 KiB", " ".repeat(16)));
+    }
+
+    /// The playground's right-to-left example (MUI-067): a settings screen
+    /// in Arabic.
+    const TITLE: &str = "\u{627}\u{644}\u{625}\u{639}\u{62F}\u{627}\u{62F}\u{627}\u{62A}";
+    const INTRO: &str = "\u{627}\u{62E}\u{62A}\u{631} \u{644}\u{63A}\u{629} \
+                         \u{627}\u{644}\u{648}\u{627}\u{62C}\u{647}\u{629}.";
+    const LANGUAGE: &str = "\u{627}\u{644}\u{639}\u{631}\u{628}\u{64A}\u{629}";
+    const VERSION: &str = "\u{627}\u{644}\u{625}\u{635}\u{62F}\u{627}\u{631}";
+    const DEVICE: &str = "\u{627}\u{633}\u{645} \u{627}\u{644}\u{62C}\u{647}\u{627}\u{632}";
+
+    fn settings() -> Document {
+        let choice = |id: &str, label: &str| {
+            Widget::Choice(Choice {
+                id: id.into(),
+                label: label.into(),
+                enabled: true,
+            })
+        };
+        let field = |id: &str, label: &str, value: &str| Widget::Field {
+            id: id.into(),
+            label: label.into(),
+            value: FieldValue::Known(value.into()),
+        };
+        Document::new(
+            "language".into(),
+            TITLE.into(),
+            Widget::Group {
+                id: "main".into(),
+                label: String::new(),
+                children: vec![
+                    Widget::Text {
+                        id: "intro".into(),
+                        text: INTRO.into(),
+                    },
+                    choice("arabic", LANGUAGE),
+                    choice("english", "English"),
+                    field("version", VERSION, "1.2.0"),
+                    field("device", DEVICE, "node-a"),
+                ],
+            },
+        )
+        .unwrap()
+        .with_dir(Direction::Rtl)
+        .with_ok()
+        .with_back()
+    }
+
+    /// `document` drawn in a 76 × 24 frame, the choice `arabic` focused.
+    fn grid(document: &Document, presentation: &Presentation<'_>) -> Buffer {
+        let mut terminal = Terminal::new(TestBackend::new(76, 24)).unwrap();
+        terminal
+            .draw(|frame| {
+                let focus = Some(Focus::Choice("arabic"));
+                render_document_paged_focus(frame, frame.area(), document, focus, 0, presentation)
+                    .unwrap();
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// Every row of `buffer`, its borders included.
+    fn grid_rows(buffer: &Buffer) -> Vec<String> {
+        let area = buffer.area;
+        (0..area.height)
+            .map(|y| (0..area.width).map(|x| buffer[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    /// A 76 × 24 frame titled `title`, its inner rows `rows` against the
+    /// right edge.
+    fn mirrored_frame(title: &str, rows: &[String]) -> Vec<String> {
+        let inner = |text: &str| format!("\u{2502}{text:>74}\u{2502}");
+        let rule = "\u{2500}".repeat(74 - title.chars().count());
+        let mut expected = vec![format!("\u{250C}{rule}{title}\u{2510}")];
+        for row in rows {
+            expected.push(inner(row));
+        }
+        expected.resize(23, inner(""));
+        expected.push(format!("\u{2514}{}\u{2518}", "\u{2500}".repeat(74)));
+        expected
+    }
+
+    #[test]
+    fn the_right_to_left_example_is_mirrored() {
+        // Each row against the right edge (UT-20): a label right of its
+        // value, a choice's ID left of its label, the title on the right.
+        let presentation = Presentation::new(Labels::english());
+        let buffer = grid(&settings(), &presentation);
+        let rows = [
+            reversed(INTRO),
+            format!("(arabic) {}", reversed(LANGUAGE)),
+            "(english) English".to_owned(),
+            format!("1.2.0 :{}", reversed(VERSION)),
+            format!("node-a :{}", reversed(DEVICE)),
+        ];
+        assert_eq!(grid_rows(&buffer), mirrored_frame(&reversed(TITLE), &rows));
+        // The focused choice is reversed over its text only.
+        let reversed_at = |x: u16| buffer[(x, 2)].modifier.contains(Modifier::REVERSED);
+        assert!((75 - 16..75).all(reversed_at));
+        assert!(!reversed_at(75 - 17));
+    }
+
+    #[test]
+    fn the_right_to_left_example_on_the_console_keeps_its_placeholders_whole() {
+        // Placeholders are left to right and stay whole; the focus marker
+        // is on the right, mirrored to point at its label.
+        let console = Presentation::console(Labels::english(), Theme::plain());
+        let rows = [
+            ".[Arabic, 16]",
+            "[Arabic, 7] <",
+            "English  ",
+            "1.2.0 :[Arabic, 7]",
+            "node-a :[Arabic, 10]",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            grid_rows(&grid(&settings(), &console)),
+            mirrored_frame(" [Arabic, 9] ", &rows)
+        );
+        // Escaped instead, in logical order: the escapes read left to
+        // right, the label still on the right of its value.
+        let escape = Presentation {
+            missing_glyphs: MissingGlyphs::Escape,
+            ..console
+        };
+        let rows = grid_rows(&grid(&settings(), &escape));
+        let version = "1.2.0 :<U+0627><U+0644><U+0625><U+0635><U+062F><U+0627><U+0631>";
+        let line = format!("\u{2502}{version:>74}\u{2502}");
+        assert!(rows.contains(&line), "{rows:#?}");
+    }
+
+    #[test]
+    fn key_hints_in_the_footer_are_on_the_right() {
+        let document = settings()
+            .with_footer(vec![Widget::Text {
+                id: "keys".into(),
+                text: "Enter: OK  Esc: back".into(),
+            }])
+            .unwrap();
+        let rows = grid_rows(&grid(&document, &Presentation::new(Labels::english())));
+        let keys = "Enter: OK  Esc: back";
+        assert_eq!(rows[22], format!("\u{2502}{keys:>74}\u{2502}"));
+    }
+
+    #[test]
+    fn a_caret_at_the_end_of_a_right_to_left_entry_is_on_its_left() {
+        let entry = Widget::TextEntry {
+            id: "host".into(),
+            label: VERSION.into(),
+            value: HEBREW.into(),
+            caret: 4,
+            max_length: 63,
+            enabled: true,
+            error: None,
+        };
+        let root = Widget::Group {
+            id: "g".into(),
+            label: String::new(),
+            children: vec![entry],
+        };
+        let document = Document::new("s".into(), "T".into(), root)
+            .unwrap()
+            .with_dir(Direction::Rtl);
+        let presentation = Presentation::new(Labels::english());
+        let mut terminal = Terminal::new(TestBackend::new(40, 6)).unwrap();
+        terminal
+            .draw(|frame| {
+                let focus = Some(Focus::Entry("host"));
+                render_document_paged_focus(
+                    frame,
+                    frame.area(),
+                    &document,
+                    focus,
+                    0,
+                    &presentation,
+                )
+                .unwrap();
+            })
+            .unwrap();
+        let cursor = terminal.get_cursor_position().unwrap();
+        let buffer = terminal.backend().buffer();
+        // The row, 13 columns, against the right edge, and the cell after
+        // its logical end on its left, where the cursor is placed.
+        let row: String = (1..39).map(|x| buffer[(x, 1)].symbol()).collect();
+        let text = format!("{} :{}", reversed(HEBREW), reversed(VERSION));
+        assert_eq!(row, format!("{text:>38}"));
+        assert_eq!((cursor.x, cursor.y), (25, 1));
+        assert!(buffer[(25, 1)].modifier.contains(Modifier::REVERSED));
+        assert!(!buffer[(26, 1)].modifier.contains(Modifier::REVERSED));
     }
 }
 

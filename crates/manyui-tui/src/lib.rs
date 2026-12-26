@@ -6,7 +6,11 @@
 //! each line is reordered to visual order with the Unicode Bidirectional
 //! Algorithm, and its bidirectional formatting characters, once applied,
 //! are never sent to the terminal ([`Presentation::terminal_bidi`] leaves
-//! the ordering to a terminal that reorders). The console profile shows
+//! the ordering to a terminal that reorders). A right-to-left document is
+//! mirrored (UT-20): each line is a right-to-left paragraph drawn against
+//! the right edge, so that a label stands right of its value, a marker
+//! right of its text, tree indentation grows leftwards and columns aligned
+//! at the start go right. The console profile shows
 //! each run of a right-to-left script as a placeholder such as
 //! `[Arabic, 12]`, writes each character its font cannot draw as an
 //! escape such as `<U+7167>` ([`MissingGlyphs::Escape`]), or refuses it
@@ -295,14 +299,17 @@ pub fn render_document_with_labels(
         .skip(start)
         .take(height)
         .map(|(index, row)| {
-            Line::styled(
+            let line = Line::styled(
                 shown.drawn(&row.text, 0..row.text.len()).into_owned(),
                 row.style(&presentation, Some(index) == focus_index),
-            )
+            );
+            // Against the right edge in a right-to-left document (UT-20).
+            paging::aligned(&shown, line)
         })
         .collect();
+    let block = Block::default().borders(Borders::ALL);
     frame.render_widget(
-        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(title)),
+        Paragraph::new(lines).block(paging::titled(&shown, block, title)),
         area,
     );
     Ok(())
