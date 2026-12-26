@@ -6,14 +6,15 @@ use crate::collections::{
     TableRow, Tile, TreeRow, Window, ITEM_ID_BYTES,
 };
 use crate::command::{
-    commandable, shortcut_refusal, CommandProblem, ItemCommand, Shortcut, ShortcutProblem,
-    StandardCommand, StandardDecl, StandardProblem, MAX_ITEM_COMMANDS,
+    commandable, shortcut_refusal, CommandProblem, CommandSetProblem, ItemCommand, ItemCommandSet,
+    Shortcut, ShortcutProblem, StandardCommand, StandardDecl, StandardProblem, MAX_ITEM_COMMANDS,
 };
 use crate::drawing::{check_drawing, DrawingProblem, Stroke};
 use crate::entry::{check_entry, EntryProblem};
 use crate::instrument::{
     check_instrument, InstrumentKind, InstrumentProblem, Parts, Range, Totals, TraitValue,
 };
+use crate::intent::holds_item;
 use crate::{direction::valid_lang, Choice, Direction, Screen};
 
 /// A public display value. Absence and an unknown value are distinct.
@@ -783,6 +784,14 @@ pub enum DocumentError {
         widget: String,
         problem: CommandProblem,
     },
+    /// An item's command set is invalid
+    /// ([`Document::with_item_command_set`], MUI-061 IA-02): the tree,
+    /// table or tiles, the item and the problem.
+    InvalidCommandSet {
+        widget: String,
+        item: String,
+        problem: CommandSetProblem,
+    },
     /// Standard commands are invalid
     /// ([`Document::with_standard_commands`], MUI-068 SC-01).
     InvalidStandard {
@@ -908,6 +917,16 @@ impl std::fmt::Debug for DocumentError {
                 .field("widget", &ShortId(widget))
                 .field("problem", problem)
                 .finish(),
+            Self::InvalidCommandSet {
+                widget,
+                item,
+                problem,
+            } => f
+                .debug_struct("InvalidCommandSet")
+                .field("widget", &ShortId(widget))
+                .field("item", &ShortId(item))
+                .field("problem", problem)
+                .finish(),
             Self::InvalidStandard { widget, problem } => f
                 .debug_struct("InvalidStandard")
                 .field("widget", &ShortId(widget))
@@ -969,6 +988,9 @@ pub struct Document {
     /// Standard commands (MUI-068): tree, table or tiles ID and its
     /// declarations, in the order declared.
     standard_commands: Vec<(String, Vec<StandardDecl>)>,
+    /// Item command sets (MUI-061 IA-02): tree, table or tiles ID and its
+    /// items' sets, in the order declared.
+    item_command_sets: Vec<(String, Vec<ItemCommandSet>)>,
 }
 
 /// As derived, with the revision, the untrusted columns, the actions and
@@ -1020,6 +1042,9 @@ impl std::fmt::Debug for Document {
         if !self.standard_commands.is_empty() {
             out.field("standard_commands", &self.standard_commands);
         }
+        if !self.item_command_sets.is_empty() {
+            out.field("item_command_sets", &self.item_command_sets);
+        }
         out.finish()
     }
 }
@@ -1056,6 +1081,7 @@ impl Document {
             item_commands: Vec::new(),
             shortcuts: Vec::new(),
             standard_commands: Vec::new(),
+            item_command_sets: Vec::new(),
         })
     }
 
@@ -1196,7 +1222,9 @@ impl Document {
     /// `widget` of the body (MUI-061 IA-01), such as rename or move to the
     /// trash, in the host's order: a renderer lists them in a row's menu and
     /// gives a [`crate::CommandIntent`] for the one chosen. Every enabled
-    /// command applies to every held item. An empty list declares nothing.
+    /// command applies to every held item, unless the item's command set
+    /// says otherwise ([`Self::with_item_command_set`], IA-02). An empty
+    /// list declares nothing.
     ///
     /// Refused ([`DocumentError::InvalidCommand`]) for a widget that is not
     /// a tree, table or tiles of the body, or whose commands were already
@@ -1266,6 +1294,115 @@ impl Document {
     /// Every widget's item commands, in the order declared.
     pub fn item_command_marks(&self) -> &[(String, Vec<ItemCommand>)] {
         &self.item_commands
+    }
+
+    /// Declare the commands that apply to the item `item` of the tree,
+    /// table or tiles `widget` (MUI-061 IA-02), by their IDs among those of
+    /// [`Self::with_item_commands`]: a renderer lists only those in the
+    /// item's menu ([`Self::applicable_commands`]), and
+    /// [`Self::check_command_intent`] refuses any other on it
+    /// ([`crate::IntentError::NotApplicable`]). An item with no set takes
+    /// every command of its widget; an empty set takes none, such as a file
+    /// list's `..` row. The set is positive, so that a command declared
+    /// later stays off a restricted item until the host says otherwise.
+    ///
+    /// Refused ([`DocumentError::InvalidCommandSet`]) for a widget that is
+    /// not a tree, table or tiles of the body ([`CommandSetProblem::Widget`]),
+    /// an item it does not hold (`Item`), a command it does not declare
+    /// (`Unknown`) or one named twice (`Duplicate`), and an item whose set
+    /// was already declared, even with the same commands (`Repeated`).
+    /// Refused on a document holding a secret entry, even when empty
+    /// ([`DocumentError::CommandWithSecretEntry`], MUI-068 MK-05a). A
+    /// private view refuses a document with a set
+    /// ([`crate::OnScreenError::ShortcutInPrivateView`], MK-04).
+    pub fn with_item_command_set(
+        mut self,
+        widget: &str,
+        item: &str,
+        commands: &[&str],
+    ) -> Result<Self, DocumentError> {
+        let invalid = |problem| DocumentError::InvalidCommandSet {
+            widget: widget.to_owned(),
+            item: item.to_owned(),
+            problem,
+        };
+        let held = self
+            .entries()
+            .into_iter()
+            .find(|entry| commandable(entry.widget) && entry.widget.id() == widget)
+            .map(|entry| holds_item(entry.widget, item));
+        match held {
+            None => return Err(invalid(CommandSetProblem::Widget)),
+            Some(false) => return Err(invalid(CommandSetProblem::Item)),
+            Some(true) => {}
+        }
+        if self.item_command_set(widget, item).is_some() {
+            return Err(invalid(CommandSetProblem::Repeated));
+        }
+        if self.has_secret_entry() {
+            return Err(DocumentError::CommandWithSecretEntry);
+        }
+        let declared = self.item_commands(widget);
+        for (index, id) in commands.iter().enumerate() {
+            if !declared.iter().any(|command| command.id == *id) {
+                return Err(invalid(CommandSetProblem::Unknown));
+            }
+            if commands[..index].contains(id) {
+                return Err(invalid(CommandSetProblem::Duplicate));
+            }
+        }
+        let set = ItemCommandSet {
+            item: item.to_owned(),
+            commands: commands.iter().map(|id| (*id).to_owned()).collect(),
+        };
+        match self
+            .item_command_sets
+            .iter_mut()
+            .find(|(id, _)| id == widget)
+        {
+            Some((_, sets)) => sets.push(set),
+            None => self.item_command_sets.push((widget.to_owned(), vec![set])),
+        }
+        Ok(self)
+    }
+
+    /// The IDs of the commands that apply to the item `item` of `widget`
+    /// (IA-02), in the host's order, when its set was declared: `None`
+    /// when every command of the widget applies, an empty slice when none
+    /// does.
+    pub fn item_command_set(&self, widget: &str, item: &str) -> Option<&[String]> {
+        self.item_command_sets
+            .iter()
+            .find(|(id, _)| id == widget)
+            .and_then(|(_, sets)| sets.iter().find(|set| set.item == item))
+            .map(|set| set.commands.as_slice())
+    }
+
+    /// Whether the command `command` of `widget` applies to its item `item`
+    /// (IA-02): the item's set names it, or the item has no set. It does not
+    /// say whether the widget declares the command, nor whether it is
+    /// enabled.
+    pub fn command_applies(&self, widget: &str, item: &str, command: &str) -> bool {
+        self.item_command_set(widget, item)
+            .is_none_or(|set| set.iter().any(|id| id == command))
+    }
+
+    /// The commands of `widget` that apply to its item `item` (IA-02), in
+    /// the host's order: those its set names, or all of them without a
+    /// set; what a renderer lists in the item's menu. Each keeps its
+    /// `enabled`: a disabled one is listed and never activated (MUI-068
+    /// CM-07). Empty for a widget without item commands.
+    pub fn applicable_commands(&self, widget: &str, item: &str) -> Vec<&ItemCommand> {
+        let set = self.item_command_set(widget, item);
+        self.item_commands(widget)
+            .iter()
+            .filter(|command| set.is_none_or(|set| set.contains(&command.id)))
+            .collect()
+    }
+
+    /// Every widget's item command sets, in the order declared.
+    pub fn item_command_set_marks(&self) -> &[(String, Vec<ItemCommandSet>)] {
+        &self.item_command_sets
     }
 
     /// Give the choice `choice`, marked as an action ([`Self::with_action`]),
@@ -1639,7 +1776,10 @@ impl Document {
         // A secret entry added after commands or shortcuts is refused as
         // one there before them is (MUI-068 MK-05, MK-05a).
         if secrets > 0 {
-            if !self.item_commands.is_empty() || !self.standard_commands.is_empty() {
+            if !self.item_commands.is_empty()
+                || !self.standard_commands.is_empty()
+                || !self.item_command_sets.is_empty()
+            {
                 return Err(DocumentError::CommandWithSecretEntry);
             }
             if !self.shortcuts.is_empty() {

@@ -21,8 +21,9 @@ pub use collections::{
 };
 
 pub use command::{
-    CommandIntent, CommandName, CommandProblem, CommandTarget, ItemCommand, Shortcut, ShortcutKey,
-    ShortcutProblem, StandardCommand, StandardDecl, StandardProblem, MAX_ITEM_COMMANDS,
+    scroll_key, CommandIntent, CommandName, CommandProblem, CommandSetProblem, CommandTarget,
+    ItemCommand, ItemCommandSet, ScrollAction, Shortcut, ShortcutKey, ShortcutProblem,
+    StandardCommand, StandardDecl, StandardProblem, MAX_ITEM_COMMANDS, SCROLL_KEYS,
 };
 pub use direction::{text_direction, Direction, MAX_LANG_BYTES};
 pub use document::{

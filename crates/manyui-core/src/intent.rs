@@ -102,6 +102,10 @@ pub enum IntentError {
     /// host command, Copy or Cut, an item for Paste or Undo (MUI-068 CM-04,
     /// SC-03).
     UnsupportedTarget,
+    /// A host command outside the command set declared for the item
+    /// (MUI-061 IA-02, [`Document::with_item_command_set`]): declared by
+    /// the widget and enabled, but not one that applies to this item.
+    NotApplicable,
 }
 
 impl Document {

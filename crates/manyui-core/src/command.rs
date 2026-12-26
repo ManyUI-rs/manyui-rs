@@ -162,6 +162,38 @@ pub enum CommandProblem {
     TooMany,
 }
 
+/// The commands that apply to one item of a tree, table or tiles (MUI-061
+/// IA-02), declared with [`Document::with_item_command_set`]: the IDs of
+/// some of its widget's [`ItemCommand`]s, in the host's order. An empty
+/// set means that no command applies, such as on a file list's `..` row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemCommandSet {
+    /// An item the widget holds: a row of its window, or a tile.
+    pub item: String,
+    /// IDs of commands the widget declares, each once.
+    pub commands: Vec<String>,
+}
+
+/// Why an item's command set was refused
+/// ([`DocumentError::InvalidCommandSet`]).
+///
+/// More variants may come: match with a wildcard arm that fails closed.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandSetProblem {
+    /// The widget is not a tree, table or tiles of the body.
+    Widget,
+    /// The widget does not hold the item: not a row of its window, nor a
+    /// tile.
+    Item,
+    /// The set names a command that the widget does not declare.
+    Unknown,
+    /// The set names a command twice.
+    Duplicate,
+    /// The item's set was already declared.
+    Repeated,
+}
+
 /// Why standard commands were refused ([`DocumentError::InvalidStandard`]).
 ///
 /// More variants may come: match with a wildcard arm that fails closed.
@@ -193,7 +225,10 @@ pub enum ShortcutProblem {
     /// `shift` for Shift (MK-08).
     Case,
     /// Another command or action of the screen has the same shortcut
-    /// (IA-12).
+    /// (IA-12): a shortcut is unique across the screen. Widget-scoped
+    /// bindings, one key bound by several widgets that each act on it only
+    /// while focused, such as Delete on each table of a split view, are a
+    /// planned follow-up (MUI-068 §8); until then they are refused here.
     Duplicate,
     /// A shortcut for a choice that is not an action, or for an action
     /// that already has one (IA-10).
@@ -238,6 +273,59 @@ pub enum CommandName {
     /// A declared standard command: Copy, Cut, Paste or Undo. Select all,
     /// Back and Forward are given as other intents.
     Standard(StandardCommand),
+}
+
+/// What a printable key does in a decoder that scrolls or sorts with it
+/// ([`SCROLL_KEYS`]).
+///
+/// Not `non_exhaustive`, so that a decoder's `match` on it is exhaustive:
+/// a key added to [`SCROLL_KEYS`] with a new action does not build until
+/// every decoder handles it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScrollAction {
+    PageUp,
+    LineDown,
+    LineUp,
+    Top,
+    Bottom,
+    /// Sort a table by the next column.
+    SortNext,
+    /// Reverse a table's sort.
+    SortReverse,
+}
+
+impl ScrollAction {
+    /// Whether the key acts only on a screen holding a table, and so is
+    /// reserved only there: the sort keys.
+    pub const fn table_only(self) -> bool {
+        matches!(self, Self::SortNext | Self::SortReverse)
+    }
+}
+
+/// The printable keys a decoder uses for scrolling and sorting, as typed
+/// without a modifier other than Shift: an upper-case letter is the letter
+/// with Shift (MUI-061 IA-11, MUI-068 MK-10). Serial consoles may send no
+/// navigation key, so `manyui-tui` decodes these, and the shortcut check
+/// reserves each of them, the sort keys only on a screen holding a table
+/// ([`ScrollAction::table_only`]): one list, so that the two cannot drift.
+/// Space, which pages down, is no shortcut key at all.
+pub const SCROLL_KEYS: [(char, ScrollAction); 7] = [
+    ('b', ScrollAction::PageUp),
+    ('j', ScrollAction::LineDown),
+    ('k', ScrollAction::LineUp),
+    ('g', ScrollAction::Top),
+    ('G', ScrollAction::Bottom),
+    ('s', ScrollAction::SortNext),
+    ('S', ScrollAction::SortReverse),
+];
+
+/// The action of the printable key `character` in [`SCROLL_KEYS`], if it
+/// is one.
+pub fn scroll_key(character: char) -> Option<ScrollAction> {
+    SCROLL_KEYS
+        .iter()
+        .find(|(key, _)| *key == character)
+        .map(|(_, action)| *action)
 }
 
 /// A shortcut's refusal for the widget or choice `widget`: its key
@@ -292,14 +380,17 @@ fn reserved(shortcut: &Shortcut, table: bool) -> bool {
         // on the desktop (MK-10), with or without Shift: they stay the text
         // entry's and the standard commands' (MK-18, SC-05).
         ShortcutKey::Letter('a' | 'c' | 'q' | 'v' | 'x' | 'y' | 'z') => primary,
-        // The TUI's printable fallbacks for scrolling, `b`, `j`, `k`, `g`
-        // and `G`, and `s` and `S`, which sort a table (IA-11).
-        ShortcutKey::Letter(letter) if !primary && !alt => match letter {
-            'b' | 'j' | 'k' => !shift,
-            'g' => true,
-            's' => table,
-            _ => false,
-        },
+        // The printable keys a decoder scrolls with, `b`, `j`, `k`, `g` and
+        // `G`, and `s` and `S`, which sort a table (IA-11, MK-10): the
+        // TUI's own list, so that the two cannot drift.
+        ShortcutKey::Letter(letter) if !primary && !alt => {
+            let typed = if shift {
+                letter.to_ascii_uppercase()
+            } else {
+                letter
+            };
+            scroll_key(typed).is_some_and(|action| table || !action.table_only())
+        }
         // Alt with a function key switches consoles (MK-10).
         ShortcutKey::F(_) if alt => true,
         // F10 alone opens the TUI's menu, and Shift+F10 every menu (IA-11,
@@ -319,9 +410,11 @@ impl Document {
     /// before emitting, and the application checks again on receipt; a
     /// destructive command is still confirmed by the host (IA-04).
     ///
-    /// A host command takes an item; Copy and Cut take an item, and Paste
-    /// and Undo the widget. Select all, Back and Forward are not command
-    /// intents ([`IntentError::UnsupportedAction`]): Back and Forward are
+    /// A host command takes an item, and only one whose command set, if
+    /// declared, names it ([`IntentError::NotApplicable`], IA-02); Copy and
+    /// Cut take an item, and Paste and Undo the widget. Select all, Back
+    /// and Forward are not command intents
+    /// ([`IntentError::UnsupportedAction`]): Back and Forward are
     /// [`crate::ItemAction::Back`] and [`crate::ItemAction::Forward`],
     /// checked by [`Self::check_item_intent`].
     pub fn check_command_intent(&self, intent: &CommandIntent) -> Result<(), IntentError> {
@@ -337,6 +430,10 @@ impl Document {
             .map(|entry| entry.widget)
             .find(|widget| commandable(widget) && widget.id() == intent.widget)
             .ok_or(IntentError::UnknownWidget)?;
+        let host = match &intent.command {
+            CommandName::Host(id) => Some(id.as_str()),
+            CommandName::Standard(_) => None,
+        };
         let takes_item = match &intent.command {
             CommandName::Host(id) => {
                 let command = self
@@ -347,8 +444,8 @@ impl Document {
                 if !command.enabled {
                     return Err(IntentError::Disabled);
                 }
-                // A per-item command set (MUI-061 IA-02, S) would be
-                // checked here, once the target is known to be held.
+                // The item's command set (MUI-061 IA-02) is checked
+                // below, once the target is known to be held.
                 true
             }
             CommandName::Standard(command) => {
@@ -373,6 +470,11 @@ impl Document {
             (CommandTarget::Item(item), true) => {
                 if !holds_item(widget, item) {
                     return Err(IntentError::UnknownItem);
+                }
+                // A host command outside the item's set (IA-02); the
+                // standard commands have no set.
+                if host.is_some_and(|id| !self.command_applies(&intent.widget, item, id)) {
+                    return Err(IntentError::NotApplicable);
                 }
             }
             (CommandTarget::Widget, false) => {}

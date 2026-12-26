@@ -65,10 +65,10 @@ pub enum OnScreenError {
     /// The document holds a text entry (MUI-048), which is never in a
     /// private view; names the entry's public widget ID.
     EntryInPrivateView { widget: String },
-    /// The document declares an item command, a shortcut or a standard
-    /// command (MUI-068 MK-04, SC-02): a private view has no menu and
-    /// takes no shortcut. Names the public ID of the widget or choice
-    /// declaring the first one.
+    /// The document declares an item command, a shortcut, a standard
+    /// command or an item command set (MUI-068 MK-04, SC-02): a private
+    /// view has no menu and takes no shortcut. Names the public ID of the
+    /// widget or choice declaring the first one.
     ShortcutInPrivateView { widget: String },
 }
 
@@ -221,6 +221,12 @@ impl PrivateView {
             .chain(
                 document
                     .standard_command_marks()
+                    .iter()
+                    .map(|(widget, _)| widget),
+            )
+            .chain(
+                document
+                    .item_command_set_marks()
                     .iter()
                     .map(|(widget, _)| widget),
             )
