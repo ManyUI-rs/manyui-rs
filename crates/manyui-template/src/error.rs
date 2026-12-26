@@ -168,7 +168,8 @@ pub enum TemplateError {
     /// nothing ([`crate::Values::absent`], or `{ absent = true }` in TOML)
     /// for a parameter whose key may not be absent; or, read from TOML, a
     /// value `manyui-document/1` has no place for: a datetime, a negative
-    /// integer, or a float where the key takes none.
+    /// integer for an integer parameter, or a float where the key takes
+    /// none or that is not finite.
     ParameterType { name: String, expected: ParamType },
     /// A parameter given a value of its type that the key at `key` does not
     /// take: an integer over its bound, a name it does not have (such as

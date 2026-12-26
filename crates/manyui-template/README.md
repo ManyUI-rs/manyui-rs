@@ -94,7 +94,7 @@ focused = { absent = true }
 - It refuses what `fill` refuses, by parameter name, never quoting a
   value: an unknown name, a missing parameter, a wrong type. It also
   refuses what TOML has and `manyui-document/1` lacks: a datetime, a
-  negative integer, a float where the key takes none (anywhere but an
+  negative integer for an integer parameter, a float where the key takes none (anywhere but an
   instrument's traits and ranges, a drawing's strokes, or a widget
   parameter), a float that is not finite.
 - A `revision` key is refused: the host sets it with `Values::revision`

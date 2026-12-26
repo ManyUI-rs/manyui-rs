@@ -46,9 +46,10 @@ impl Values {
     /// type or shape, or the marker where the key may not be absent
     /// ([`TemplateError::ParameterType`]). What TOML has and
     /// `manyui-document/1` lacks is a wrong type too: a datetime, a
-    /// negative integer, a float where the key takes none (anywhere but an
-    /// instrument's traits and ranges, a drawing's strokes, and the
-    /// widgets of a widget parameter), and a float that is not finite. A
+    /// negative integer for an integer parameter, a float where the key
+    /// takes none (anywhere but an instrument's traits and ranges, a
+    /// drawing's strokes, and the widgets of a widget parameter), and a
+    /// float that is not finite. A
     /// value nested deeper than [`crate::MAX_PARAMETER_DEPTH`] is
     /// [`TemplateError::ParameterTooDeep`]. Keys are read in sorted order,
     /// whatever the `toml` crate's features, so the first error is the
