@@ -17,8 +17,8 @@
 //! ([`MAX_SAFE_INTEGER`]), and groups nest at most [`GROUP_DEPTH`] deep, so
 //! that every document [`encode`] writes, [`decode`] reads back.
 use manyui_core::{
-    Align, CheckState, Choice, Column, CommandProblem, ControlProblem, Direction, Document,
-    DocumentError, DrawingProblem, EntryProblem, FieldValue, FilterOption, InstrumentKind,
+    Align, CheckState, Choice, Column, CommandProblem, CommandSetProblem, ControlProblem, Direction,
+    Document, DocumentError, DrawingProblem, EntryProblem, FieldValue, FilterOption, InstrumentKind,
     InstrumentProblem, LinkTarget, NonFinite, Range, RangeRole, SecretRepeat, Shading,
     ShortcutProblem, Sort, SortDirection, StandardProblem, StatusTone, StepState, Stroke,
     StrokePoint, TableRow, Tile, Tone, TraitValue, TreeRow, Widget, Window,
@@ -150,6 +150,21 @@ impl From<DocumentError> for JsonError {
                     CommandProblem::Duplicate => "command.duplicate",
                     CommandProblem::Label => "command.label",
                     CommandProblem::TooMany => "command.too-many",
+                    _ => "command.invalid",
+                },
+                &widget,
+            ),
+            DocumentError::InvalidCommandSet {
+                widget,
+                problem,
+                ..
+            } => Self::widget(
+                match problem {
+                    CommandSetProblem::Widget => "command.widget",
+                    CommandSetProblem::Item => "command.item",
+                    CommandSetProblem::Unknown => "command.unknown",
+                    CommandSetProblem::Duplicate => "command.set-duplicate",
+                    CommandSetProblem::Repeated => "command.set-repeated",
                     _ => "command.invalid",
                 },
                 &widget,
@@ -376,6 +391,22 @@ pub fn decode(json: &str) -> Result<Document, JsonError> {
             .collect::<Result<Vec<_>, _>>()?;
         built = built.with_standard_commands(&widget, declarations)?;
     }
+    // A widget's sets are one member, and each item's set one member of it
+    // (MUI-061 IA-02); an empty list is kept, since it means that no
+    // command applies.
+    for (widget, Keyed(sets)) in present(document.item_command_sets, |sets| sets.0.is_empty())? {
+        let repeated = built
+            .item_command_set_marks()
+            .iter()
+            .any(|(marked, _)| *marked == widget);
+        if repeated {
+            return Err(JsonError::widget("command.set-repeated", &widget));
+        }
+        for (item, commands) in sets {
+            let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
+            built = built.with_item_command_set(&widget, &item, &commands)?;
+        }
+    }
     Ok(built)
 }
 
@@ -464,6 +495,13 @@ pub fn encode(document: &Document) -> Result<String, JsonError> {
                 .map(|declared| standard_decl_to(declared, widget))
                 .collect::<Result<Vec<_>, _>>()
         })?,
+        item_command_sets: keyed(document.item_command_set_marks(), |sets, _| {
+            let sets: Vec<(String, Vec<String>)> = sets
+                .iter()
+                .map(|set| (set.item.clone(), set.commands.clone()))
+                .collect();
+            Ok(Keyed(sets))
+        })?,
     };
     serde_json::to_string(&json).map_err(json_error)
 }
@@ -542,6 +580,11 @@ struct DocumentJson {
     /// there are none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     standard_commands: Option<Keyed<Vec<StandardDeclJson>>>,
+    /// Item command sets by tree, table or tiles ID, then by item ID
+    /// (MUI-061 IA-02), absent when there are none. An empty list is
+    /// written: no command applies to that item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item_command_sets: Option<Keyed<Keyed<Vec<String>>>>,
 }
 
 #[derive(Serialize, Deserialize)]

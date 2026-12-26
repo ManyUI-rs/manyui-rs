@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:manyui:manyui-document:1",
   "title": "manyui-document/1",
-  "description": "A public ManyUI document (MUI-033). Every text is public: on-screen-only content (a slot) is never serialized (MUI-018). Integers stay within 2^53 - 1. The schema checks shape only; the decoder also validates the document (unique widget IDs, collections, tiles) and refuses it with a stable code: json.syntax, json.shape, version, on-screen-only, unsafe-integer, too-deep, empty-screen-id, empty-widget-id, duplicate-widget-id, choice-in-footer, collection-in-footer, revision-backwards, collection.empty-item-id, collection.item-id-too-long, collection.duplicate-item-id, collection.cell-count, collection.depth, collection.window, collection.sort-column, collection.tile-geometry, collection.tile-nesting, collection.too-many-tiles, collection.tone, collection.selection, collection.equivalent, collection.invalid, link, control.applies-to, control.option-id, control.selection, control-in-footer, untrusted-in-footer, untrusted-column, action, drawing-in-footer, drawing.name, drawing.text, drawing.empty-stroke, drawing.too-many-strokes, drawing.too-many-points, drawing.point, drawing.invalid, instrument-in-footer, instrument.kind, instrument.name, instrument.text, instrument.display, instrument.trait, instrument.value, instrument.writer, instrument.mode, instrument.range, instrument.too-large, instrument.invalid, entries-in-footer, entry.label, entry.value, entry.direction, entry.too-long, entry.max-length, entry.caret, entry.error, entry.invalid, dir, lang, literal, literal-column, full-view.window, full-view.pager, command.widget, command.repeated, command.id, command.duplicate, command.label, command.too-many, command.secret-entry, command.invalid, standard.widget, standard.repeated, standard.duplicate, standard.select-all, standard.invalid, shortcut.key, shortcut.case, shortcut.reserved, shortcut.duplicate, shortcut.target, shortcut.secret-entry, shortcut.invalid, invalid. Since MUI-057, entry.direction is no longer produced, and entry.value only for a line break in a text entry's value: public text holds any character, right-to-left text, bidirectional formatting characters and controls included, and renderers draw controls escaped. More codes may come; a host treats an unknown one as a refusal.",
+  "description": "A public ManyUI document (MUI-033). Every text is public: on-screen-only content (a slot) is never serialized (MUI-018). Integers stay within 2^53 - 1. The schema checks shape only; the decoder also validates the document (unique widget IDs, collections, tiles) and refuses it with a stable code: json.syntax, json.shape, version, on-screen-only, unsafe-integer, too-deep, empty-screen-id, empty-widget-id, duplicate-widget-id, choice-in-footer, collection-in-footer, revision-backwards, collection.empty-item-id, collection.item-id-too-long, collection.duplicate-item-id, collection.cell-count, collection.depth, collection.window, collection.sort-column, collection.tile-geometry, collection.tile-nesting, collection.too-many-tiles, collection.tone, collection.selection, collection.equivalent, collection.invalid, link, control.applies-to, control.option-id, control.selection, control-in-footer, untrusted-in-footer, untrusted-column, action, drawing-in-footer, drawing.name, drawing.text, drawing.empty-stroke, drawing.too-many-strokes, drawing.too-many-points, drawing.point, drawing.invalid, instrument-in-footer, instrument.kind, instrument.name, instrument.text, instrument.display, instrument.trait, instrument.value, instrument.writer, instrument.mode, instrument.range, instrument.too-large, instrument.invalid, entries-in-footer, entry.label, entry.value, entry.direction, entry.too-long, entry.max-length, entry.caret, entry.error, entry.invalid, dir, lang, literal, literal-column, full-view.window, full-view.pager, command.widget, command.repeated, command.id, command.duplicate, command.label, command.too-many, command.secret-entry, command.item, command.unknown, command.set-duplicate, command.set-repeated, command.invalid, standard.widget, standard.repeated, standard.duplicate, standard.select-all, standard.invalid, shortcut.key, shortcut.case, shortcut.reserved, shortcut.duplicate, shortcut.target, shortcut.secret-entry, shortcut.invalid, invalid. Since MUI-057, entry.direction is no longer produced, and entry.value only for a line break in a text entry's value: public text holds any character, right-to-left text, bidirectional formatting characters and controls included, and renderers draw controls escaped. More codes may come; a host treats an unknown one as a refusal.",
   "type": "object",
   "properties": {
     "version": {
@@ -155,7 +155,7 @@
           "additionalProperties": false
         }
       },
-      "description": "Commands on the items of trees, tables or tiles of the body, by widget ID, in the host's order (MUI-061, MUI-068): a renderer lists them in a row's menu and gives a command event for the one chosen, which executes nothing. Every enabled command applies to every held item. The decoder refuses a widget that is not a tree, table or tiles (command.widget), an ID repeated in a widget (command.duplicate), more than 32 commands (command.too-many), and any command on a document holding a secret entry (command.secret-entry). Absent when there are none; never an empty object or list."
+      "description": "Commands on the items of trees, tables or tiles of the body, by widget ID, in the host's order (MUI-061, MUI-068): a renderer lists them in a row's menu and gives a command event for the one chosen, which executes nothing. Every enabled command applies to every held item, unless item_command_sets restricts it. The decoder refuses a widget that is not a tree, table or tiles (command.widget), an ID repeated in a widget (command.duplicate), more than 32 commands (command.too-many), and any command on a document holding a secret entry (command.secret-entry). Absent when there are none; never an empty object or list."
     },
     "shortcuts": {
       "type": "object",
@@ -201,6 +201,25 @@
         }
       },
       "description": "The standard commands a tree, table or tiles of the body supports, by widget ID (MUI-068): each renderer gives them on its platform's keys and never performs one; a document never binds those keys itself. The decoder refuses a widget that is not a tree, table or tiles (standard.widget), a command declared twice for a widget (standard.duplicate), select_all, which only a multiselectable widget may declare and none is yet (standard.select-all), and any standard command on a document holding a secret entry (command.secret-entry). Absent when there are none; never an empty object or list."
+    },
+    "item_command_sets": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "minProperties": 1,
+        "additionalProperties": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "The IDs of the commands, among the widget's item_commands, that apply to the item, in the order given; a menu lists them in the order of item_commands. An empty list means that no command applies to it, such as on a file list's .. row, and is written."
+        }
+      },
+      "description": "The commands that apply to single items, by tree, table or tiles ID, then by item ID (MUI-061 IA-02): a renderer lists only those in the item's menu, and the host refuses any other on it (Document::check_command_intent, NotApplicable). An item without a set takes every command of its widget. The set is positive, so that a command added later stays off a restricted item until the host says otherwise. The decoder refuses a widget that is not a tree, table or tiles (command.widget), an item the widget does not hold (command.item), a command the widget does not declare (command.unknown), a command named twice (command.set-duplicate), an item or widget given twice (command.set-repeated), and any set on a document holding a secret entry (command.secret-entry). Absent when there are none; never an empty object."
     }
   },
   "required": [

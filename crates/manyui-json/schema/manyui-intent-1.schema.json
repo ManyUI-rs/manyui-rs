@@ -408,7 +408,7 @@
             {
               "type": "string",
               "minLength": 1,
-              "description": "A host command's ID, declared in item_commands."
+              "description": "A host command's ID, declared in item_commands, and, on an item with a set in item_command_sets, named by that set (MUI-061 IA-02); the host refuses another (NotApplicable)."
             },
             {
               "type": "object",
@@ -443,7 +443,7 @@
         "command"
       ],
       "additionalProperties": false,
-      "description": "A command chosen from a menu, a shortcut or a standard command's key (MUI-061, MUI-068). It executes nothing: the host checks it against the document it showed (Document::check_command_intent), and confirms a destructive one on its own screen."
+      "description": "A command chosen from a menu, a shortcut or a standard command's key (MUI-061, MUI-068). It executes nothing: the host checks it against the document it showed (Document::check_command_intent), the item's command set included, and confirms a destructive one on its own screen."
     }
   ],
   "$defs": {
