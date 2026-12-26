@@ -347,8 +347,81 @@ fn an_entry_gives_what_its_shortcut_gives() {
     draw(&mut c, &doc);
     let chosen = key(&mut c, &doc, DocumentKey::Activate);
     assert_eq!(chosen, on("a", host("rename")));
+    // A controller of its own: a choice holds shortcuts back (CM-10).
+    let mut c = DocumentController::new(&doc);
+    draw(&mut c, &doc);
+    key(&mut c, &doc, DocumentKey::Next);
+    draw(&mut c, &doc);
     let pressed = key(&mut c, &doc, DocumentKey::Shortcut(f(2)));
     assert_eq!(pressed, chosen);
+}
+
+/// The activation of the row `item` on the revision `revision`.
+fn activates(item: &str, revision: Option<u64>) -> Outcome {
+    Outcome::Intent(ItemIntent {
+        screen_id: "files".into(),
+        revision,
+        widget: "files".into(),
+        action: ItemAction::Activate(item.into()),
+    })
+}
+
+/// MUI-068 CM-10, MUI-061 IA-15: without a keyboard protocol a held Enter's
+/// repeats are presses. Once an entry is chosen, Enter on the row under
+/// the menu and every shortcut give nothing on that revision, drawn again
+/// or not; a new revision, once drawn, re-arms them.
+#[test]
+fn enter_after_a_choice_waits_for_a_new_revision() {
+    let one = files().with_revision(1);
+    let mut c = opened(&one);
+    let copy = CommandName::Standard(StandardCommand::Copy);
+    let item = CommandTarget::Item("a".into());
+    let chosen = intent(item, copy, Some(1));
+    assert_eq!(key(&mut c, &one, DocumentKey::Activate), chosen);
+    assert_eq!(c.menu_target(), None);
+    let repeated = key(&mut c, &one, DocumentKey::Activate);
+    assert_eq!(repeated, Outcome::Continue);
+    let shortcut = key(&mut c, &one, DocumentKey::Shortcut(f(2)));
+    assert_eq!(shortcut, Outcome::Continue);
+    draw(&mut c, &one);
+    let repeated = key(&mut c, &one, DocumentKey::Activate);
+    assert_eq!(repeated, Outcome::Continue);
+    // The host's answer: Enter acts again once it is drawn.
+    let two = files().with_revision(2);
+    draw(&mut c, &two);
+    let activated = key(&mut c, &two, DocumentKey::Activate);
+    assert_eq!(activated, activates("a", Some(2)));
+}
+
+/// CM-10 without revisions: another document of the screen, drawn,
+/// re-arms Enter; the same one drawn again does not.
+#[test]
+fn without_revisions_another_document_drawn_re_arms_enter() {
+    let doc = files();
+    let mut c = opened(&doc);
+    let copy = CommandName::Standard(StandardCommand::Copy);
+    assert_eq!(key(&mut c, &doc, DocumentKey::Activate), on("a", copy));
+    draw(&mut c, &doc);
+    let repeated = key(&mut c, &doc, DocumentKey::Activate);
+    assert_eq!(repeated, Outcome::Continue);
+    let commands = vec![command_on("rename", Some(f(2)))];
+    let after = plain_files()
+        .with_item_commands("files", commands)
+        .unwrap();
+    draw(&mut c, &after);
+    let activated = key(&mut c, &after, DocumentKey::Activate);
+    assert_eq!(activated, activates("a", None));
+}
+
+/// CM-10: where no entry was chosen, Enter is unaffected: a menu opened
+/// and closed leaves Enter on the row as it was.
+#[test]
+fn enter_is_unaffected_where_no_entry_was_chosen() {
+    let doc = files().with_revision(1);
+    let mut c = opened(&doc);
+    assert_eq!(key(&mut c, &doc, DocumentKey::Cancel), Outcome::Continue);
+    let activated = key(&mut c, &doc, DocumentKey::Activate);
+    assert_eq!(activated, activates("a", Some(1)));
 }
 
 /// MUI-068 MK-05a, MK-06: no menu on a screen holding a secret entry, which

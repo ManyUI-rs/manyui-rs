@@ -170,6 +170,11 @@ pub struct DocumentController {
     /// Set once a shortcut has given an outcome, until what lifts it
     /// (IA-15): see [`Self::handle`].
     given: Option<Given>,
+    /// The list zone a row menu closed onto when its entry was chosen: until
+    /// what lifts `given`, set with it, Enter there gives nothing,
+    /// so that a held Enter's repeats never activate the row under the
+    /// menu (CM-10).
+    chosen_in: Option<usize>,
     /// Whether the revision followed has been drawn: a shortcut acts only
     /// on a drawn frame (IA-15).
     drawn: bool,
@@ -198,6 +203,17 @@ enum Given {
     /// On a document without revisions, another document of the screen,
     /// drawn: this is the one the shortcut acted on.
     Document(Box<Document>),
+}
+
+impl Given {
+    /// What lifts the guard set on `document`: its next revision, or,
+    /// without revisions, another document drawn.
+    fn on(document: &Document) -> Self {
+        match document.revision() {
+            Some(_) => Self::Revision,
+            None => Self::Document(Box::new(document.clone())),
+        }
+    }
 }
 
 /// The focus of one tree, table or tiles.
@@ -401,6 +417,7 @@ impl DocumentController {
             widget_keys,
             case_pairs: keys::case_pairs(document),
             given: None,
+            chosen_in: None,
             drawn: false,
             drawn_item: None,
             menus,
@@ -504,6 +521,7 @@ impl DocumentController {
             self.case_pairs = keys::case_pairs(document);
             // A new revision lifts the guard against repeats (IA-15).
             self.given = None;
+            self.chosen_in = None;
             self.menus = has_menus(document);
             // Nothing of the new revision has been drawn yet.
             self.drawn = false;
@@ -686,6 +704,7 @@ impl DocumentController {
                 // another document is drawn than the one a shortcut acted on.
                 if matches!(&self.given, Some(Given::Document(given)) if **given != *document) {
                     self.given = None;
+                    self.chosen_in = None;
                 }
                 self.drawn = true;
                 self.drawn_item = self
@@ -804,7 +823,13 @@ impl DocumentController {
     /// checked, then closes the menu; `Cancel`, `NextZone` and
     /// `PreviousZone` close it and give nothing (CM-11); `Interrupt`
     /// closes it and is still [`Outcome::Interrupt`]; every other key does
-    /// nothing. The focus stays on the row (CM-12). A new revision keeps
+    /// nothing. The focus stays on the row (CM-12). Once an entry has been
+    /// chosen, Enter on that row's widget and every shortcut give
+    /// [`Outcome::Continue`] until a new revision is followed, or, without
+    /// revisions, another document of the screen is drawn, as after a
+    /// shortcut: without a keyboard protocol a held Enter's repeats are
+    /// presses, and would activate the row under the menu (CM-10). Enter is
+    /// not affected where no entry was chosen. A new revision keeps
     /// the menu open only with the same row and entries (CM-13); a key that
     /// arrives with the revision that closes it gives nothing, and the
     /// next frame says why ([`Labels::menu_closed`]).
@@ -886,12 +911,15 @@ impl DocumentController {
             }
             let outcome = self.shortcut_outcome(document, *shortcut);
             if outcome != Outcome::Continue {
-                self.given = Some(match document.revision() {
-                    Some(_) => Given::Revision,
-                    None => Given::Document(Box::new(document.clone())),
-                });
+                self.given = Some(Given::on(document));
             }
             return Ok(outcome);
+        }
+        // Enter after a menu's entry was chosen, in the zone it closed onto,
+        // until a new revision (CM-10): a held Enter's repeat.
+        let repeat = self.chosen_in.is_some() && self.chosen_in == self.zone;
+        if key == DocumentKey::Activate && repeat {
+            return Ok(Outcome::Continue);
         }
         if matches!(key, DocumentKey::NextZone | DocumentKey::PreviousZone)
             && !(self.lists.is_empty() && self.entries.is_empty())
@@ -1044,6 +1072,10 @@ impl DocumentController {
                 let outcome = checked_command(document, &open.widget, target, command);
                 if matches!(outcome, Outcome::Command(_)) {
                     self.menu = None;
+                    // A held Enter's repeats, and shortcuts, give nothing
+                    // more until a new revision (CM-10, IA-15).
+                    self.given = Some(Given::on(document));
+                    self.chosen_in = self.zone;
                 }
                 return outcome;
             }
