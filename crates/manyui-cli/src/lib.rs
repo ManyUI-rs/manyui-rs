@@ -109,10 +109,10 @@ pub struct LineOptions<'a> {
     /// for documents that ask for no decision: a hidden line must never be
     /// part of what a person confirms. Public text holding a control is
     /// printed with the control escaped, not hidden (MUI-057); in a private
-    /// view, a line that cannot be printed is hidden too, as before. Never
-    /// applied to a document that must be seen whole
-    /// ([`Document::requires_full_view`], MUI-072): such a line refuses it,
-    /// as without this option, so that it is printed whole or not at all.
+    /// view, a line that cannot be printed is hidden too, as before. A
+    /// document that must be seen whole ([`Document::requires_full_view`],
+    /// MUI-072) is treated the same: hiding a line is not paging it, and no
+    /// line is removed.
     pub hidden_line: Option<&'a str>,
     /// Leave the order of right-to-left text to the terminal (MUI-057,
     /// UT-31), for one that applies the bidirectional algorithm itself:
@@ -155,9 +155,10 @@ pub fn render_document_with_labels(
 ///
 /// Every document is printed whole, in one output: nothing is paged. A
 /// document that must be seen whole ([`Document::requires_full_view`],
-/// MUI-072) is printed exactly as without the mark, with no line hidden
-/// ([`LineOptions::hidden_line`] is not applied), and a line front end
-/// never passes it to a pager or stops it at a `--More--` prompt (FV-08).
+/// MUI-072) is printed exactly as without the mark: [`LineOptions::hidden_line`]
+/// still replaces a line that reads like a choice, where the host passes
+/// it, and no line is removed or paged. A line front end never passes it
+/// to a pager or stops it at a `--More--` prompt (FV-08).
 pub fn render_document_lines(
     document: &Document,
     labels: &Labels<'_>,
@@ -377,10 +378,6 @@ fn lay_out<'v>(
     // The labels the shared text functions take, as printed.
     let printed = bidi::LabelTexts::new(labels, |text| printer.label(text));
     let printed = printed.labels();
-    // A screen that must be seen whole hides no line (MUI-072, FV-08).
-    let hidden_line = options
-        .hidden_line
-        .filter(|_| !document.requires_full_view());
     let mut lines = Vec::new();
     let push = |text: String, choice: bool, lines: &mut Vec<Out<'v>>| {
         lines.push(Out::Line { text, choice });
@@ -397,7 +394,7 @@ fn lay_out<'v>(
         let base = printer.paragraph_base(text, literal);
         for (index, part) in text.split('\n').enumerate() {
             let lead = if index == 0 { prefix } else { &continuation };
-            let line = match hidden_line.filter(|_| !footer) {
+            let line = match options.hidden_line.filter(|_| !footer) {
                 // As before MUI-057 (UT-15).
                 Some(hidden) if !printer.public => {
                     let line = format!("{indent}{lead}{part}");
@@ -2376,35 +2373,44 @@ mod full_view_tests {
         assert!(printed.ends_with("Escape: back\n"));
     }
 
-    /// No line of a full-view document is hidden: a line that reads like a
-    /// numbered choice refuses it, as without `hidden_line`.
+    /// FV-08: a marked screen asking for no decision, such as a running
+    /// screen with a tool's log lines, has a line that reads like a numbered
+    /// choice replaced by the placeholder where the host passes one, as
+    /// without the mark: hiding a line is not paging it.
     #[test]
-    fn a_full_view_document_hides_no_line() {
+    fn a_full_view_document_still_hides_a_line_that_reads_like_a_choice() {
         let labels = Labels::english();
         let options = LineOptions {
             numbered: true,
             hidden_line: Some("[line not shown]"),
             ..LineOptions::default()
         };
-        let plain = Document::new(
-            "s".into(),
-            "T".into(),
-            Widget::Muted {
-                id: "m".into(),
-                text: "1) sda".into(),
-            },
-        )
-        .unwrap();
+        let root = Widget::Group {
+            id: "g".into(),
+            label: String::new(),
+            children: vec![
+                Widget::Warning {
+                    id: "w".into(),
+                    text: "Installing on sda".into(),
+                },
+                Widget::Muted {
+                    id: "log".into(),
+                    text: "1) Partitioning\nCopying files".into(),
+                },
+            ],
+        };
+        let plain = Document::new("run".into(), "T".into(), root).unwrap();
+        let marked = plain.clone().with_requires_full_view().unwrap();
+        let printed = render_document_lines(&marked, &labels, &options).unwrap();
         assert_eq!(
-            render_document_lines(&plain, &labels, &options).unwrap(),
-            "T\n[line not shown]\n"
+            printed,
+            "T\nWarning: Installing on sda\n[line not shown]\nCopying files\n"
         );
-        let marked = plain.with_requires_full_view().unwrap();
         assert_eq!(
-            render_document_lines(&marked, &labels, &options),
-            Err(DocumentRenderError::AmbiguousChoice)
+            printed,
+            render_document_lines(&plain, &labels, &options).unwrap()
         );
-        // As without the option.
+        // Without the option, such a line still refuses a numbered layout.
         let without = LineOptions {
             hidden_line: None,
             ..options
@@ -2412,22 +2418,6 @@ mod full_view_tests {
         assert_eq!(
             render_document_lines(&marked, &labels, &without),
             Err(DocumentRenderError::AmbiguousChoice)
-        );
-        // Printed whole when nothing reads like a choice.
-        let text = Document::new(
-            "s".into(),
-            "T".into(),
-            Widget::Muted {
-                id: "m".into(),
-                text: "sda".into(),
-            },
-        )
-        .unwrap()
-        .with_requires_full_view()
-        .unwrap();
-        assert_eq!(
-            render_document_lines(&text, &labels, &options).unwrap(),
-            "T\nsda\n"
         );
     }
 }
