@@ -1990,11 +1990,17 @@ mod commands {
         assert!(!schema_errors(&value).is_empty());
         let mut value = marked_value();
         value["item_commands"]["files"][0]["label"] = json!("");
-        assert_eq!(code_and_widget(&value), ("command.label", Some("files".into())));
+        assert_eq!(
+            code_and_widget(&value),
+            ("command.label", Some("files".into()))
+        );
         assert!(!schema_errors(&value).is_empty());
         let mut value = marked_value();
         value["item_commands"]["files"][0]["id"] = json!("");
-        assert_eq!(code_and_widget(&value), ("command.id", Some("files".into())));
+        assert_eq!(
+            code_and_widget(&value),
+            ("command.id", Some("files".into()))
+        );
         assert!(!schema_errors(&value).is_empty());
     }
 
@@ -2171,12 +2177,19 @@ mod commands {
         for json in [
             event(r#""row""#, r#""rename""#),
             event(r#"{"item":"a1","extra":1}"#, r#""rename""#),
-            event(r#"{"selection":{"count":3,"generation":17}}"#, r#""rename""#),
+            event(
+                r#"{"selection":{"count":3,"generation":17}}"#,
+                r#""rename""#,
+            ),
             event(r#""widget""#, r#"{"standard":"print"}"#),
             event(r#""widget""#, r#"{"standard":"copy","force":true}"#),
             event(r#""widget""#, "3"),
         ] {
-            assert_eq!(decode_event(&json).unwrap_err().code(), "json.shape", "{json}");
+            assert_eq!(
+                decode_event(&json).unwrap_err().code(),
+                "json.shape",
+                "{json}"
+            );
         }
         let unsafe_revision = r#"{"type":"command","version":"manyui-intent/1","screen_id":"s","revision":9007199254740992,"widget":"files","target":"widget","command":"x"}"#;
         assert_eq!(

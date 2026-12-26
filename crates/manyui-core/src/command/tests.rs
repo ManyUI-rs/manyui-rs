@@ -240,7 +240,10 @@ fn marks_are_kept_in_order_and_shown_only_when_set() {
     let kept = marked.clone().with_ok().with_back().with_revision(5);
     assert_eq!(kept.item_command_marks(), marked.item_command_marks());
     assert_eq!(kept.shortcuts(), marked.shortcuts());
-    assert_eq!(kept.standard_command_marks(), marked.standard_command_marks());
+    assert_eq!(
+        kept.standard_command_marks(),
+        marked.standard_command_marks()
+    );
 }
 
 #[test]
@@ -260,10 +263,8 @@ fn commands_go_on_trees_tables_and_tiles_of_the_body() {
             })
         );
         assert_eq!(
-            files(Vec::new()).with_standard_commands(
-                widget,
-                vec![standard(StandardCommand::Copy, true)]
-            ),
+            files(Vec::new())
+                .with_standard_commands(widget, vec![standard(StandardCommand::Copy, true)]),
             Err(DocumentError::InvalidStandard {
                 widget: widget.into(),
                 problem: StandardProblem::Widget,
@@ -483,9 +484,7 @@ fn a_shortcut_belongs_to_one_command_or_action_of_a_screen() {
         Err(shortcut_error("files", ShortcutProblem::Duplicate))
     );
     // The same key with another modifier is another shortcut.
-    assert!(declared()
-        .with_shortcut("quit", f2.with_shift())
-        .is_ok());
+    assert!(declared().with_shortcut("quit", f2.with_shift()).is_ok());
 }
 
 #[test]
@@ -572,7 +571,9 @@ fn standard_commands_are_declared_once_each() {
         (files(Vec::new()), "map"),
         (no_table(), "files"),
     ] {
-        let marked = document.with_standard_commands(widget, all.to_vec()).unwrap();
+        let marked = document
+            .with_standard_commands(widget, all.to_vec())
+            .unwrap();
         assert_eq!(marked.standard_commands(widget), all);
     }
     // A host's own key is checked as any shortcut.
@@ -774,7 +775,10 @@ fn widgets_commands_and_targets_must_match_the_document() {
         (on("missing"), IntentError::UnknownWidget),
         // Declared on the table, not the tiles.
         (on("map"), IntentError::UnknownCommand),
-        (intent(item("a1"), host("open")), IntentError::UnknownCommand),
+        (
+            intent(item("a1"), host("open")),
+            IntentError::UnknownCommand,
+        ),
         (intent(item("a1"), host("")), IntentError::UnknownCommand),
         (intent(item("a1"), host("trash")), IntentError::Disabled),
         (intent(item("c3"), host("rename")), IntentError::UnknownItem),
@@ -840,7 +844,10 @@ fn back_and_forward_follow_the_standard_marks() {
     };
     // Without the marks, as before: tiles take Back, a table neither.
     let plain = files(Vec::new());
-    assert_eq!(plain.check_item_intent(&back("map", ItemAction::Back)), Ok(()));
+    assert_eq!(
+        plain.check_item_intent(&back("map", ItemAction::Back)),
+        Ok(())
+    );
     for (widget, action) in [
         ("files", ItemAction::Back),
         ("files", ItemAction::Forward),

@@ -1363,7 +1363,8 @@ impl Document {
                 .iter()
                 .filter_map(|declared| declared.shortcut.as_ref()),
         )?;
-        self.standard_commands.push((widget.to_owned(), declarations));
+        self.standard_commands
+            .push((widget.to_owned(), declarations));
         Ok(self)
     }
 
@@ -1436,12 +1437,9 @@ impl Document {
             .item_commands
             .iter()
             .flat_map(|(_, commands)| commands.iter().filter_map(|command| command.shortcut));
-        let standard = self
-            .standard_commands
-            .iter()
-            .flat_map(|(_, declarations)| {
-                declarations.iter().filter_map(|declared| declared.shortcut)
-            });
+        let standard = self.standard_commands.iter().flat_map(|(_, declarations)| {
+            declarations.iter().filter_map(|declared| declared.shortcut)
+        });
         let actions = self.shortcuts.iter().map(|(_, shortcut)| *shortcut);
         commands.chain(actions).chain(standard)
     }
