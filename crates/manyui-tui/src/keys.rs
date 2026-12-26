@@ -248,7 +248,9 @@ fn bare_refused(document: &Document, shortcut: &Shortcut) -> bool {
     let marked = !document.literals().is_empty()
         || !document.literal_columns().is_empty()
         || !document.untrusted_columns().is_empty()
-        || holds(document, |widget| matches!(widget, Widget::Untrusted { .. }));
+        || holds(document, |widget| {
+            matches!(widget, Widget::Untrusted { .. })
+        });
     bare(shortcut) && marked
 }
 
