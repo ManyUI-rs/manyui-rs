@@ -494,7 +494,9 @@ fn a_second_action_waits_for_the_frame_of_the_first() {
 }
 
 /// A command given by a shortcut is an action (MUI-068 MK-03, IA-15): only
-/// on the presented frame, and never twice before the next one.
+/// on the presented frame, and never twice before the next one. The
+/// controller itself gives one shortcut outcome per revision, so a held
+/// key gives nothing more, even on a new frame of the same revision.
 #[test]
 fn a_shortcut_acts_only_on_the_presented_frame() {
     use manyui_core::{CommandName, CommandTarget, ItemCommand, Shortcut, ShortcutKey};
@@ -521,13 +523,32 @@ fn a_shortcut_acts_only_on_the_presented_frame() {
                 && intent.command == CommandName::Host("rename".into())),
         "{outcome:?}"
     );
+    // Pressed again, or repeated: nothing, accepted as navigation; and the
+    // gate refuses another action before the next frame.
+    let again = gate.handle(DocumentKey::Shortcut(f2));
+    assert_eq!(again, Ok(Outcome::Continue));
     assert_eq!(
-        gate.handle(DocumentKey::Shortcut(f2)),
+        gate.handle(DocumentKey::Activate),
         Err(GateError::UnseenFocus)
     );
+    // A new frame of the same document: still nothing (IA-15).
+    let second = draw(&mut renderer, &mut gate);
+    gate.presented(second).unwrap();
+    let again = gate.handle(DocumentKey::Shortcut(f2));
+    assert_eq!(again, Ok(Outcome::Continue));
     // Ctrl+C is Interrupt in any state (SC-07).
     let interrupt = gate.handle(DocumentKey::Interrupt);
     assert_eq!(interrupt, Ok(Outcome::Interrupt));
+    // The host's answer, a new revision, once presented: one command again.
+    let answer = gate.document().clone().with_revision(1);
+    gate.replace_document(answer);
+    let third = draw(&mut renderer, &mut gate);
+    gate.presented(third).unwrap();
+    let outcome = gate.handle(DocumentKey::Shortcut(f2));
+    assert!(
+        matches!(&outcome, Ok(Outcome::Command(intent)) if intent.revision == Some(1)),
+        "{outcome:?}"
+    );
 }
 
 #[test]

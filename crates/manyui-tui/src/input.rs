@@ -152,12 +152,27 @@ pub struct DocumentController {
     /// it decodes exactly as before (IA-13).
     action_keys: Vec<Shortcut>,
     widget_keys: Vec<Shortcut>,
+    /// Set once a shortcut has given an outcome, until what lifts it
+    /// (IA-15): see [`Self::handle`].
+    given: Option<Given>,
     /// Whether the revision followed has been drawn: a shortcut acts only
     /// on a drawn frame (IA-15).
     drawn: bool,
     /// The focused row or tile of the last frame drawn, widget and item:
     /// an item's shortcut acts only on a focus that was drawn (IA-15).
     drawn_item: Option<(String, String)>,
+}
+
+/// What lifts the guard against a held shortcut's repeats (MUI-061 IA-15):
+/// see [`DocumentController::handle`].
+#[derive(Clone, Debug)]
+enum Given {
+    /// A new revision of the screen, as [`DocumentController::follow`] sees
+    /// it.
+    Revision,
+    /// On a document without revisions, another document of the screen,
+    /// drawn: this is the one the shortcut acted on.
+    Document(Box<Document>),
 }
 
 /// The focus of one tree, table or tiles.
@@ -332,6 +347,7 @@ impl DocumentController {
             key_input: KeyInput::default(),
             action_keys,
             widget_keys,
+            given: None,
             drawn: false,
             drawn_item: None,
         }
@@ -413,6 +429,8 @@ impl DocumentController {
                 list.rebase(document);
             }
             (self.action_keys, self.widget_keys) = bound_keys(document);
+            // A new revision lifts the guard against repeats (IA-15).
+            self.given = None;
             // Nothing of the new revision has been drawn yet.
             self.drawn = false;
             self.drawn_item = None;
@@ -542,7 +560,11 @@ impl DocumentController {
                 if let Some(zone) = self.list_zone() {
                     self.lists[zone].shown();
                 }
-                // And so may a shortcut (IA-15).
+                // And so may a shortcut (IA-15); without revisions, once
+                // another document is drawn than the one a shortcut acted on.
+                if matches!(&self.given, Some(Given::Document(given)) if **given != *document) {
+                    self.given = None;
+                }
                 self.drawn = true;
                 self.drawn_item = self
                     .focused_item()
@@ -603,6 +625,22 @@ impl DocumentController {
     /// (MK-06); and no letter or digit alone on a screen holding literal or
     /// untrusted text (IA-13). Ctrl+C is [`DocumentKey::Interrupt`], whatever
     /// the screen declares (SC-07), and is never held.
+    ///
+    /// Repeats (IA-15): without a keyboard protocol crossterm reports every
+    /// key as pressed, a held key's repeats included, so holding Delete
+    /// would give a run of commands on the same row. A shortcut therefore
+    /// gives at most one outcome per revision: once one has given an
+    /// [`Outcome::Command`], an action's [`Outcome::Select`] or a Back or
+    /// Forward [`Outcome::Intent`], every further shortcut gives
+    /// [`Outcome::Continue`] until a new revision of the screen is
+    /// followed. On a document without revisions, it lasts until another
+    /// document of the screen is drawn ([`Self::render`]), compared with
+    /// the one the shortcut acted on: the same document drawn again lifts
+    /// nothing, so a host that answers a command with an unchanged screen
+    /// and wants the key to act again gives its documents revisions. Other
+    /// keys, the navigation keys and Enter included, are not affected. A
+    /// shortcut held while edits are in flight is released on the new
+    /// revision, which lifts the guard first.
     pub fn handle(
         &mut self,
         document: &Document,
@@ -663,7 +701,19 @@ impl DocumentController {
         key: DocumentKey,
     ) -> Result<Outcome, StaleScreen> {
         if let DocumentKey::Shortcut(shortcut) = &key {
-            return Ok(self.shortcut_outcome(document, *shortcut));
+            // One shortcut outcome per revision (IA-15): crossterm reports
+            // each legacy key as pressed, a held key's repeats included.
+            if self.given.is_some() {
+                return Ok(Outcome::Continue);
+            }
+            let outcome = self.shortcut_outcome(document, *shortcut);
+            if outcome != Outcome::Continue {
+                self.given = Some(match document.revision() {
+                    Some(_) => Given::Revision,
+                    None => Given::Document(Box::new(document.clone())),
+                });
+            }
+            return Ok(outcome);
         }
         if matches!(key, DocumentKey::NextZone | DocumentKey::PreviousZone)
             && !(self.lists.is_empty() && self.entries.is_empty())

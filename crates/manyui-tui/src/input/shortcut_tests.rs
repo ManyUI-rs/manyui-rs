@@ -97,11 +97,12 @@ fn standard(command: StandardCommand, shortcut: Option<Shortcut>) -> StandardDec
 
 /// A file list and two choices, `reload` an action; no shortcut.
 fn plain_files() -> Document {
-    let children = vec![
-        table("files", &["..", "a", "b"]),
-        choice("reload"),
-        choice("close"),
-    ];
+    plain_files_in(&["..", "a", "b"])
+}
+
+/// [`plain_files`] with the rows `rows`.
+fn plain_files_in(rows: &[&str]) -> Document {
+    let children = vec![table("files", rows), choice("reload"), choice("close")];
     screen(children).with_action("reload").unwrap()
 }
 
@@ -110,6 +111,11 @@ fn plain_files() -> Document {
 /// and `o` opens; `..` takes no command and `b` only rename (IA-02); Copy
 /// on Ctrl+Insert, Paste on the renderer's Ctrl+V, Back on Ctrl+B.
 fn files() -> Document {
+    files_in(&["..", "a", "b"])
+}
+
+/// [`files`] with the rows `rows`, which hold `..` and `b`.
+fn files_in(rows: &[&str]) -> Document {
     let share = ItemCommand {
         enabled: false,
         ..bound("share", f(4))
@@ -126,7 +132,7 @@ fn files() -> Document {
         standard(StandardCommand::Paste, None),
         standard(StandardCommand::Back, Some(ctrl('b'))),
     ];
-    plain_files()
+    plain_files_in(rows)
         .with_shortcut("reload", ctrl('r'))
         .unwrap()
         .with_item_commands("files", commands)
@@ -163,7 +169,17 @@ fn draw(c: &mut DocumentController, doc: &Document) -> String {
     text(&terminal)
 }
 
+/// A press of its own: the guard against a held key's repeats (IA-15) is
+/// lifted first, as a new revision would lift it, so that the tests of
+/// routing see each press alone. The guard's own tests use [`repeat`].
 fn press(c: &mut DocumentController, doc: &Document, shortcut: Shortcut) -> Outcome {
+    c.given = None;
+    repeat(c, doc, shortcut)
+}
+
+/// A press as crossterm reports one without a keyboard protocol, where a
+/// held key's repeats are presses too: the guard against them stays.
+fn repeat(c: &mut DocumentController, doc: &Document, shortcut: Shortcut) -> Outcome {
     c.handle(doc, DocumentKey::Shortcut(shortcut)).unwrap()
 }
 
@@ -187,6 +203,17 @@ fn command(target: CommandTarget, command: CommandName) -> Outcome {
 /// The command `name` on the row `item`.
 fn on(item: &str, name: CommandName) -> Outcome {
     command(CommandTarget::Item(item.into()), name)
+}
+
+/// [`on`], on the revision `revision`.
+fn on_revision(revision: u64, item: &str, name: CommandName) -> Outcome {
+    let Outcome::Command(intent) = on(item, name) else {
+        unreachable!("`on` gives a command");
+    };
+    Outcome::Command(CommandIntent {
+        revision: Some(revision),
+        ..intent
+    })
 }
 
 fn host(id: &str) -> CommandName {
@@ -680,6 +707,93 @@ fn screens_draw_as_before_without_shortcuts_or_without_the_controller() {
     let hinted = draw(&mut c, &marked);
     assert!(hinted.contains("RELOAD (reload) [Ctrl+R]"), "{hinted}");
     assert_eq!(hinted.replace(" [Ctrl+R]", "         "), free(&plain));
+}
+
+/// MUI-061 IA-15: without a keyboard protocol crossterm reports a held
+/// Delete as a run of presses; it gives one command per revision, and a
+/// new revision, once drawn, gives one again.
+#[test]
+fn a_held_shortcut_gives_one_outcome_per_revision() {
+    let doc = files().with_revision(1);
+    let mut c = DocumentController::new(&doc);
+    draw(&mut c, &doc);
+    down(&mut c, &doc);
+    assert_eq!(c.focused_item(), Some(("files", "a")));
+    let trash = on_revision(1, "a", host("trash"));
+    assert_eq!(repeat(&mut c, &doc, DELETE), trash);
+    assert_eq!(repeat(&mut c, &doc, DELETE), Outcome::Continue);
+    // Nor another shortcut, nor the same revision drawn again.
+    for shortcut in [f(2), ctrl('r'), DELETE] {
+        let outcome = repeat(&mut c, &doc, shortcut);
+        assert_eq!(outcome, Outcome::Continue, "{shortcut:?}");
+    }
+    draw(&mut c, &doc);
+    assert_eq!(repeat(&mut c, &doc, DELETE), Outcome::Continue);
+    // The next revision: nothing before it is drawn, then one command.
+    let next = files().with_revision(2);
+    assert_eq!(repeat(&mut c, &next, DELETE), Outcome::Continue);
+    draw(&mut c, &next);
+    let trash = on_revision(2, "a", host("trash"));
+    assert_eq!(repeat(&mut c, &next, DELETE), trash);
+    assert_eq!(repeat(&mut c, &next, DELETE), Outcome::Continue);
+}
+
+/// IA-15: once a shortcut has given an outcome, the navigation keys still
+/// move the focus and Enter still acts on the same revision, but no
+/// shortcut gives anything until the next one.
+#[test]
+fn after_a_shortcut_navigation_keys_lift_nothing() {
+    let doc = files().with_revision(1);
+    let mut c = DocumentController::new(&doc);
+    draw(&mut c, &doc);
+    assert_eq!(repeat(&mut c, &doc, ctrl('r')), select("reload"));
+    assert_eq!(repeat(&mut c, &doc, ctrl('r')), Outcome::Continue);
+    // Down to `a`, drawn: its commands give nothing on this revision.
+    down(&mut c, &doc);
+    assert_eq!(c.focused_item(), Some(("files", "a")));
+    for shortcut in [f(2), DELETE, ctrl('v'), ctrl('b')] {
+        let outcome = repeat(&mut c, &doc, shortcut);
+        assert_eq!(outcome, Outcome::Continue, "{shortcut:?}");
+    }
+    // Enter is not a shortcut: it activates the row.
+    let activate = ItemIntent {
+        screen_id: "files".into(),
+        revision: Some(1),
+        widget: "files".into(),
+        action: ItemAction::Activate("a".into()),
+    };
+    let activated = c.handle(&doc, DocumentKey::Activate);
+    assert_eq!(activated, Ok(Outcome::Intent(activate)));
+    // On the choices, the action's key gives nothing either.
+    c.handle(&doc, DocumentKey::NextZone).unwrap();
+    draw(&mut c, &doc);
+    assert_eq!(c.focused_choice(), Some("reload"));
+    assert_eq!(repeat(&mut c, &doc, ctrl('r')), Outcome::Continue);
+    let next = files().with_revision(2);
+    draw(&mut c, &next);
+    assert_eq!(repeat(&mut c, &next, ctrl('r')), select("reload"));
+}
+
+/// IA-15 on documents without revisions: the guard lasts until another
+/// document of the screen is drawn; the same document drawn again, or
+/// another one not drawn yet, lifts nothing.
+#[test]
+fn without_revisions_another_document_drawn_lifts_the_guard() {
+    let doc = files();
+    let mut c = DocumentController::new(&doc);
+    draw(&mut c, &doc);
+    down(&mut c, &doc);
+    assert_eq!(repeat(&mut c, &doc, DELETE), on("a", host("trash")));
+    assert_eq!(repeat(&mut c, &doc, DELETE), Outcome::Continue);
+    draw(&mut c, &doc);
+    assert_eq!(repeat(&mut c, &doc, DELETE), Outcome::Continue);
+    // The host's answer: a file `c` appeared.
+    let after = files_in(&["..", "a", "b", "c"]);
+    assert_eq!(repeat(&mut c, &after, DELETE), Outcome::Continue);
+    draw(&mut c, &after);
+    assert_eq!(c.focused_item(), Some(("files", "a")));
+    assert_eq!(repeat(&mut c, &after, DELETE), on("a", host("trash")));
+    assert_eq!(repeat(&mut c, &after, DELETE), Outcome::Continue);
 }
 
 #[cfg(feature = "crossterm")]
