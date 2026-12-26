@@ -111,6 +111,19 @@ impl KeyInput {
             Self::LegacyXterm => legacy_receives(shortcut, true),
         }
     }
+
+    /// Whether Shift on a letter is read from the character's case, as in
+    /// every mode without a keyboard protocol (MUI-068 MK-12): Caps Lock
+    /// then sends `X` for `x` and `x` for Shift+X, so a screen that binds
+    /// both a letter alone and the letter with Shift receives neither (see
+    /// [`case_pairs`]). Ctrl with a letter sends one control byte whatever
+    /// the case, so Caps Lock changes nothing there, and Ctrl with Shift is
+    /// never received (MK-13).
+    pub(crate) fn shift_from_case(self) -> bool {
+        match self {
+            Self::Legacy | Self::LegacyScreen | Self::LegacyXterm => true,
+        }
+    }
 }
 
 /// [`KeyInput::receives`] without a keyboard protocol; `parameters` says
@@ -286,10 +299,65 @@ fn bare_refused(document: &Document, shortcut: &Shortcut) -> bool {
     bare(shortcut) && marked
 }
 
+/// The letter of `shortcut` when it is a letter alone or with Shift, without
+/// Primary or Alt: the keys whose Shift Caps Lock swaps (MK-12).
+fn plain_letter(shortcut: &Shortcut) -> Option<char> {
+    match shortcut.key {
+        ShortcutKey::Letter(letter) if !shortcut.primary && !shortcut.alt => Some(letter),
+        _ => None,
+    }
+}
+
+/// The letters `document` binds both alone and with Shift, to any action,
+/// item command or standard command, whatever their targets (MUI-068
+/// MK-12), sorted, each once. Where Shift is read from the character's
+/// case ([`KeyInput::shift_from_case`]), Caps Lock swaps the two keys, so
+/// neither is received there: their hints are hidden, they are never
+/// routed, and both stay reachable from the row menu (IA-16). A screen
+/// that binds only one of the two keeps it.
+pub(crate) fn case_pairs(document: &Document) -> Vec<char> {
+    let mut bound: Vec<Shortcut> = document
+        .shortcuts()
+        .iter()
+        .map(|(_, shortcut)| *shortcut)
+        .collect();
+    for (_, commands) in document.item_command_marks() {
+        bound.extend(commands.iter().filter_map(|command| command.shortcut));
+    }
+    for (_, declarations) in document.standard_command_marks() {
+        bound.extend(declarations.iter().filter_map(|declared| declared.shortcut));
+    }
+    let alone = |letter: &char| bound.contains(&Shortcut::new(ShortcutKey::Letter(*letter)));
+    let mut pairs: Vec<char> = bound
+        .iter()
+        .filter(|shortcut| shortcut.shift)
+        .filter_map(plain_letter)
+        .filter(alone)
+        .collect();
+    pairs.sort_unstable();
+    pairs.dedup();
+    pairs
+}
+
+/// Whether `shortcut` is a letter that Caps Lock swaps with another key the
+/// screen binds, `pairs` being its [`case_pairs`], so that `input` does not
+/// receive it (MUI-068 MK-12).
+pub(crate) fn case_swapped(input: KeyInput, pairs: &[char], shortcut: &Shortcut) -> bool {
+    input.shift_from_case() && plain_letter(shortcut).is_some_and(|letter| pairs.contains(&letter))
+}
+
 /// Whether the shortcut `shortcut`, declared by `document`, acts there with
-/// `input`, and so whether its hint is shown (MUI-068 MK-12, IA-16).
+/// `input`, and so whether its hint is shown (MUI-068 MK-12, IA-16): never
+/// a letter that the screen also binds with the other case
+/// ([`case_pairs`]) where Caps Lock swaps them.
 pub(crate) fn acts(input: KeyInput, document: &Document, shortcut: &Shortcut) -> bool {
-    keys_allowed(document) && input.receives(shortcut) && !bare_refused(document, shortcut)
+    // The pairs are looked for only for a letter alone or with Shift.
+    let swapped =
+        plain_letter(shortcut).is_some() && case_swapped(input, &case_pairs(document), shortcut);
+    keys_allowed(document)
+        && input.receives(shortcut)
+        && !swapped
+        && !bare_refused(document, shortcut)
 }
 
 /// Whether `shortcut` acts while a text entry has the focus (MUI-061

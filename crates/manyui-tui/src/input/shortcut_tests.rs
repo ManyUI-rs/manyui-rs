@@ -796,6 +796,106 @@ fn without_revisions_another_document_drawn_lifts_the_guard() {
     assert_eq!(repeat(&mut c, &after, DELETE), Outcome::Continue);
 }
 
+/// MUI-068 MK-12: without a keyboard protocol Shift on a letter is read
+/// from the character's case, so Caps Lock swaps `n` and Shift+N. On a
+/// screen binding both, to any actions or commands, neither is received:
+/// no hint, no routing. A letter bound in one case only, and Ctrl with a
+/// letter, are received.
+#[test]
+fn a_letter_bound_alone_and_with_shift_is_not_receivable() {
+    let children = vec![
+        table("files", &["a"]),
+        choice("next"),
+        choice("new"),
+        choice("done"),
+        choice("open"),
+        choice("find"),
+    ];
+    // `d` on an action, Shift+D on the table's command.
+    let commands = vec![bound("discard", letter('d').with_shift())];
+    let mut doc = screen(children)
+        .with_item_commands("files", commands)
+        .unwrap();
+    for (id, shortcut) in [
+        ("next", letter('n')),
+        ("new", letter('n').with_shift()),
+        ("done", letter('d')),
+        ("open", letter('o')),
+        ("find", ctrl('n')),
+    ] {
+        doc = doc
+            .with_action(id)
+            .unwrap()
+            .with_shortcut(id, shortcut)
+            .unwrap();
+    }
+    assert_eq!(keys::case_pairs(&doc), ['d', 'n']);
+    for input in INPUTS {
+        let mut c = DocumentController::new(&doc).with_key_input(input);
+        for shortcut in [
+            letter('n'),
+            letter('n').with_shift(),
+            letter('d'),
+            letter('d').with_shift(),
+        ] {
+            assert!(!c.receivable(&shortcut), "{shortcut:?}");
+            assert!(input.receives(&shortcut), "{shortcut:?}");
+        }
+        assert!(c.receivable(&letter('o')));
+        assert!(c.receivable(&ctrl('n')));
+        assert!(!c.receivable(&ctrl('n').with_shift()));
+        let text = draw(&mut c, &doc);
+        assert!(text.contains("OPEN (open) [o]"), "{text}");
+        assert!(text.contains("FIND (find) [Ctrl+N]"), "{text}");
+        for hint in ["[n]", "[Shift+N]", "[d]"] {
+            assert!(!text.contains(hint), "{hint}: {text}");
+        }
+        for shortcut in [letter('n'), letter('n').with_shift(), letter('d')] {
+            let outcome = press(&mut c, &doc, shortcut);
+            assert_eq!(outcome, Outcome::Continue, "{shortcut:?}");
+        }
+        assert_eq!(press(&mut c, &doc, letter('o')), select("open"));
+        assert_eq!(press(&mut c, &doc, ctrl('n')), select("find"));
+    }
+}
+
+/// MK-12: a letter bound in one case only stays receivable, and a new
+/// revision that binds the other case too makes both unreceivable once
+/// followed.
+#[test]
+fn a_letter_bound_in_one_case_is_receivable() {
+    let single = screen(vec![choice("new"), choice("close")])
+        .with_action("new")
+        .unwrap()
+        .with_shortcut("new", letter('n').with_shift())
+        .unwrap();
+    assert!(keys::case_pairs(&single).is_empty());
+    for input in INPUTS {
+        let mut c = DocumentController::new(&single).with_key_input(input);
+        assert!(c.receivable(&letter('n').with_shift()));
+        let text = draw(&mut c, &single);
+        assert!(text.contains("NEW (new) [Shift+N]"), "{text}");
+        let outcome = press(&mut c, &single, letter('n').with_shift());
+        assert_eq!(outcome, select("new"));
+    }
+    let first = single.clone().with_revision(1);
+    let second = single
+        .with_action("close")
+        .unwrap()
+        .with_shortcut("close", letter('n'))
+        .unwrap()
+        .with_revision(2);
+    let mut c = DocumentController::new(&first);
+    assert!(c.receivable(&letter('n').with_shift()));
+    let text = draw(&mut c, &second);
+    assert!(!c.receivable(&letter('n').with_shift()));
+    assert!(!c.receivable(&letter('n')));
+    assert!(!text.contains("[Shift+N]"), "{text}");
+    assert!(!text.contains("[n]"), "{text}");
+    let outcome = press(&mut c, &second, letter('n').with_shift());
+    assert_eq!(outcome, Outcome::Continue);
+}
+
 #[cfg(feature = "crossterm")]
 mod decoding {
     use super::*;
@@ -1030,5 +1130,33 @@ mod decoding {
         assert_eq!(decode(&c, KeyCode::F(2), NONE), None);
         // A function key alone acts there (MK-17).
         assert_eq!(decode(&c, KeyCode::F(1), NONE), shortcut(f(1)));
+    }
+
+    /// MK-12: on a screen binding both `n` and Shift+N, which Caps Lock
+    /// swaps, neither character decodes as a shortcut; `o`, bound in one
+    /// case only, does.
+    #[test]
+    fn a_letter_bound_in_both_cases_is_not_decoded() {
+        let mut doc = screen(vec![choice("next"), choice("new"), choice("open")]);
+        for (id, shortcut) in [
+            ("next", letter('n')),
+            ("new", letter('n').with_shift()),
+            ("open", letter('o')),
+        ] {
+            doc = doc
+                .with_action(id)
+                .unwrap()
+                .with_shortcut(id, shortcut)
+                .unwrap();
+        }
+        for input in INPUTS {
+            let c = DocumentController::new(&doc).with_key_input(input);
+            for (ch, modifiers) in [('n', NONE), ('N', NONE), ('N', SHIFT), ('n', SHIFT)] {
+                let event = KeyEvent::new(KeyCode::Char(ch), modifiers);
+                assert_eq!(c.decode_key(&event), decode_key(&event), "{event:?}");
+            }
+            let o = decode(&c, KeyCode::Char('o'), NONE);
+            assert_eq!(o, shortcut(letter('o')));
+        }
     }
 }

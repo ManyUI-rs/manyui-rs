@@ -152,6 +152,12 @@ pub struct DocumentController {
     /// it decodes exactly as before (IA-13).
     action_keys: Vec<Shortcut>,
     widget_keys: Vec<Shortcut>,
+    /// The letters the document followed binds both alone and with Shift
+    /// ([`keys::case_pairs`]), which Caps Lock swaps where Shift is read
+    /// from the character's case, so that neither is received there
+    /// (MK-12): computed with the bindings, when the controller is made and
+    /// when [`Self::follow`] sees a new revision.
+    case_pairs: Vec<char>,
     /// Set once a shortcut has given an outcome, until what lifts it
     /// (IA-15): see [`Self::handle`].
     given: Option<Given>,
@@ -347,6 +353,7 @@ impl DocumentController {
             key_input: KeyInput::default(),
             action_keys,
             widget_keys,
+            case_pairs: keys::case_pairs(document),
             given: None,
             drawn: false,
             drawn_item: None,
@@ -386,6 +393,17 @@ impl DocumentController {
     /// stage (MK-15), will add an input in which every shortcut of the
     /// vocabulary is received.
     ///
+    /// The answer also depends on the screen: without a keyboard protocol
+    /// Shift on a letter is read from the character's case, so Caps Lock
+    /// swaps `x` and Shift+X, and on a screen that binds both a letter
+    /// alone and the same letter with Shift, to any actions, item commands
+    /// or standard commands, neither is received. Both stay reachable from
+    /// the menu. A screen that binds only one of the two keeps it. The
+    /// screen is the document this controller was made for, or the latest
+    /// revision it has followed (through [`Self::render`], [`Self::handle`],
+    /// [`Self::release`] or [`Self::set_focused_choice`]). Ctrl with a
+    /// letter does not depend on the case.
+    ///
     /// This assumes raw mode, with `ISIG` and `IEXTEN` off: outside it,
     /// Ctrl+X, Ctrl+V, Ctrl+A and Ctrl+Z, like every Ctrl+letter shortcut,
     /// may be taken by the terminal's line discipline before the TUI reads
@@ -393,6 +411,7 @@ impl DocumentController {
     /// SIGINT), whatever this says.
     pub fn receivable(&self, shortcut: &Shortcut) -> bool {
         self.key_input.receives(shortcut)
+            && !keys::case_swapped(self.key_input, &self.case_pairs, shortcut)
     }
 
     /// The focused tree, table or tiles, as an index into `lists`.
@@ -429,6 +448,7 @@ impl DocumentController {
                 list.rebase(document);
             }
             (self.action_keys, self.widget_keys) = bound_keys(document);
+            self.case_pairs = keys::case_pairs(document);
             // A new revision lifts the guard against repeats (IA-15).
             self.given = None;
             // Nothing of the new revision has been drawn yet.
