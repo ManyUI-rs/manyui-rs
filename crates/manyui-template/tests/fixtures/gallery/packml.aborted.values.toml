@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: The PackML machine Aborted during batch 4: only Clear is enabled, then Reset from Stopped.
+
+# Aborted, 12 packs into batch 4.
+state = "Aborted"
+state_tone = "critical"
+state_hint = "Aborted: Clear is needed, then Reset."
+lamp = { tiers = ["red", "amber", "green", "blue", "white"], labels = ["Stopped or aborted", "Held or suspended", "Execute", "Reset needed", "Idle"], value = ["on", "off", "off", "off", "off"] }
+lamp_text = "Red on (Stopped or aborted)"
+
+mode = "Production"
+mode_production_enabled = false
+mode_maintenance_enabled = true
+mode_manual_enabled = true
+
+speed = { value = 0, min = 0, max = 200, step = 1, unit = "packs/min", setpoint = 120 }
+speed_text = "0 packs per minute (setpoint 120), normal"
+speed_display = "0 packs/min"
+setpoint = "120"
+setpoint_caret = 3
+setpoint_error = { absent = true }
+
+good = { value = 12, target = 60, unit = "packs", higher_is_better = true }
+good_text = "12 of a batch of 60"
+good_display = "12"
+reject = { value = 0, target = 0, unit = "packs", higher_is_better = false }
+reject_text = "0 rejected"
+reject_display = "0"
+availability = { value = 77.8, target = 90, unit = "%", higher_is_better = true }
+availability_text = "In Execute 7 s of 9 s since Start"
+availability_display = "77.8 %"
+batch = { value = 3, digits = 4, decimals = 0, min = 0, max = 9999, step = 1 }
+batch_text = "3 batches completed"
+batch_display = "3"
+
+# The commands the state allows, and only those (PackML).
+reset_enabled = false
+start_enabled = false
+stop_enabled = false
+hold_enabled = false
+unhold_enabled = false
+suspend_enabled = false
+unsuspend_enabled = false
+abort_enabled = false
+clear_enabled = true
