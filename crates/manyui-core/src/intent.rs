@@ -15,8 +15,11 @@ pub struct ItemIntent {
     pub action: ItemAction,
 }
 
-/// What an item intent asks. Exhaustive: an application decides on each
-/// action, and a new one is a deliberate change.
+/// What an item intent asks. An application decides on each action.
+///
+/// More actions may come (MUI-069): match with a wildcard arm that fails
+/// closed, refusing an action it does not know.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ItemAction {
     /// Focus reached an item (a row or a tile). Host state, such as a details

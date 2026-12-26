@@ -21,6 +21,10 @@ pub const INTENT_VERSION: &str = "manyui-intent/1";
 pub const INTENT_SCHEMA: &str = include_str!("../schema/manyui-intent-1.schema.json");
 
 /// An event for the host.
+///
+/// More events may come (MUI-069): match with a wildcard arm that fails
+/// closed, refusing an event it does not know.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// A choice was made (MUI-003).
@@ -142,7 +146,8 @@ enum Direction {
 }
 
 /// Write an event as `manyui-intent/1`, compact. Refuses an integer beyond
-/// [`crate::MAX_SAFE_INTEGER`] (`unsafe-integer`).
+/// [`crate::MAX_SAFE_INTEGER`] (`unsafe-integer`), and an item action or a
+/// command target that this version cannot name (`invalid`).
 pub fn encode_event(event: &Event) -> Result<String, JsonError> {
     let version = INTENT_VERSION.to_owned();
     let event = match event {
@@ -187,6 +192,9 @@ pub fn encode_event(event: &Event) -> Result<String, JsonError> {
                             PageStep::Next => StepJson::Next,
                         },
                     },
+                    // An action this version does not know has no name
+                    // here.
+                    _ => return Err(JsonError::widget("invalid", &intent.widget)),
                 },
             }
         }
