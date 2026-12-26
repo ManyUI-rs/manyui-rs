@@ -493,6 +493,43 @@ fn a_second_action_waits_for_the_frame_of_the_first() {
     );
 }
 
+/// A command given by a shortcut is an action (MUI-068 MK-03, IA-15): only
+/// on the presented frame, and never twice before the next one.
+#[test]
+fn a_shortcut_acts_only_on_the_presented_frame() {
+    use manyui_core::{CommandName, CommandTarget, ItemCommand, Shortcut, ShortcutKey};
+    let f2 = Shortcut::new(ShortcutKey::F(2));
+    let rename = ItemCommand {
+        shortcut: Some(f2),
+        ..ItemCommand::new("rename", "Renommer")
+    };
+    let doc = table("Fichier 59")
+        .with_item_commands("table", vec![rename])
+        .unwrap();
+    let mut renderer = renderer();
+    let mut gate = ControllerGate::new(doc).unwrap();
+    assert_eq!(
+        gate.handle(DocumentKey::Shortcut(f2)),
+        Err(GateError::NotOnScreen)
+    );
+    let first = draw(&mut renderer, &mut gate);
+    gate.presented(first).unwrap();
+    let outcome = gate.handle(DocumentKey::Shortcut(f2));
+    assert!(
+        matches!(&outcome, Ok(Outcome::Command(intent))
+            if intent.target == CommandTarget::Item("row-0".into())
+                && intent.command == CommandName::Host("rename".into())),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        gate.handle(DocumentKey::Shortcut(f2)),
+        Err(GateError::UnseenFocus)
+    );
+    // Ctrl+C is Interrupt in any state (SC-07).
+    let interrupt = gate.handle(DocumentKey::Interrupt);
+    assert_eq!(interrupt, Ok(Outcome::Interrupt));
+}
+
 #[test]
 fn a_draw_that_fails_while_writing_discards_the_pending_frame() {
     let doc = table("Fichier 59");

@@ -8,7 +8,8 @@
 //! - **navigation** ([`Outcome::Continue`], and item intents
 //!   [`ItemAction::Select`] and [`ItemAction::Need`], which are host state
 //!   and data requests): accepted while the current frame is on screen;
-//! - **action**: every other outcome, including variants added later,
+//! - **action**: every other outcome, including a command given by a
+//!   shortcut ([`Outcome::Command`], MUI-068) and variants added later,
 //!   accepted only while no key has been accepted since the presented
 //!   frame was committed.
 //!
@@ -56,6 +57,8 @@ impl Controller for TuiController {
                 ItemAction::Select(_) | ItemAction::Need { .. } => KeyKind::Navigation,
                 _ => KeyKind::Action,
             },
+            // A command acts on what the person saw (MUI-068 MK-03, IA-15).
+            Outcome::Command(_) => KeyKind::Action,
             _ => KeyKind::Action,
         }
     }
