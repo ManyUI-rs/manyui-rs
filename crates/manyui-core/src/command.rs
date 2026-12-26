@@ -328,12 +328,43 @@ pub fn scroll_key(character: char) -> Option<ScrollAction> {
         .map(|(_, action)| *action)
 }
 
+/// The standard command whose CUA clipboard key `shortcut` is, if it is
+/// one (MUI-068 MK-10a): Shift+Insert pastes, Shift+Delete cuts and
+/// Primary+Insert copies, in X11 and VTE terminals and in GTK, Qt and
+/// Windows text fields.
+fn cua_clipboard_command(shortcut: &Shortcut) -> Option<StandardCommand> {
+    match *shortcut {
+        Shortcut {
+            primary: false,
+            shift: true,
+            alt: false,
+            key: ShortcutKey::Insert,
+        } => Some(StandardCommand::Paste),
+        Shortcut {
+            primary: false,
+            shift: true,
+            alt: false,
+            key: ShortcutKey::Delete,
+        } => Some(StandardCommand::Cut),
+        Shortcut {
+            primary: true,
+            shift: false,
+            alt: false,
+            key: ShortcutKey::Insert,
+        } => Some(StandardCommand::Copy),
+        _ => None,
+    }
+}
+
 /// A shortcut's refusal for the widget or choice `widget`: its key
-/// (MK-07, MK-08), then whether it is reserved (IA-11, MK-10). `table`
-/// says whether the screen holds a table.
+/// (MK-07, MK-08), then whether it is reserved (IA-11, MK-10, MK-10a).
+/// `standard` is the standard command the shortcut is declared for, `None`
+/// for an item command or an action. `table` says whether the screen
+/// holds a table.
 pub(crate) fn shortcut_refusal(
     widget: &str,
     shortcut: &Shortcut,
+    standard: Option<StandardCommand>,
     table: bool,
 ) -> Option<DocumentError> {
     let problem = match shortcut.key {
@@ -352,18 +383,26 @@ pub(crate) fn shortcut_refusal(
             problem,
         });
     }
-    reserved(shortcut, table).then(|| DocumentError::ReservedShortcut {
+    reserved(shortcut, standard, table).then(|| DocumentError::ReservedShortcut {
         widget: widget.to_owned(),
     })
 }
 
 /// Whether the gate, text editing, a terminal or a console keeps
 /// `shortcut` on at least one renderer (MUI-061 IA-11, MUI-068 MK-10), so
-/// that no document may bind it. Keys outside the vocabulary (Tab, Enter,
-/// Escape, Space, Backspace, the arrows, Page Up and Down, Home, End, the
-/// Menu key) cannot be written at all. Primary with I, M, H and J is not
-/// reserved: renderers that cannot receive it hide its hint (MK-12).
-fn reserved(shortcut: &Shortcut, table: bool) -> bool {
+/// that no document may bind it, for the standard command `standard` or,
+/// with `None`, for an item command or an action. Keys outside the
+/// vocabulary (Tab, Enter, Escape, Space, Backspace, the arrows, Page Up
+/// and Down, Home, End, the Menu key) cannot be written at all. Primary
+/// with I, M, H and J is not reserved: renderers that cannot receive it
+/// hide its hint (MK-12).
+fn reserved(shortcut: &Shortcut, standard: Option<StandardCommand>, table: bool) -> bool {
+    // A CUA clipboard key is only its own standard command's (MK-10a,
+    // SC-07): a terminal turns Shift+Insert into a bracketed paste, so a
+    // command bound to it would never fire there.
+    if let Some(command) = cua_clipboard_command(shortcut) {
+        return standard != Some(command);
+    }
     let Shortcut {
         primary,
         shift,

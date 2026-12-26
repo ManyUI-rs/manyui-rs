@@ -1848,13 +1848,18 @@ mod commands {
             (ShortcutKey::Insert, "insert"),
         ];
         for (key, name) in keys {
-            let shortcut = Shortcut::new(key).with_shift();
+            // With Alt: Shift+Delete and Shift+Insert are the clipboard's
+            // (MK-10a), and Alt with a function key a console's (MK-10).
+            let (shortcut, modifier) = match key {
+                ShortcutKey::F(_) => (Shortcut::new(key).with_shift(), "shift"),
+                _ => (Shortcut::new(key).with_alt(), "alt"),
+            };
             let document = folder().with_shortcut("quit", shortcut).unwrap();
             let json = encode(&document).unwrap();
             let value: Value = serde_json::from_str(&json).unwrap();
             assert_eq!(
                 value["shortcuts"],
-                json!({"quit": {"key": name, "shift": true}}),
+                json!({"quit": {"key": name, modifier: true}}),
                 "{json}"
             );
             assert_eq!(decode(&json).unwrap(), document);
@@ -2149,6 +2154,43 @@ mod commands {
             ("command.id", Some("files".into()))
         );
         assert!(!schema_errors(&value).is_empty());
+    }
+
+    #[test]
+    fn the_cua_clipboard_keys_are_only_their_own_standard_commands() {
+        let paste_key = json!({"key": "insert", "shift": true});
+        // Shift+Insert on Paste is read, written back and valid (MK-10a).
+        let mut value = marked_value();
+        value["standard_commands"]["files"][1]["shortcut"] = paste_key.clone();
+        let document = decode(&value.to_string()).unwrap();
+        let shift_insert = Shortcut::new(ShortcutKey::Insert).with_shift();
+        assert_eq!(
+            document
+                .standard_command("files", StandardCommand::Paste)
+                .and_then(|declared| declared.shortcut),
+            Some(shift_insert)
+        );
+        let json = encode(&document).unwrap();
+        assert_eq!(decode(&json).unwrap(), document);
+        assert!(schema_errors(&value).is_empty(), "{value}");
+        // Anywhere else it is reserved: on Copy, an item command, an action.
+        let mut on_copy = marked_value();
+        on_copy["standard_commands"]["files"][0]["shortcut"] = paste_key.clone();
+        let mut on_command = marked_value();
+        on_command["item_commands"]["files"][0]["shortcut"] = paste_key.clone();
+        let mut on_action = marked_value();
+        on_action["shortcuts"]["quit"] = paste_key;
+        for (value, widget) in [
+            (on_copy, "files"),
+            (on_command, "files"),
+            (on_action, "quit"),
+        ] {
+            assert_eq!(
+                code_and_widget(&value),
+                ("shortcut.reserved", Some(widget.to_owned())),
+                "{value}"
+            );
+        }
     }
 
     #[test]

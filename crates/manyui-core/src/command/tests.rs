@@ -452,7 +452,6 @@ fn the_keys_file_manager_asked_for_are_accepted() {
     let accepted = [
         key(ShortcutKey::F(2)),
         key(ShortcutKey::Delete),
-        key(ShortcutKey::Delete).with_shift(),
         key(ShortcutKey::F(5)),
         letter('r').with_primary(),
         letter('l').with_primary(),
@@ -466,13 +465,13 @@ fn the_keys_file_manager_asked_for_are_accepted() {
         letter('m').with_primary(),
         letter('h').with_primary(),
         letter('j').with_primary(),
-        // Bare letters and keys (IA-13), Ctrl+F10, Insert.
+        // Bare letters and keys (IA-13), Ctrl+F10, Insert. Shift+Delete
+        // and Primary+Insert are the clipboard's (MK-10a).
         letter('r'),
         letter('b').with_shift(),
         letter('r').with_alt(),
         key(ShortcutKey::F(10)).with_primary(),
         key(ShortcutKey::Insert),
-        key(ShortcutKey::Insert).with_primary(),
     ];
     for shortcut in accepted {
         assert!(
@@ -491,6 +490,101 @@ fn the_keys_file_manager_asked_for_are_accepted() {
     assert!(files(Vec::new())
         .with_item_commands("files", commands)
         .is_ok());
+}
+
+#[test]
+fn the_cua_clipboard_keys_are_only_their_own_standard_commands() {
+    let reserved = |widget: &str| -> Result<Document, DocumentError> {
+        Err(DocumentError::ReservedShortcut {
+            widget: widget.into(),
+        })
+    };
+    let declaring = |command, shortcut| StandardDecl {
+        shortcut: Some(shortcut),
+        ..standard(command, true)
+    };
+    // Each key with its own command, then another standard command.
+    for (shortcut, own, other) in [
+        (
+            key(ShortcutKey::Insert).with_shift(),
+            StandardCommand::Paste,
+            StandardCommand::Copy,
+        ),
+        (
+            key(ShortcutKey::Delete).with_shift(),
+            StandardCommand::Cut,
+            StandardCommand::Paste,
+        ),
+        (
+            key(ShortcutKey::Insert).with_primary(),
+            StandardCommand::Copy,
+            StandardCommand::Cut,
+        ),
+    ] {
+        // Refused on an item command and on an action (MK-10a).
+        assert_eq!(
+            files(Vec::new())
+                .with_item_commands("files", vec![command("open", Some(shortcut))]),
+            reserved("files"),
+            "{shortcut:?}"
+        );
+        assert_eq!(
+            files(Vec::new()).with_shortcut("quit", shortcut),
+            reserved("quit"),
+            "{shortcut:?}"
+        );
+        // Accepted as its own standard command's (SC-07).
+        let marked = files(Vec::new())
+            .with_standard_commands("files", vec![declaring(own, shortcut)])
+            .unwrap();
+        assert_eq!(
+            marked
+                .standard_command("files", own)
+                .and_then(|declared| declared.shortcut),
+            Some(shortcut)
+        );
+        // An action still may not take it once a standard command has.
+        assert_eq!(
+            marked.with_shortcut("quit", shortcut),
+            reserved("quit"),
+            "{shortcut:?}"
+        );
+        // Refused on another standard command, alone or beside its own
+        // command's declaration.
+        assert_eq!(
+            files(Vec::new())
+                .with_standard_commands("files", vec![declaring(other, shortcut)]),
+            reserved("files"),
+            "{shortcut:?}"
+        );
+        assert_eq!(
+            files(Vec::new()).with_standard_commands(
+                "map",
+                vec![standard(own, true), declaring(other, shortcut)]
+            ),
+            reserved("map"),
+            "{shortcut:?}"
+        );
+    }
+    // Primary with Delete stays reserved, even on Cut (MK-10).
+    let word = declaring(StandardCommand::Cut, key(ShortcutKey::Delete).with_primary());
+    assert_eq!(
+        files(Vec::new()).with_standard_commands("files", vec![word]),
+        reserved("files")
+    );
+    // The same keys with another modifier are no clipboard key.
+    for shortcut in [
+        key(ShortcutKey::Insert).with_shift().with_alt(),
+        key(ShortcutKey::Delete).with_shift().with_alt(),
+        key(ShortcutKey::Insert).with_primary().with_shift(),
+    ] {
+        assert!(
+            files(Vec::new())
+                .with_item_commands("files", vec![command("open", Some(shortcut))])
+                .is_ok(),
+            "{shortcut:?}"
+        );
+    }
 }
 
 #[test]

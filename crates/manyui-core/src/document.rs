@@ -805,7 +805,9 @@ pub enum DocumentError {
         problem: ShortcutProblem,
     },
     /// A shortcut takes a key that the gate, text editing, a terminal or a
-    /// console keeps (MUI-061 IA-11, MUI-068 MK-10).
+    /// console keeps (MUI-061 IA-11, MUI-068 MK-10), or a CUA clipboard key
+    /// (Shift+Insert, Shift+Delete, Primary+Insert) other than as its own
+    /// standard command's (MK-10a).
     ReservedShortcut {
         widget: String,
     },
@@ -1234,7 +1236,7 @@ impl Document {
     /// secret entry ([`DocumentError::CommandWithSecretEntry`], MUI-068
     /// MK-05a), and for a shortcut that is invalid, reserved or already
     /// another command's or action's on this screen (IA-11, IA-12, MK-07,
-    /// MK-08, MK-10). A private view refuses a document with commands
+    /// MK-08, MK-10, MK-10a). A private view refuses a document with commands
     /// ([`crate::OnScreenError::ShortcutInPrivateView`], MK-04).
     pub fn with_item_commands(
         mut self,
@@ -1275,7 +1277,8 @@ impl Document {
             widget,
             commands
                 .iter()
-                .filter_map(|command| command.shortcut.as_ref()),
+                .filter_map(|command| command.shortcut.as_ref())
+                .map(|shortcut| (shortcut, None)),
         )?;
         self.item_commands.push((widget.to_owned(), commands));
         Ok(self)
@@ -1430,7 +1433,7 @@ impl Document {
         if self.has_secret_entry() {
             return Err(DocumentError::ShortcutWithSecretEntry);
         }
-        self.check_new_shortcuts(choice, std::iter::once(&shortcut))?;
+        self.check_new_shortcuts(choice, std::iter::once((&shortcut, None)))?;
         self.shortcuts.push((choice.to_owned(), shortcut));
         Ok(self)
     }
@@ -1460,7 +1463,9 @@ impl Document {
     /// only a multiselectable widget may declare, and no widget is until
     /// MUI-069. Refused on a document holding a secret entry
     /// ([`DocumentError::CommandWithSecretEntry`], SC-02), and for a
-    /// shortcut as [`Self::with_item_commands`] refuses one.
+    /// shortcut as [`Self::with_item_commands`] refuses one, except that a
+    /// CUA clipboard key is accepted as its own command's: Shift+Insert for
+    /// Paste, Shift+Delete for Cut and Primary+Insert for Copy (MK-10a).
     pub fn with_standard_commands(
         mut self,
         widget: &str,
@@ -1496,9 +1501,10 @@ impl Document {
         }
         self.check_new_shortcuts(
             widget,
-            declarations
-                .iter()
-                .filter_map(|declared| declared.shortcut.as_ref()),
+            declarations.iter().filter_map(|declared| {
+                let shortcut = declared.shortcut.as_ref()?;
+                Some((shortcut, Some(declared.command)))
+            }),
         )?;
         self.standard_commands
             .push((widget.to_owned(), declarations));
@@ -1539,21 +1545,22 @@ impl Document {
     }
 
     /// Check shortcuts about to be declared for `widget` (a tree, table or
-    /// tiles, or an action): each valid (MK-07, MK-08), not reserved (IA-11,
-    /// MK-10), and none already declared on this screen, nor twice among
-    /// them (IA-12).
+    /// tiles, or an action), each with the standard command it is declared
+    /// for, `None` for an item command or an action: each valid (MK-07,
+    /// MK-08), not reserved (IA-11, MK-10, MK-10a), and none already
+    /// declared on this screen, nor twice among them (IA-12).
     fn check_new_shortcuts<'a>(
         &self,
         widget: &str,
-        new: impl Iterator<Item = &'a Shortcut>,
+        new: impl Iterator<Item = (&'a Shortcut, Option<StandardCommand>)>,
     ) -> Result<(), DocumentError> {
         let table = self
             .entries()
             .iter()
             .any(|entry| matches!(entry.widget, Widget::Table { .. }));
         let mut seen: Vec<Shortcut> = self.declared_shortcuts().collect();
-        for shortcut in new {
-            if let Some(error) = shortcut_refusal(widget, shortcut, table) {
+        for (shortcut, standard) in new {
+            if let Some(error) = shortcut_refusal(widget, shortcut, standard, table) {
                 return Err(error);
             }
             if seen.contains(shortcut) {
