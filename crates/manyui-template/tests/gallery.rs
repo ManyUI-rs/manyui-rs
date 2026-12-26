@@ -19,7 +19,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use manyui_core::{Document, Widget};
+use manyui_core::{Choice, Document, Widget};
 use manyui_template::{Template, TemplateError, Values};
 
 const GALLERY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/gallery");
@@ -297,6 +297,54 @@ fn the_packml_example_enables_exactly_the_commands_its_state_allows() {
             let target = id.strip_prefix("mode-").expect("a mode choice");
             let current = target.eq_ignore_ascii_case(mode);
             assert_eq!(enabled, changes && !current, "{sample}: `{id}` in {state}, mode {mode}");
+        }
+
+        // The order a screen opening unscrolled needs: the state and the
+        // stack light first, then the setpoint, the first text entry,
+        // which the graphical renderer focuses first and scrolls into
+        // view, before the gauge and every choice; the commands before
+        // the mode switches, so that the first enabled choice, which a
+        // list draws as its cursor, is a command whenever one is enabled.
+        let order = widgets(&document);
+        let at = |id: &str| order.iter().position(|widget| widget.id() == id);
+        let entry = order
+            .iter()
+            .find(|widget| matches!(widget, Widget::TextEntry { .. }));
+        let entry = entry.map(|widget| widget.id());
+        assert_eq!(entry, Some("setpoint"), "{sample}: the first entry");
+        assert!(at("state") < at("lamp"), "{sample}: the state first");
+        assert!(at("lamp") < at("setpoint"), "{sample}: then the setpoint");
+        assert!(at("setpoint") < at("speed"), "{sample}: before the gauge");
+
+        // Every choice is an action, the mode switches too, each saying
+        // the mode it switches to: the first choice of a list of options
+        // may be drawn as selected (the graphical renderer's cursor, a
+        // filled radio mark), which under the current mode would read as
+        // the mode (MUI-051).
+        let all: Vec<&Choice> = order
+            .iter()
+            .filter_map(|widget| match widget {
+                Widget::Choice(choice) => Some(choice),
+                _ => None,
+            })
+            .collect();
+        for choice in &all {
+            let id = choice.id.as_str();
+            assert!(document.is_action(id), "{sample}: `{id}` is an action");
+            assert!(at("setpoint") < at(id), "{sample}: `{id}` too early");
+            let Some(target) = id.strip_prefix("mode-") else {
+                continue;
+            };
+            let to = choice.label.strip_prefix("Switch to ");
+            assert!(
+                to.is_some_and(|to| to.eq_ignore_ascii_case(target)),
+                "{sample}: `{id}` says the mode it switches to"
+            );
+        }
+        let cursor = all.iter().find(|choice| choice.enabled);
+        if let Some(command) = enabled.first() {
+            let cursor = cursor.map(|choice| choice.id.as_str());
+            assert_eq!(cursor, Some(*command), "{sample}: the cursor on a command");
         }
 
         // A supervisory mock-up: no emergency stop among its choices, and
