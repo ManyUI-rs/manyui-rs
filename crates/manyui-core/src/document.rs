@@ -1206,7 +1206,8 @@ impl Document {
     /// secret entry ([`DocumentError::CommandWithSecretEntry`], MUI-068
     /// MK-05a), and for a shortcut that is invalid, reserved or already
     /// another command's or action's on this screen (IA-11, IA-12, MK-07,
-    /// MK-08, MK-10).
+    /// MK-08, MK-10). A private view refuses a document with commands
+    /// ([`crate::OnScreenError::ShortcutInPrivateView`], MK-04).
     pub fn with_item_commands(
         mut self,
         widget: &str,

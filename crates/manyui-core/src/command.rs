@@ -7,14 +7,15 @@
 //! executes a command, reads a key or touches a clipboard: a renderer
 //! matches its own input against these declarations and gives an intent,
 //! and the application decides, after its own checks (MUI-004).
-use crate::{DocumentError, Widget};
+use crate::intent::holds_item;
+use crate::{Document, DocumentError, IntentError, Widget};
 
 /// Most item commands a widget may declare (MUI-061 IA-01).
 pub const MAX_ITEM_COMMANDS: usize = 32;
 
 /// A command on the items of a tree, table or tiles (MUI-061 IA-01), such
 /// as rename or move to the trash, declared with
-/// [`crate::Document::with_item_commands`]. Choosing it gives a [`CommandIntent`];
+/// [`Document::with_item_commands`]. Choosing it gives a [`CommandIntent`];
 /// it is never an operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ItemCommand {
@@ -123,12 +124,12 @@ pub enum StandardCommand {
     Undo,
     /// Given as [`crate::ItemAction::Back`] for the widget (SC-03).
     Back,
-    /// Given as an item action for the widget (SC-03).
+    /// Given as [`crate::ItemAction::Forward`] for the widget (SC-03).
     Forward,
 }
 
 /// A standard command a widget supports (MUI-068 SC-01), declared with
-/// [`crate::Document::with_standard_commands`].
+/// [`Document::with_standard_commands`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StandardDecl {
     pub command: StandardCommand,
@@ -201,7 +202,8 @@ pub enum ShortcutProblem {
 
 /// A command chosen on one revision of one screen (MUI-061 IA-03, MUI-068
 /// CM-02): from a menu, a shortcut or a standard command's key. It is
-/// revision-bound (MUI-027).
+/// revision-bound (MUI-027). Check it with
+/// [`Document::check_command_intent`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandIntent {
     pub screen_id: String,
@@ -306,6 +308,77 @@ fn reserved(shortcut: &Shortcut, table: bool) -> bool {
         // Primary with Delete deletes a word (MK-10).
         ShortcutKey::Delete => primary,
         _ => false,
+    }
+}
+
+impl Document {
+    /// Check a command intent against this document, the one shown (MUI-061
+    /// IA-03, MUI-068 SC-03): same screen and revision, a tree, table or
+    /// tiles of the body that declares the command, enabled, and a target
+    /// that the command takes and the revision holds. A frontend checks
+    /// before emitting, and the application checks again on receipt; a
+    /// destructive command is still confirmed by the host (IA-04).
+    ///
+    /// A host command takes an item; Copy and Cut take an item, and Paste
+    /// and Undo the widget. Select all, Back and Forward are not command
+    /// intents ([`IntentError::UnsupportedAction`]): Back and Forward are
+    /// [`crate::ItemAction::Back`] and [`crate::ItemAction::Forward`],
+    /// checked by [`Self::check_item_intent`].
+    pub fn check_command_intent(&self, intent: &CommandIntent) -> Result<(), IntentError> {
+        if intent.screen_id != self.screen_id() {
+            return Err(IntentError::StaleScreen);
+        }
+        if intent.revision != self.revision() {
+            return Err(IntentError::StaleRevision);
+        }
+        let widget = self
+            .entries()
+            .into_iter()
+            .map(|entry| entry.widget)
+            .find(|widget| commandable(widget) && widget.id() == intent.widget)
+            .ok_or(IntentError::UnknownWidget)?;
+        let takes_item = match &intent.command {
+            CommandName::Host(id) => {
+                let command = self
+                    .item_commands(&intent.widget)
+                    .iter()
+                    .find(|command| command.id == *id)
+                    .ok_or(IntentError::UnknownCommand)?;
+                if !command.enabled {
+                    return Err(IntentError::Disabled);
+                }
+                // A per-item command set (MUI-061 IA-02, S) would be
+                // checked here, once the target is known to be held.
+                true
+            }
+            CommandName::Standard(command) => {
+                let declared = self
+                    .standard_command(&intent.widget, *command)
+                    .is_some_and(|declared| declared.enabled);
+                if !declared {
+                    return Err(IntentError::StandardNotDeclared);
+                }
+                match command {
+                    StandardCommand::Copy | StandardCommand::Cut => true,
+                    StandardCommand::Paste | StandardCommand::Undo => false,
+                    StandardCommand::SelectAll
+                    | StandardCommand::Back
+                    | StandardCommand::Forward => return Err(IntentError::UnsupportedAction),
+                }
+            }
+        };
+        // MUI-069 adds a selection target here, for host commands marked
+        // `multiple` and for Copy and Cut (MS-25, MS-27).
+        match (&intent.target, takes_item) {
+            (CommandTarget::Item(item), true) => {
+                if !holds_item(widget, item) {
+                    return Err(IntentError::UnknownItem);
+                }
+            }
+            (CommandTarget::Widget, false) => {}
+            _ => return Err(IntentError::UnsupportedTarget),
+        }
+        Ok(())
     }
 }
 

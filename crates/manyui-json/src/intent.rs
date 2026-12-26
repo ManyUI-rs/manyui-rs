@@ -85,6 +85,7 @@ enum ActionJson {
     Sort { column: u32, direction: Direction },
     Need { first: u64, count: u32 },
     Back,
+    Forward,
     Follow,
     Filter { option: String },
     Page { step: StepJson },
@@ -139,6 +140,7 @@ pub fn encode_event(event: &Event) -> Result<String, JsonError> {
                         count: *count,
                     },
                     ItemAction::Back => ActionJson::Back,
+                    ItemAction::Forward => ActionJson::Forward,
                     ItemAction::Follow => ActionJson::Follow,
                     ItemAction::Filter(option) => ActionJson::Filter {
                         option: option.clone(),
@@ -243,6 +245,7 @@ pub fn decode_event(json: &str) -> Result<Event, JsonError> {
                     count,
                 },
                 ActionJson::Back => ItemAction::Back,
+                ActionJson::Forward => ItemAction::Forward,
                 ActionJson::Follow => ItemAction::Follow,
                 ActionJson::Filter { option } => ItemAction::Filter(option),
                 ActionJson::Page { step } => ItemAction::Page(match step {
