@@ -444,10 +444,13 @@ fn reserved(shortcut: &Shortcut, standard: Option<StandardCommand>, table: bool)
 impl Document {
     /// Check a command intent against this document, the one shown (MUI-061
     /// IA-03, MUI-068 SC-03): same screen and revision, a tree, table or
-    /// tiles of the body that declares the command, enabled, and a target
-    /// that the command takes and the revision holds. A frontend checks
-    /// before emitting, and the application checks again on receipt; a
-    /// destructive command is still confirmed by the host (IA-04).
+    /// tiles of the body that declares the command
+    /// ([`IntentError::UnknownCommand`],
+    /// [`IntentError::StandardNotDeclared`]), enabled
+    /// ([`IntentError::Disabled`]), and a target that the command takes and
+    /// the revision holds. A frontend checks before emitting, and the
+    /// application checks again on receipt; a destructive command is still
+    /// confirmed by the host (IA-04).
     ///
     /// A host command takes an item, and only one whose command set, if
     /// declared, names it ([`IntentError::NotApplicable`], IA-02); Copy and
@@ -490,9 +493,9 @@ impl Document {
             CommandName::Standard(command) => {
                 let declared = self
                     .standard_command(&intent.widget, *command)
-                    .is_some_and(|declared| declared.enabled);
-                if !declared {
-                    return Err(IntentError::StandardNotDeclared);
+                    .ok_or(IntentError::StandardNotDeclared)?;
+                if !declared.enabled {
+                    return Err(IntentError::Disabled);
                 }
                 match command {
                     StandardCommand::Copy | StandardCommand::Cut => true,

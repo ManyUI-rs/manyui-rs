@@ -83,7 +83,8 @@ pub enum IntentError {
     /// [`WINDOW_ROWS`], or beyond its total.
     InvalidRange,
     /// An edit of a text entry that is disabled (MUI-048), or a host
-    /// command that is disabled (MUI-061 IA-03).
+    /// command (MUI-061 IA-03) or a standard command (MUI-068 SC-03) that
+    /// is declared disabled.
     Disabled,
     /// An insert that is empty, longer than [`crate::MAX_INSERT_BYTES`], or
     /// holds a control, line or paragraph separator.
@@ -95,8 +96,8 @@ pub enum IntentError {
     InvalidCaret,
     /// A host command that the widget does not declare (MUI-061 IA-03).
     UnknownCommand,
-    /// A standard command that the widget does not declare, or declares
-    /// disabled (MUI-068 SC-03).
+    /// A standard command that the widget does not declare (MUI-068
+    /// SC-03). One it declares disabled is [`Self::Disabled`].
     StandardNotDeclared,
     /// A command target that the command does not take: the widget for a
     /// host command, Copy or Cut, an item for Paste or Undo (MUI-068 CM-04,
@@ -113,6 +114,10 @@ impl Document {
     /// screen and revision, a collection that holds the item named, an action
     /// that widget supports. A frontend checks before emitting, and the
     /// application checks again on receipt.
+    ///
+    /// Back and Forward on a widget that declares them as standard commands
+    /// (MUI-068 SC-03) pass while enabled, and are
+    /// [`IntentError::Disabled`] otherwise.
     pub fn check_item_intent(&self, intent: &ItemIntent) -> Result<(), IntentError> {
         if intent.screen_id != self.screen_id() {
             return Err(IntentError::StaleScreen);
@@ -137,6 +142,20 @@ impl Document {
                 ) && widget.id() == intent.widget
             })
             .ok_or(IntentError::UnknownWidget)?;
+        // A widget that declares Back or Forward (MUI-068 SC-03) takes it
+        // while enabled; without the mark, tiles take Back as before.
+        let declared = match intent.action {
+            ItemAction::Back => self.standard_command(&intent.widget, StandardCommand::Back),
+            ItemAction::Forward => self.standard_command(&intent.widget, StandardCommand::Forward),
+            _ => None,
+        };
+        if let Some(declared) = declared {
+            return if declared.enabled {
+                Ok(())
+            } else {
+                Err(IntentError::Disabled)
+            };
+        }
         match (&intent.action, widget) {
             (ItemAction::Select(item) | ItemAction::Activate(item), _) => {
                 if !holds_item(widget, item) {
@@ -179,20 +198,6 @@ impl Document {
                     return Err(IntentError::InvalidRange);
                 }
             }
-            // A widget that declares Back or Forward (MUI-068 SC-03) takes
-            // it while enabled; without the mark, tiles take Back as before.
-            (ItemAction::Back | ItemAction::Forward, _)
-                if self
-                    .standard_command(&intent.widget, standard(&intent.action))
-                    .is_some() =>
-            {
-                let enabled = self
-                    .standard_command(&intent.widget, standard(&intent.action))
-                    .is_some_and(|declared| declared.enabled);
-                if !enabled {
-                    return Err(IntentError::StandardNotDeclared);
-                }
-            }
             (ItemAction::Back, Widget::Tiles { .. })
             | (
                 ItemAction::Follow,
@@ -218,15 +223,6 @@ impl Document {
             _ => return Err(IntentError::UnsupportedAction),
         }
         Ok(())
-    }
-}
-
-/// The standard command an item action gives: Forward for
-/// [`ItemAction::Forward`], else Back.
-fn standard(action: &ItemAction) -> StandardCommand {
-    match action {
-        ItemAction::Forward => StandardCommand::Forward,
-        _ => StandardCommand::Back,
     }
 }
 

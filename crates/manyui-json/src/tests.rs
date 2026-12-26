@@ -2420,8 +2420,15 @@ mod commands {
             CommandName::Standard(StandardCommand::Paste),
         ))
         .unwrap();
+        // Declared disabled, not undeclared.
+        assert_eq!(check(&paste), Err(manyui_core::IntentError::Disabled));
+        let cut = encode_event(&command(
+            CommandTarget::Item("b7".into()),
+            CommandName::Standard(StandardCommand::Cut),
+        ))
+        .unwrap();
         assert_eq!(
-            check(&paste),
+            check(&cut),
             Err(manyui_core::IntentError::StandardNotDeclared)
         );
     }

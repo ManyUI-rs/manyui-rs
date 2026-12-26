@@ -927,12 +927,13 @@ fn widgets_commands_and_targets_must_match_the_document() {
             intent(item("a1"), CommandName::Standard(StandardCommand::Cut)),
             IntentError::StandardNotDeclared,
         ),
+        // Declared disabled: one meaning per error.
         (
             intent(
                 CommandTarget::Widget,
                 CommandName::Standard(StandardCommand::Undo),
             ),
-            IntentError::StandardNotDeclared,
+            IntentError::Disabled,
         ),
         (
             intent(
@@ -1020,7 +1021,7 @@ fn back_and_forward_follow_the_standard_marks() {
         );
         assert_eq!(
             marked.check_item_intent(&back("map", action)),
-            Err(IntentError::StandardNotDeclared)
+            Err(IntentError::Disabled)
         );
     }
     // Stale intents stay stale.
