@@ -523,8 +523,7 @@ fn the_cua_clipboard_keys_are_only_their_own_standard_commands() {
     ] {
         // Refused on an item command and on an action (MK-10a).
         assert_eq!(
-            files(Vec::new())
-                .with_item_commands("files", vec![command("open", Some(shortcut))]),
+            files(Vec::new()).with_item_commands("files", vec![command("open", Some(shortcut))]),
             reserved("files"),
             "{shortcut:?}"
         );
@@ -552,8 +551,7 @@ fn the_cua_clipboard_keys_are_only_their_own_standard_commands() {
         // Refused on another standard command, alone or beside its own
         // command's declaration.
         assert_eq!(
-            files(Vec::new())
-                .with_standard_commands("files", vec![declaring(other, shortcut)]),
+            files(Vec::new()).with_standard_commands("files", vec![declaring(other, shortcut)]),
             reserved("files"),
             "{shortcut:?}"
         );
@@ -567,7 +565,10 @@ fn the_cua_clipboard_keys_are_only_their_own_standard_commands() {
         );
     }
     // Primary with Delete stays reserved, even on Cut (MK-10).
-    let word = declaring(StandardCommand::Cut, key(ShortcutKey::Delete).with_primary());
+    let word = declaring(
+        StandardCommand::Cut,
+        key(ShortcutKey::Delete).with_primary(),
+    );
     assert_eq!(
         files(Vec::new()).with_standard_commands("files", vec![word]),
         reserved("files")
