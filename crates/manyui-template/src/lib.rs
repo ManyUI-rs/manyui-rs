@@ -74,8 +74,9 @@
 //! never mark a widget or turn a choice into an action. A text entry's
 //! `value` and `caret` and a secret entry's `length` are always parameters
 //! (TP-10b, TP-21). `slot` is refused, and so is `revision`, which
-//! [`Values::revision`] sets (TP-23). `{ message = "…" }` is reserved for
-//! message catalogues (TP-13), not supported in this version.
+//! [`Values::revision`] sets (TP-23); neither is a parameter's name.
+//! `{ message = "…" }` is reserved for message catalogues (TP-13), not
+//! supported in this version.
 //!
 //! [`Values`] gives every parameter, by name; filling refuses a missing,
 //! unknown or mistyped one by name, never quoting a value (TP-11). Values
@@ -83,6 +84,25 @@
 //! a parameter brings may not reuse the template's or another parameter's
 //! (TP-10a). The result is an ordinary [`Document`], which the host may
 //! still mark (TP-20a).
+//!
+//! # Values from TOML
+//!
+//! [`Values::from_toml`] reads the values from a TOML table, one key per
+//! parameter, by the type the template gives each (TP-15): a string as a
+//! text, an integer as an integer, a boolean as a boolean, and a widget,
+//! a list of widgets or a structured member in the same shape in JSON.
+//! A table holding exactly `absent = true` is always the absent marker,
+//! for a parameter whose key may be absent, and refused for any other.
+//! It refuses what [`Template::fill`] refuses, by parameter name, and
+//! what TOML has and `manyui-document/1` lacks (a datetime, a float where
+//! the key takes none); a `revision` key is refused, since the host sets
+//! it with [`Values::revision`].
+//!
+//! ```toml
+//! title = "Installation disk"
+//! disks = [{ id = "sda", cells = ["Disk A", "512 GB"] }]
+//! focused = { absent = true }
+//! ```
 //!
 //! # Where templates come from
 //!
@@ -108,6 +128,7 @@ use serde_json::Value as Json;
 mod error;
 mod keys;
 mod load;
+mod values;
 
 pub use error::{Place, TemplateError};
 

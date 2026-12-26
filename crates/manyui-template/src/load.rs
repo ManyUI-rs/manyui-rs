@@ -123,10 +123,7 @@ pub(crate) fn load(source: &str) -> Result<Loaded, TemplateError> {
     if source.len() > MAX_TEMPLATE_BYTES {
         return Err(TemplateError::TooLarge);
     }
-    let top: toml::Table = toml::from_str(source).map_err(|error| TemplateError::Syntax {
-        position: error.span().map(|span| line_column(source, span.start)),
-        message: error.message().to_owned(),
-    })?;
+    let top = parse(source)?;
     if top.get("format").and_then(Toml::as_str) != Some(FORMAT) || !format_first(source) {
         return Err(TemplateError::Format);
     }
@@ -830,10 +827,14 @@ fn is_param_table(value: &Toml) -> bool {
         .is_some_and(|table| table.contains_key("param"))
 }
 
+/// Names no parameter takes: `slot`, and `revision`, which the host sets
+/// (TP-23), so that a values table's `revision` key is never a parameter.
+const RESERVED_NAMES: [&str; 2] = ["slot", "revision"];
+
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_NAME_BYTES
-        && name != "slot"
+        && !RESERVED_NAMES.contains(&name)
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
@@ -909,6 +910,15 @@ fn emit(
     }
 }
 
+/// `source` parsed as one TOML table, or the syntax error with its line
+/// and column; for templates and, in `values`, for values.
+pub(crate) fn parse(source: &str) -> Result<toml::Table, TemplateError> {
+    toml::from_str(source).map_err(|error| TemplateError::Syntax {
+        position: error.span().map(|span| line_column(source, span.start)),
+        message: error.message().to_owned(),
+    })
+}
+
 /// The line and column, from 1, of a byte offset.
 fn line_column(source: &str, offset: usize) -> (usize, usize) {
     let before = source.get(..offset).unwrap_or(source);
@@ -921,7 +931,7 @@ fn line_column(source: &str, offset: usize) -> (usize, usize) {
 /// crate's features: with `preserve_order`, which another crate of the same
 /// build could turn on, a table keeps the file's order instead. Errors are
 /// thus reported, and values placed, in the same order in every build.
-fn sorted(table: &toml::Table) -> Vec<(&String, &Toml)> {
+pub(crate) fn sorted(table: &toml::Table) -> Vec<(&String, &Toml)> {
     let mut entries: Vec<_> = table.iter().collect();
     entries.sort_unstable_by_key(|(key, _)| *key);
     entries
