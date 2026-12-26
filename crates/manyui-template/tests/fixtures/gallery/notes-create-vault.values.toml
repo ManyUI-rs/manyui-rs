@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+name = "Projets"
+name_caret = 7
+name_error = "Un coffre porte déjà ce nom."

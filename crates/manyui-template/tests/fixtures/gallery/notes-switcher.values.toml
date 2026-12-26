@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+query = "pla"
+query_caret = 3
+matches = [
+  { id = "note:Projets/Plan", cells = ["Plan", "Projets"] },
+  { id = "note:Archives/Plan 2025", cells = ["Plan 2025", "Archives"] },
+  { id = "note:Idées/Planning des vacances", cells = ["Planning des vacances", "Idées"] },
+]
+match_count = 7
+focused = "note:Projets/Plan"

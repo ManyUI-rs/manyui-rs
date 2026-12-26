@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+screen_id = "nodes-1"
+role = "all"
+# node-c's labels hold U+202E and an escape character: untrusted, they are
+# shown escaped.
+nodes = [
+  { id = "node-a", cells = ["node-a", "role=control-plane", "192.0.2.10", "Ready"] },
+  { id = "node-b", cells = ["node-b", "role=worker, ci-priority=10", "192.0.2.11", "Ready"] },
+  { id = "node-c", cells = ["node-c", "role=worker, zone=\u202Ea-enoz\u001B[0m", "2001:db8::c", "NotReady"] },
+]
+window = { offset = 0, total = 3 }
+focused = "node-b"
+previous = false
+next = false

@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: A settings screen in Arabic, right to left (dir = "rtl"), mixing Arabic labels with left-to-right values such as a version number.
+
+format = "manyui-template/1"
+screen_id = "language"
+title = "الإعدادات"
+dir = "rtl"
+lang = "ar"
+ok = true
+back = true
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "text"
+id = "intro"
+text = "اختر لغة الواجهة."
+
+[[widget]]
+in = "main"
+type = "choice"
+id = "arabic"
+label = "العربية"
+enabled = true
+
+[[widget]]
+in = "main"
+type = "choice"
+id = "english"
+label = "English"
+enabled = true
+
+[[widget]]
+in = "main"
+type = "field"
+id = "version"
+label = "الإصدار"
+value = { known = { param = "version" } }
+
+[[widget]]
+in = "main"
+type = "field"
+id = "device"
+label = "اسم الجهاز"
+value = { known = { param = "device" } }

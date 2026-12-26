@@ -1,0 +1,74 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: A settings form with two text entries and a choice of theme, answered with OK (Enter) and Back (Escape).
+
+format = "manyui-template/1"
+screen_id = "settings"
+title = "Settings"
+ok = true
+back = true
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "group"
+id = "device"
+label = "Device"
+
+[[widget]]
+in = "device"
+type = "text_entry"
+id = "device-name"
+label = "Device name"
+value = { param = "device_name" }
+caret = { param = "device_name_caret" }
+max_length = 63
+enabled = true
+error = { param = "device_name_error" }
+
+[[widget]]
+in = "device"
+type = "text_entry"
+id = "time-server"
+label = "Time server"
+value = { param = "time_server" }
+caret = { param = "time_server_caret" }
+max_length = 253
+enabled = true
+
+[[widget]]
+in = "main"
+type = "group"
+id = "theme"
+label = "Theme"
+
+[[widget]]
+in = "theme"
+type = "choice"
+id = "theme-light"
+label = "Light"
+enabled = true
+
+[[widget]]
+in = "theme"
+type = "choice"
+id = "theme-dark"
+label = "Dark"
+enabled = true
+
+[[widget]]
+in = "theme"
+type = "choice"
+id = "theme-system"
+label = "Follow the system"
+enabled = true
+
+[[widget]]
+in = "main"
+type = "muted"
+id = "hint"
+text = "Tab moves between the fields; Enter saves, Escape goes back."

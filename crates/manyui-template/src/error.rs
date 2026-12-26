@@ -44,8 +44,9 @@ pub enum TemplateError {
     // Loading (TP-01 to TP-04, TP-10 to TP-14, TP-20b to TP-23).
     /// The file is over [`crate::MAX_TEMPLATE_BYTES`] (TP-20b).
     TooLarge,
-    /// The file is not TOML. The position is the line and column, from 1,
-    /// that the `toml` crate gave, when it gave one.
+    /// The template, or the values read by [`crate::Values::from_toml`],
+    /// are not TOML. The position is the line and column, from 1, that the
+    /// `toml` crate gave, when it gave one.
     Syntax {
         position: Option<(usize, usize)>,
         message: String,
@@ -92,8 +93,8 @@ pub enum TemplateError {
     /// whole value can be the parameter instead.
     NestedParameter { place: Place, key: String },
     /// A parameter not written `{ param = "name" }`, or with a name that is
-    /// empty, too long, called `slot`, or holds other than ASCII letters,
-    /// digits, `_`, `-` and `.`.
+    /// empty, too long, called `slot` or `revision`, or holds other than
+    /// ASCII letters, digits, `_`, `-` and `.`.
     ParameterName { place: Place, key: String },
     /// `{ message = "…" }`: message catalogues (TP-13) are not supported in
     /// this version.
@@ -141,6 +142,16 @@ pub enum TemplateError {
     /// widgets' IDs would collide at every fill (TP-10a).
     WidgetParameterTwice { name: String },
 
+    // Reading values from TOML (TP-15).
+    /// The values given to [`crate::Values::from_toml`] are over
+    /// [`crate::MAX_TEMPLATE_BYTES`], as a template is bounded (TP-20b).
+    ValuesTooLarge,
+    /// A `revision` key in the values given to
+    /// [`crate::Values::from_toml`]: the host sets the revision with
+    /// [`crate::Values::revision`] (TP-23). No parameter is called
+    /// `revision`.
+    ValuesRevision,
+
     // Filling (TP-10a, TP-11, TP-20).
     /// The same parameter given twice in [`crate::Values`].
     RepeatedParameter { name: String },
@@ -153,7 +164,12 @@ pub enum TemplateError {
     UnknownParameter { name: String },
     /// A parameter of the template not given: every one is filled (TP-11).
     MissingParameter { name: String },
-    /// A parameter given a value of another type, or of the wrong shape.
+    /// A parameter given a value of another type, or of the wrong shape;
+    /// nothing ([`crate::Values::absent`], or `{ absent = true }` in TOML)
+    /// for a parameter whose key may not be absent; or, read from TOML, a
+    /// value `manyui-document/1` has no place for: a datetime, a negative
+    /// integer for an integer parameter, or a float where the key takes
+    /// none or that is not finite.
     ParameterType { name: String, expected: ParamType },
     /// A parameter given a value of its type that the key at `key` does not
     /// take: an integer over its bound, a name it does not have (such as
@@ -259,6 +275,12 @@ impl std::fmt::Display for TemplateError {
             Self::WidgetParameterTwice { name } => {
                 write!(f, "the widget parameter `{name}` is used at two places")
             }
+            Self::ValuesTooLarge => {
+                write!(f, "the values are over {} bytes", crate::MAX_TEMPLATE_BYTES)
+            }
+            Self::ValuesRevision => f.write_str(
+                "`revision` is set by the host with `Values::revision`, never read from values",
+            ),
             Self::RepeatedParameter { name } => {
                 write!(f, "the parameter `{name}` is given twice")
             }

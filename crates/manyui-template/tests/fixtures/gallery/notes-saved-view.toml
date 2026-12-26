@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: The results of a saved view in the notes application: notes filtered by tag, sorted by date of change, in a table.
+
+format = "manyui-template/1"
+screen_id = "saved-view"
+title = { param = "title" }
+lang = "fr"
+back = true
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "filter"
+id = "tag"
+applies_to = "results"
+label = "Étiquette"
+options = [
+  { id = "all", label = "Toutes" },
+  { id = "projet", label = "#projet" },
+  { id = "ete", label = "#été" },
+]
+selected = { param = "tag" }
+
+[[widget]]
+in = "main"
+type = "table"
+id = "results"
+columns = [
+  { header = "Note", align = "start" },
+  { header = "Dossier", align = "start" },
+  { header = "Modifiée", align = "end" },
+]
+sort = { column = 2, direction = { param = "direction" } }
+rows = { param = "results" }
+focused = { param = "focused" }
+
+[[widget]]
+in = "main"
+type = "muted"
+id = "count"
+text = { param = "count" }

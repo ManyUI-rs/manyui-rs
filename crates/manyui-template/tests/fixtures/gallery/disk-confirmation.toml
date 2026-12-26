@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: A disk confirmation with its whole table marked literal, as a trust-path screen does, so that a model holding U+202E shows its override instead of applying it; copied into a product, such a screen is embedded with include_str! and never loaded from a file (TP-22).
+
+# The safe form to copy: in a product, loaded with Template::embedded.
+# Every value here is fictitious (PG-16).
+
+format = "manyui-template/1"
+screen_id = "disk-confirmation"
+title = "Install on this disk?"
+back = true
+actions = ["install"]
+literal = ["disks", "target"]
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "text"
+id = "intro"
+text = "The installer will erase the disk below and install the system on it."
+
+[[widget]]
+in = "main"
+type = "table"
+id = "disks"
+columns = [
+  { header = "Model", align = "start" },
+  { header = "Serial", align = "start" },
+  { header = "Size", align = "end" },
+]
+rows = { param = "disks" }
+
+[[widget]]
+in = "main"
+type = "field"
+id = "target"
+label = "Target"
+value = { known = { param = "target" } }
+
+[[widget]]
+in = "main"
+type = "choice"
+id = "install"
+label = "Erase and install"
+enabled = true
+
+[[footer]]
+type = "warning"
+id = "erase"
+text = { param = "erase_warning" }

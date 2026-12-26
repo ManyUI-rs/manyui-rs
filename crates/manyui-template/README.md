@@ -63,7 +63,8 @@ let document = template.fill(
 - `id`, `type`, `in`, the marks (`literal`, `untrusted`,
   `literal_columns`, `untrusted_columns`) and `actions` are never
   parameters; a text entry's value and caret, and a secret entry's
-  length, always are. No slot, no `revision`.
+  length, always are. No slot, no `revision`, and no parameter called
+  `slot` or `revision`.
 - `Template::load` and `Template::embedded` parse and check once;
   `Template::fill` fills many times without parsing again. Every parameter
   is filled; values are data, never template; errors name parameters,
@@ -71,6 +72,34 @@ let document = template.fill(
 - Templates come from the product's own read-only data. Screens on the
   trust path are embedded and loaded with `Template::embedded`, which takes
   only `&'static str`.
+
+## Values from TOML
+
+`Values::from_toml(&template, source)` reads the values from a TOML
+table, one key per parameter, by the type the template gives each
+(TP-15), as the playground's Values pane and the gallery's tests do:
+
+```toml
+title = "Installation disk"
+disks = [{ id = "sda", cells = ["Disk A", "512 GB"] }]
+focused = { absent = true }
+```
+
+- A string is a text, inserted as data, never read as template; an
+  integer from 0 an integer; a boolean a boolean; a widget, a list of
+  widgets or a structured member any value, in the same shape in JSON.
+- A table holding exactly `absent = true` is always the absent marker:
+  it fills a parameter whose key may be absent, and is refused for any
+  other, so no value mimics it.
+- It refuses what `fill` refuses, by parameter name, never quoting a
+  value: an unknown name, a missing parameter, a wrong type. It also
+  refuses what TOML has and `manyui-document/1` lacks: a datetime, a
+  negative integer for an integer parameter, a float where the key takes none (anywhere but an
+  instrument's traits and ranges, a drawing's strokes, or a widget
+  parameter), a float that is not finite.
+- A `revision` key is refused: the host sets it with `Values::revision`
+  (TP-23). The source is bounded by `MAX_TEMPLATE_BYTES`, values by
+  `MAX_PARAMETER_DEPTH`, and keys are read in sorted order.
 
 ## Known gaps
 

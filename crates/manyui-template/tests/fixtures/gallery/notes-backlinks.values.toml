@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+title = "Liens entrants vers « Plan »"
+linked_label = "Liens entrants · 2"
+# A note, then the lines that link from it.
+linked = [
+  { id = "in:A", depth = 0, expandable = true, expanded = true, cells = ["A", ""] },
+  { id = "in:A:3", depth = 1, expandable = false, expanded = false, cells = ["ligne 3", "Voir [[Plan]] pour la suite."] },
+  { id = "in:Idées", depth = 0, expandable = true, expanded = false, cells = ["Idées", ""] },
+]
+linked_focused = "in:A:3"
+unlinked_label = "Mentions non liées · 1"
+unlinked = [
+  { id = "mention:B", depth = 0, expandable = true, expanded = true, cells = ["B", ""] },
+  { id = "mention:B:7", depth = 1, expandable = false, expanded = false, cells = ["ligne 7", "Le plan change\u202E en été."] },
+]

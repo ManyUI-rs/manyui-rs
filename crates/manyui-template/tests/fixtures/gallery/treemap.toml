@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: A treemap of disk usage with the table that lists the same items, so that the tiles are never the only way to reach them.
+
+format = "manyui-template/1"
+screen_id = "usage"
+title = "Disk usage"
+back = true
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "tiles"
+id = "map"
+equivalent = "folders"
+tiles = { param = "tiles" }
+selected = { param = "selected" }
+shading = "cushion"
+fallback = "The table below lists the same folders."
+
+[[widget]]
+in = "main"
+type = "table"
+id = "folders"
+columns = [
+  { header = "Folder", align = "start" },
+  { header = "Size", align = "end" },
+]
+sort = { column = 1, direction = "descending" }
+rows = { param = "rows" }
+focused = { param = "selected" }

@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+tank = { value = 62, max = 100, step = 1, unit = "%" }
+tank_text = "62 %"
+pressure = { value = 4.2, max = 10, step = 0.1, unit = "bar" }
+pressure_text = "4.2 bar, normal"
+pump = { value = true }
+pump_text = "Pump 1 running"
+pump_display = "Running"

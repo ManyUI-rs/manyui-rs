@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: Deleting a vault, a destructive confirmation: the vault name is literal, and the first choice, the default, exports rather than deletes.
+
+format = "manyui-template/1"
+screen_id = "delete-vault"
+title = "Supprimer le coffre ?"
+lang = "fr"
+back = true
+actions = ["export-first", "cancel", "delete"]
+literal = ["vault"]
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "field"
+id = "vault"
+label = "Coffre"
+value = { known = { param = "vault" } }
+
+[[widget]]
+in = "main"
+type = "field"
+id = "note-count"
+label = "Notes"
+value = { known = { param = "note_count" } }
+
+[[widget]]
+in = "main"
+type = "warning"
+id = "advice"
+text = "Exportez le coffre avant de le supprimer : une fois supprimé, il ne peut pas être récupéré."
+
+[[widget]]
+in = "main"
+type = "choice"
+id = "export-first"
+label = "Exporter d'abord"
+enabled = true
+
+[[widget]]
+in = "main"
+type = "choice"
+id = "cancel"
+label = "Annuler"
+enabled = true
+
+[[widget]]
+in = "main"
+type = "choice"
+id = "delete"
+label = "Supprimer le coffre"
+enabled = true
+
+[[footer]]
+type = "warning"
+id = "irreversible"
+text = "La suppression efface toutes les notes et pièces jointes de ce coffre."

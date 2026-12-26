@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: Creating a vault in the notes application: its name, simple or encrypted storage, where vaults live and what a lost password means.
+
+# The password itself is asked on the next screen (see notes-unlock.toml
+# for a secret entry). No recovery key: this version shows none.
+
+format = "manyui-template/1"
+screen_id = "create-vault"
+title = "Nouveau coffre"
+lang = "fr"
+ok = true
+back = true
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "text_entry"
+id = "vault-name"
+label = "Nom du coffre"
+value = { param = "name" }
+caret = { param = "name_caret" }
+max_length = 80
+enabled = true
+error = { param = "name_error" }
+
+[[widget]]
+in = "main"
+type = "group"
+id = "storage"
+label = "Stockage"
+
+[[widget]]
+in = "storage"
+type = "choice"
+id = "storage-plain"
+label = "Stockage simple"
+enabled = true
+
+[[widget]]
+in = "storage"
+type = "choice"
+id = "storage-encrypted"
+label = "Stockage chiffré"
+enabled = true
+
+[[widget]]
+in = "main"
+type = "text"
+id = "where"
+text = "Les coffres restent dans ce navigateur : effacer les données du site les efface aussi."
+
+[[widget]]
+in = "main"
+type = "warning"
+id = "lost-password"
+text = "Un mot de passe perdu ne peut pas être retrouvé, et les notes chiffrées avec lui non plus."

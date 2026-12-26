@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: A tree of files, windowed: the document holds a few rows of a longer list, with the path of the first one above them and a pager.
+
+format = "manyui-template/1"
+screen_id = "files"
+title = "Files"
+back = true
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "tree"
+id = "files"
+columns = [
+  { header = "Name", align = "start" },
+  { header = "Size", align = "end" },
+]
+rows = { param = "rows" }
+window = { offset = { param = "offset" }, total = { param = "total" } }
+ancestors = { param = "ancestors" }
+focused = { param = "focused" }
+
+[[widget]]
+in = "main"
+type = "pager"
+id = "pages"
+applies_to = "files"
+label = "Files"
+previous = { param = "previous" }
+next = { param = "next" }

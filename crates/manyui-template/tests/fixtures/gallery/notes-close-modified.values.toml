@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+question = "« Plan » a des modifications non enregistrées."
+can_save = true

@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+title = "Déverrouiller « Projets »"
+length = 9
+# Empty on the first try.
+feedback = [
+  { type = "warning", id = "wrong-password", text = "Mot de passe incorrect." },
+]
+can_unlock = true

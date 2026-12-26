@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+# Rows 13 to 17 of 40. The first row is two levels deep: `ancestors` names
+# the folders above it, one per level.
+offset = 12
+total = 40
+ancestors = ["srv", "data"]
+rows = [
+  { id = "/srv/data/archive", depth = 2, expandable = true, expanded = true, cells = ["archive", ""] },
+  { id = "/srv/data/archive/2025.tar", depth = 3, expandable = false, expanded = false, cells = ["2025.tar", "1.2 GB"] },
+  { id = "/srv/data/archive/2026.tar", depth = 3, expandable = false, expanded = false, cells = ["2026.tar", "830 MB"] },
+  { id = "/srv/data/notes", depth = 2, expandable = true, expanded = false, cells = ["notes", ""] },
+  { id = "/srv/data/readme.txt", depth = 2, expandable = false, expanded = false, cells = ["readme.txt", "2 KB"] },
+]
+focused = "/srv/data/archive/2025.tar"
+previous = true
+next = true
