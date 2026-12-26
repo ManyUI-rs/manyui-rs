@@ -311,6 +311,11 @@ impl DocumentController {
     ///
     /// On error, the previous bounds are discarded so that scrolling cannot use
     /// a geometry that is no longer displayed.
+    ///
+    /// A document that must be seen whole ([`Document::requires_full_view`],
+    /// MUI-072) is drawn whole or refused with
+    /// [`RenderError::ContentDoesNotFit`], never paged (FV-07): its bounds
+    /// have no offset, so scroll and page keys change nothing.
     pub fn render(
         &mut self,
         frame: &mut Frame<'_>,
