@@ -5,6 +5,10 @@ use crate::collections::{
     check_focused, check_table, check_tiles, check_tree, CollectionProblem, Column, Shading, Sort,
     TableRow, Tile, TreeRow, Window, ITEM_ID_BYTES,
 };
+use crate::command::{
+    commandable, shortcut_refusal, CommandProblem, ItemCommand, Shortcut, ShortcutProblem,
+    StandardCommand, StandardDecl, StandardProblem, MAX_ITEM_COMMANDS,
+};
 use crate::drawing::{check_drawing, DrawingProblem, Stroke};
 use crate::entry::{check_entry, EntryProblem};
 use crate::instrument::{
@@ -773,6 +777,36 @@ pub enum DocumentError {
     FullViewPager {
         widget: String,
     },
+    /// Item commands are invalid ([`Document::with_item_commands`],
+    /// MUI-061 IA-01): the tree, table or tiles concerned and the problem.
+    InvalidCommand {
+        widget: String,
+        problem: CommandProblem,
+    },
+    /// Standard commands are invalid
+    /// ([`Document::with_standard_commands`], MUI-068 SC-01).
+    InvalidStandard {
+        widget: String,
+        problem: StandardProblem,
+    },
+    /// A shortcut is invalid (MUI-061 IA-10, IA-12, MUI-068 MK-07, MK-08):
+    /// the widget whose command, or the choice whose action, it is.
+    InvalidShortcut {
+        widget: String,
+        problem: ShortcutProblem,
+    },
+    /// A shortcut takes a key that the gate, text editing, a terminal or a
+    /// console keeps (MUI-061 IA-11, MUI-068 MK-10).
+    ReservedShortcut {
+        widget: String,
+    },
+    /// A document holding a secret entry declares a shortcut (MUI-068
+    /// MK-05).
+    ShortcutWithSecretEntry,
+    /// A document holding a secret entry declares an item command or a
+    /// standard command (MUI-068 MK-05a, SC-02): a secret screen has no
+    /// menu.
+    CommandWithSecretEntry,
 }
 
 /// Host IDs in an error are public (MUI-018) but up to 8 KiB: `Debug`
@@ -869,6 +903,27 @@ impl std::fmt::Debug for DocumentError {
                 .debug_struct("FullViewPager")
                 .field("widget", &ShortId(widget))
                 .finish(),
+            Self::InvalidCommand { widget, problem } => f
+                .debug_struct("InvalidCommand")
+                .field("widget", &ShortId(widget))
+                .field("problem", problem)
+                .finish(),
+            Self::InvalidStandard { widget, problem } => f
+                .debug_struct("InvalidStandard")
+                .field("widget", &ShortId(widget))
+                .field("problem", problem)
+                .finish(),
+            Self::InvalidShortcut { widget, problem } => f
+                .debug_struct("InvalidShortcut")
+                .field("widget", &ShortId(widget))
+                .field("problem", problem)
+                .finish(),
+            Self::ReservedShortcut { widget } => f
+                .debug_struct("ReservedShortcut")
+                .field("widget", &ShortId(widget))
+                .finish(),
+            Self::ShortcutWithSecretEntry => f.write_str("ShortcutWithSecretEntry"),
+            Self::CommandWithSecretEntry => f.write_str("CommandWithSecretEntry"),
         }
     }
 }
@@ -905,6 +960,15 @@ pub struct Document {
     /// The screen must be seen whole: drawn all at once or refused, never
     /// scrolled or paged (MUI-072).
     full_view: bool,
+    /// Item commands (MUI-061): tree, table or tiles ID and its commands,
+    /// in the order declared.
+    item_commands: Vec<(String, Vec<ItemCommand>)>,
+    /// Shortcuts of actions (MUI-061): choice ID and shortcut, in the order
+    /// given.
+    shortcuts: Vec<(String, Shortcut)>,
+    /// Standard commands (MUI-068): tree, table or tiles ID and its
+    /// declarations, in the order declared.
+    standard_commands: Vec<(String, Vec<StandardDecl>)>,
 }
 
 /// As derived, with the revision, the untrusted columns, the actions and
@@ -947,6 +1011,15 @@ impl std::fmt::Debug for Document {
         if self.full_view {
             out.field("requires_full_view", &self.full_view);
         }
+        if !self.item_commands.is_empty() {
+            out.field("item_commands", &self.item_commands);
+        }
+        if !self.shortcuts.is_empty() {
+            out.field("shortcuts", &self.shortcuts);
+        }
+        if !self.standard_commands.is_empty() {
+            out.field("standard_commands", &self.standard_commands);
+        }
         out.finish()
     }
 }
@@ -980,6 +1053,9 @@ impl Document {
             literal: Vec::new(),
             literal_columns: Vec::new(),
             full_view: false,
+            item_commands: Vec::new(),
+            shortcuts: Vec::new(),
+            standard_commands: Vec::new(),
         })
     }
 
@@ -1114,6 +1190,259 @@ impl Document {
     /// (FV-08).
     pub fn requires_full_view(&self) -> bool {
         self.full_view
+    }
+
+    /// Declare the commands of the items of the tree, table or tiles
+    /// `widget` of the body (MUI-061 IA-01), such as rename or move to the
+    /// trash, in the host's order: a renderer lists them in a row's menu and
+    /// gives a [`crate::CommandIntent`] for the one chosen. Every enabled
+    /// command applies to every held item. An empty list declares nothing.
+    ///
+    /// Refused ([`DocumentError::InvalidCommand`]) for a widget that is not
+    /// a tree, table or tiles of the body, or whose commands were already
+    /// declared; a command ID that is empty, longer than
+    /// [`crate::ITEM_ID_BYTES`] or repeated; an empty label; more than
+    /// [`MAX_ITEM_COMMANDS`] commands. Refused on a document holding a
+    /// secret entry ([`DocumentError::CommandWithSecretEntry`], MUI-068
+    /// MK-05a), and for a shortcut that is invalid, reserved or already
+    /// another command's or action's on this screen (IA-11, IA-12, MK-07,
+    /// MK-08, MK-10).
+    pub fn with_item_commands(
+        mut self,
+        widget: &str,
+        commands: Vec<ItemCommand>,
+    ) -> Result<Self, DocumentError> {
+        let invalid = |problem| DocumentError::InvalidCommand {
+            widget: widget.to_owned(),
+            problem,
+        };
+        if !self.is_commandable(widget) {
+            return Err(invalid(CommandProblem::Widget));
+        }
+        if self.item_commands.iter().any(|(id, _)| id == widget) {
+            return Err(invalid(CommandProblem::Repeated));
+        }
+        if commands.is_empty() {
+            return Ok(self);
+        }
+        if self.has_secret_entry() {
+            return Err(DocumentError::CommandWithSecretEntry);
+        }
+        if commands.len() > MAX_ITEM_COMMANDS {
+            return Err(invalid(CommandProblem::TooMany));
+        }
+        for (index, command) in commands.iter().enumerate() {
+            if command.id.is_empty() || command.id.len() > ITEM_ID_BYTES {
+                return Err(invalid(CommandProblem::Id));
+            }
+            if commands[..index].iter().any(|other| other.id == command.id) {
+                return Err(invalid(CommandProblem::Duplicate));
+            }
+            if command.label.is_empty() {
+                return Err(invalid(CommandProblem::Label));
+            }
+        }
+        self.check_new_shortcuts(
+            widget,
+            commands
+                .iter()
+                .filter_map(|command| command.shortcut.as_ref()),
+        )?;
+        self.item_commands.push((widget.to_owned(), commands));
+        Ok(self)
+    }
+
+    /// The commands declared for the items of `widget`, in the host's
+    /// order; empty when none are.
+    pub fn item_commands(&self, widget: &str) -> &[ItemCommand] {
+        self.item_commands
+            .iter()
+            .find(|(id, _)| id == widget)
+            .map(|(_, commands)| commands.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Every widget's item commands, in the order declared.
+    pub fn item_command_marks(&self) -> &[(String, Vec<ItemCommand>)] {
+        &self.item_commands
+    }
+
+    /// Give the choice `choice`, marked as an action ([`Self::with_action`]),
+    /// a shortcut (MUI-061 IA-10): pressing it gives the choice's selection,
+    /// checked as a click on it is (MUI-068 MK-02). The host configures it
+    /// from the person's settings.
+    ///
+    /// Refused ([`DocumentError::InvalidShortcut`]) for a choice that is
+    /// not an action, or already has a shortcut
+    /// ([`ShortcutProblem::Target`]), and for a shortcut that is invalid,
+    /// reserved ([`DocumentError::ReservedShortcut`]) or already another
+    /// command's or action's on this screen. Refused on a document holding
+    /// a secret entry ([`DocumentError::ShortcutWithSecretEntry`], MK-05).
+    pub fn with_shortcut(
+        mut self,
+        choice: &str,
+        shortcut: Shortcut,
+    ) -> Result<Self, DocumentError> {
+        if !self.is_action(choice) || self.shortcut(choice).is_some() {
+            return Err(DocumentError::InvalidShortcut {
+                widget: choice.to_owned(),
+                problem: ShortcutProblem::Target,
+            });
+        }
+        if self.has_secret_entry() {
+            return Err(DocumentError::ShortcutWithSecretEntry);
+        }
+        self.check_new_shortcuts(choice, std::iter::once(&shortcut))?;
+        self.shortcuts.push((choice.to_owned(), shortcut));
+        Ok(self)
+    }
+
+    /// The shortcut of the action `choice`, if it has one.
+    pub fn shortcut(&self, choice: &str) -> Option<Shortcut> {
+        self.shortcuts
+            .iter()
+            .find(|(id, _)| id == choice)
+            .map(|(_, shortcut)| *shortcut)
+    }
+
+    /// The shortcuts of actions, in the order given.
+    pub fn shortcuts(&self) -> &[(String, Shortcut)] {
+        &self.shortcuts
+    }
+
+    /// Declare which standard commands the tree, table or tiles `widget`
+    /// of the body supports (MUI-068 SC-01), each at most once and enabled
+    /// or not: each renderer gives them on its platform's keys (SC-05) and
+    /// lists Copy, Cut and Paste in the widget's menu (SC-11). A renderer
+    /// never performs one (SC-04). An empty list declares nothing.
+    ///
+    /// Refused ([`DocumentError::InvalidStandard`]) for a widget that is
+    /// not a tree, table or tiles of the body, or whose standard commands
+    /// were already declared; a command declared twice; Select all, which
+    /// only a multiselectable widget may declare, and no widget is until
+    /// MUI-069. Refused on a document holding a secret entry
+    /// ([`DocumentError::CommandWithSecretEntry`], SC-02), and for a
+    /// shortcut as [`Self::with_item_commands`] refuses one.
+    pub fn with_standard_commands(
+        mut self,
+        widget: &str,
+        declarations: Vec<StandardDecl>,
+    ) -> Result<Self, DocumentError> {
+        let invalid = |problem| DocumentError::InvalidStandard {
+            widget: widget.to_owned(),
+            problem,
+        };
+        if !self.is_commandable(widget) {
+            return Err(invalid(StandardProblem::Widget));
+        }
+        if self.standard_commands.iter().any(|(id, _)| id == widget) {
+            return Err(invalid(StandardProblem::Repeated));
+        }
+        if declarations.is_empty() {
+            return Ok(self);
+        }
+        if self.has_secret_entry() {
+            return Err(DocumentError::CommandWithSecretEntry);
+        }
+        for (index, declared) in declarations.iter().enumerate() {
+            if declarations[..index]
+                .iter()
+                .any(|other| other.command == declared.command)
+            {
+                return Err(invalid(StandardProblem::Duplicate));
+            }
+            // MUI-069 allows it on a multiselectable widget.
+            if declared.command == StandardCommand::SelectAll {
+                return Err(invalid(StandardProblem::SelectAll));
+            }
+        }
+        self.check_new_shortcuts(
+            widget,
+            declarations
+                .iter()
+                .filter_map(|declared| declared.shortcut.as_ref()),
+        )?;
+        self.standard_commands.push((widget.to_owned(), declarations));
+        Ok(self)
+    }
+
+    /// The standard commands `widget` declares, in the order declared;
+    /// empty when none are.
+    pub fn standard_commands(&self, widget: &str) -> &[StandardDecl] {
+        self.standard_commands
+            .iter()
+            .find(|(id, _)| id == widget)
+            .map(|(_, declarations)| declarations.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// The declaration of `command` by `widget`, if it declares it.
+    pub fn standard_command(
+        &self,
+        widget: &str,
+        command: StandardCommand,
+    ) -> Option<&StandardDecl> {
+        self.standard_commands(widget)
+            .iter()
+            .find(|declared| declared.command == command)
+    }
+
+    /// Every widget's standard commands, in the order declared.
+    pub fn standard_command_marks(&self) -> &[(String, Vec<StandardDecl>)] {
+        &self.standard_commands
+    }
+
+    /// Whether `widget` is a tree, table or tiles of the body.
+    fn is_commandable(&self, widget: &str) -> bool {
+        self.entries()
+            .into_iter()
+            .any(|entry| commandable(entry.widget) && entry.widget.id() == widget)
+    }
+
+    /// Check shortcuts about to be declared for `widget` (a tree, table or
+    /// tiles, or an action): each valid (MK-07, MK-08), not reserved (IA-11,
+    /// MK-10), and none already declared on this screen, nor twice among
+    /// them (IA-12).
+    fn check_new_shortcuts<'a>(
+        &self,
+        widget: &str,
+        new: impl Iterator<Item = &'a Shortcut>,
+    ) -> Result<(), DocumentError> {
+        let table = self
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry.widget, Widget::Table { .. }));
+        let mut seen: Vec<Shortcut> = self.declared_shortcuts().collect();
+        for shortcut in new {
+            if let Some(error) = shortcut_refusal(widget, shortcut, table) {
+                return Err(error);
+            }
+            if seen.contains(shortcut) {
+                return Err(DocumentError::InvalidShortcut {
+                    widget: widget.to_owned(),
+                    problem: ShortcutProblem::Duplicate,
+                });
+            }
+            seen.push(*shortcut);
+        }
+        Ok(())
+    }
+
+    /// Every shortcut this document declares: of item commands, actions and
+    /// standard commands.
+    fn declared_shortcuts(&self) -> impl Iterator<Item = Shortcut> + '_ {
+        let commands = self
+            .item_commands
+            .iter()
+            .flat_map(|(_, commands)| commands.iter().filter_map(|command| command.shortcut));
+        let standard = self
+            .standard_commands
+            .iter()
+            .flat_map(|(_, declarations)| {
+                declarations.iter().filter_map(|declared| declared.shortcut)
+            });
+        let actions = self.shortcuts.iter().map(|(_, shortcut)| *shortcut);
+        commands.chain(actions).chain(standard)
     }
 
     /// Set the screen's base direction (MUI-057, UT-03): the direction of
@@ -1308,6 +1637,16 @@ impl Document {
             return Err(DocumentError::EntriesInFooter);
         }
         validate_ids(std::iter::once(&self.root).chain(footer.iter()))?;
+        // A secret entry added after commands or shortcuts is refused as
+        // one there before them is (MUI-068 MK-05, MK-05a).
+        if secrets > 0 {
+            if !self.item_commands.is_empty() || !self.standard_commands.is_empty() {
+                return Err(DocumentError::CommandWithSecretEntry);
+            }
+            if !self.shortcuts.is_empty() {
+                return Err(DocumentError::ShortcutWithSecretEntry);
+            }
+        }
         // The footer's rules above already refuse every tree, table and
         // pager; the mark is checked again so that it never depends on them
         // (MUI-072).

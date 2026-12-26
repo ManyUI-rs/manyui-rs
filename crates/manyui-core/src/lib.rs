@@ -3,6 +3,7 @@
 //! This prototype does not execute the chosen intent or handle secrets.
 
 mod collections;
+mod command;
 mod direction;
 mod document;
 mod drawing;
@@ -19,6 +20,10 @@ pub use collections::{
     Window, ITEM_ID_BYTES, MAX_TILES, TILE_GRID, TONE_CATEGORIES, WINDOW_ROWS,
 };
 
+pub use command::{
+    CommandIntent, CommandName, CommandProblem, CommandTarget, ItemCommand, Shortcut, ShortcutKey,
+    ShortcutProblem, StandardCommand, StandardDecl, StandardProblem, MAX_ITEM_COMMANDS,
+};
 pub use direction::{text_direction, Direction, MAX_LANG_BYTES};
 pub use document::{
     elapsed_text, elapsed_text_with, filter_text, filter_text_with, link_text, pager_text,

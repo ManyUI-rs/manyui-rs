@@ -1,0 +1,319 @@
+// SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+// SPDX-License-Identifier: MIT
+
+//! Item commands, shortcuts and standard commands (MUI-061, MUI-068): what
+//! a document declares a person may ask of a tree, table or tiles, and the
+//! check of a [`CommandIntent`] against the document shown. Nothing here
+//! executes a command, reads a key or touches a clipboard: a renderer
+//! matches its own input against these declarations and gives an intent,
+//! and the application decides, after its own checks (MUI-004).
+use crate::{DocumentError, Widget};
+
+/// Most item commands a widget may declare (MUI-061 IA-01).
+pub const MAX_ITEM_COMMANDS: usize = 32;
+
+/// A command on the items of a tree, table or tiles (MUI-061 IA-01), such
+/// as rename or move to the trash, declared with
+/// [`crate::Document::with_item_commands`]. Choosing it gives a [`CommandIntent`];
+/// it is never an operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemCommand {
+    /// Unique within its widget, not empty, at most
+    /// [`crate::ITEM_ID_BYTES`].
+    pub id: String,
+    /// Public text, such as "Rename"; not empty (IA-05).
+    pub label: String,
+    /// A disabled command is shown and never activated (MUI-068 CM-07).
+    pub enabled: bool,
+    /// Lets a renderer set the command apart (IA-24). It is never a check:
+    /// the host confirms a destructive command on its own screen (IA-04).
+    pub destructive: bool,
+    /// The host's key for it, from the person's settings (IA-10).
+    pub shortcut: Option<Shortcut>,
+}
+
+impl ItemCommand {
+    /// An enabled command that is not destructive and has no shortcut.
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            enabled: true,
+            destructive: false,
+            shortcut: None,
+        }
+    }
+}
+
+/// One key with modifiers (MUI-061 IA-10, MUI-068 MK-07). `primary` is
+/// Ctrl, or Cmd on macOS. A key sequence is never a shortcut (MK-24).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Shortcut {
+    pub primary: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub key: ShortcutKey,
+}
+
+impl Shortcut {
+    /// The key alone.
+    pub const fn new(key: ShortcutKey) -> Self {
+        Self {
+            primary: false,
+            shift: false,
+            alt: false,
+            key,
+        }
+    }
+
+    /// The same shortcut with Primary.
+    pub const fn with_primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+
+    /// The same shortcut with Shift.
+    pub const fn with_shift(mut self) -> Self {
+        self.shift = true;
+        self
+    }
+
+    /// The same shortcut with Alt.
+    pub const fn with_alt(mut self) -> Self {
+        self.alt = true;
+        self
+    }
+}
+
+/// The key of a [`Shortcut`] (MUI-068 MK-07).
+///
+/// More keys may come (MK-07a, MK-07b): match with a wildcard arm.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShortcutKey {
+    /// An ASCII letter, written in lower case, with `shift` for Shift
+    /// (MK-08): `Letter('r')`.
+    Letter(char),
+    /// A digit, 0 to 9.
+    Digit(u8),
+    /// A function key, F1 to F12.
+    F(u8),
+    Delete,
+    Insert,
+}
+
+/// A command of ManyUI whose keys each renderer owns, by platform (MUI-068
+/// §7a, SC-05): a document says that a widget supports it, never which key
+/// gives it, so that no document binds a reserved key.
+///
+/// More commands may come: match with a wildcard arm.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StandardCommand {
+    /// A [`CommandIntent`] on the focused row (SC-03).
+    Copy,
+    /// A [`CommandIntent`] on the focused row (SC-03).
+    Cut,
+    /// A [`CommandIntent`] on [`CommandTarget::Widget`] (SC-03).
+    Paste,
+    /// Declared only on a multiselectable widget, which MUI-069 brings;
+    /// until then it is refused (SC-01, [`StandardProblem::SelectAll`]).
+    SelectAll,
+    /// A [`CommandIntent`] on [`CommandTarget::Widget`] (SC-03).
+    Undo,
+    /// Given as [`crate::ItemAction::Back`] for the widget (SC-03).
+    Back,
+    /// Given as an item action for the widget (SC-03).
+    Forward,
+}
+
+/// A standard command a widget supports (MUI-068 SC-01), declared with
+/// [`crate::Document::with_standard_commands`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StandardDecl {
+    pub command: StandardCommand,
+    /// A disabled command is shown and never activated (CM-07); its keys
+    /// give nothing.
+    pub enabled: bool,
+    /// A key of the host's in addition to the renderer's own, from
+    /// [`ShortcutKey`]'s vocabulary, such as Primary+Insert for Copy where
+    /// Ctrl+C stays Interrupt (SC-07).
+    pub shortcut: Option<Shortcut>,
+}
+
+/// Why item commands were refused ([`DocumentError::InvalidCommand`]).
+///
+/// More variants may come: match with a wildcard arm that fails closed.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandProblem {
+    /// The widget is not a tree, table or tiles of the body.
+    Widget,
+    /// The widget's commands were already declared.
+    Repeated,
+    /// A command ID is empty or longer than [`crate::ITEM_ID_BYTES`].
+    Id,
+    /// Two commands of the widget have the same ID.
+    Duplicate,
+    /// A command's label is empty.
+    Label,
+    /// More than [`MAX_ITEM_COMMANDS`] commands.
+    TooMany,
+}
+
+/// Why standard commands were refused ([`DocumentError::InvalidStandard`]).
+///
+/// More variants may come: match with a wildcard arm that fails closed.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StandardProblem {
+    /// The widget is not a tree, table or tiles of the body.
+    Widget,
+    /// The widget's standard commands were already declared.
+    Repeated,
+    /// A standard command is declared twice for the widget (SC-01).
+    Duplicate,
+    /// Select all on a widget that is not multiselectable (SC-01). No
+    /// widget is until MUI-069, so it is always refused for now.
+    SelectAll,
+}
+
+/// Why a shortcut was refused ([`DocumentError::InvalidShortcut`]).
+/// A reserved key is [`DocumentError::ReservedShortcut`].
+///
+/// More variants may come: match with a wildcard arm that fails closed.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShortcutProblem {
+    /// A letter that is not ASCII, a digit beyond 9, or a function key
+    /// outside F1 to F12 (MK-07).
+    Key,
+    /// An upper-case letter: a letter is written in lower case, with
+    /// `shift` for Shift (MK-08).
+    Case,
+    /// Another command or action of the screen has the same shortcut
+    /// (IA-12).
+    Duplicate,
+    /// A shortcut for a choice that is not an action, or for an action
+    /// that already has one (IA-10).
+    Target,
+}
+
+/// A command chosen on one revision of one screen (MUI-061 IA-03, MUI-068
+/// CM-02): from a menu, a shortcut or a standard command's key. It is
+/// revision-bound (MUI-027).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandIntent {
+    pub screen_id: String,
+    /// The revision shown when the command was chosen, `None` for a
+    /// document without revisions.
+    pub revision: Option<u64>,
+    /// The tree, table or tiles that declares the command.
+    pub widget: String,
+    pub target: CommandTarget,
+    pub command: CommandName,
+}
+
+/// What a command acts on (MUI-068 CM-04), named in the menu's title.
+///
+/// MUI-069 (multi-selection) adds `Selection { count, generation }` (its
+/// MS-25), echoing the selection drawn; match with a wildcard arm.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandTarget {
+    /// One item the revision holds: a row or a tile.
+    Item(String),
+    /// The widget as a whole, only for the standard commands that name no
+    /// row: Paste and Undo (SC-03).
+    Widget,
+}
+
+/// Which command an intent names (MUI-068 SC-03).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandName {
+    /// An [`ItemCommand`]'s ID.
+    Host(String),
+    /// A declared standard command: Copy, Cut, Paste or Undo. Select all,
+    /// Back and Forward are given as other intents.
+    Standard(StandardCommand),
+}
+
+/// A shortcut's refusal for the widget or choice `widget`: its key
+/// (MK-07, MK-08), then whether it is reserved (IA-11, MK-10). `table`
+/// says whether the screen holds a table.
+pub(crate) fn shortcut_refusal(
+    widget: &str,
+    shortcut: &Shortcut,
+    table: bool,
+) -> Option<DocumentError> {
+    let problem = match shortcut.key {
+        ShortcutKey::Letter(letter) if letter.is_ascii_lowercase() => None,
+        ShortcutKey::Letter(letter) if letter.is_ascii_uppercase() => Some(ShortcutProblem::Case),
+        ShortcutKey::Digit(digit) if digit <= 9 => None,
+        ShortcutKey::F(number) if (1..=12).contains(&number) => None,
+        ShortcutKey::Letter(_) | ShortcutKey::Digit(_) | ShortcutKey::F(_) => {
+            Some(ShortcutProblem::Key)
+        }
+        ShortcutKey::Delete | ShortcutKey::Insert => None,
+    };
+    if let Some(problem) = problem {
+        return Some(DocumentError::InvalidShortcut {
+            widget: widget.to_owned(),
+            problem,
+        });
+    }
+    reserved(shortcut, table).then(|| DocumentError::ReservedShortcut {
+        widget: widget.to_owned(),
+    })
+}
+
+/// Whether the gate, text editing, a terminal or a console keeps
+/// `shortcut` on at least one renderer (MUI-061 IA-11, MUI-068 MK-10), so
+/// that no document may bind it. Keys outside the vocabulary (Tab, Enter,
+/// Escape, Space, Backspace, the arrows, Page Up and Down, Home, End, the
+/// Menu key) cannot be written at all. Primary with I, M, H and J is not
+/// reserved: renderers that cannot receive it hide its hint (MK-12).
+fn reserved(shortcut: &Shortcut, table: bool) -> bool {
+    let Shortcut {
+        primary,
+        shift,
+        alt,
+        key,
+    } = *shortcut;
+    // Consoles switch on Ctrl+Alt with a function key, and a terminal or
+    // platform may report AltGr as Ctrl+Alt (MK-10).
+    if primary && alt {
+        return true;
+    }
+    match key {
+        // Copy, paste, cut, select all and undo (IA-11), redo and Interrupt
+        // on the desktop (MK-10), with or without Shift: they stay the text
+        // entry's and the standard commands' (MK-18, SC-05).
+        ShortcutKey::Letter('a' | 'c' | 'q' | 'v' | 'x' | 'y' | 'z') => primary,
+        // The TUI's printable fallbacks for scrolling, `b`, `j`, `k`, `g`
+        // and `G`, and `s` and `S`, which sort a table (IA-11).
+        ShortcutKey::Letter(letter) if !primary && !alt => match letter {
+            'b' | 'j' | 'k' => !shift,
+            'g' => true,
+            's' => table,
+            _ => false,
+        },
+        // Alt with a function key switches consoles (MK-10).
+        ShortcutKey::F(_) if alt => true,
+        // F10 alone opens the TUI's menu, and Shift+F10 every menu (IA-11,
+        // MK-10, CM-03).
+        ShortcutKey::F(10) => !primary,
+        // Primary with Delete deletes a word (MK-10).
+        ShortcutKey::Delete => primary,
+        _ => false,
+    }
+}
+
+/// Whether `widget` may declare item and standard commands: a tree, table
+/// or tiles (IA-01, SC-01).
+pub(crate) fn commandable(widget: &Widget) -> bool {
+    matches!(
+        widget,
+        Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. }
+    )
+}
