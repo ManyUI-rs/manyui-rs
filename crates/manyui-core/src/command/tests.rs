@@ -576,13 +576,14 @@ fn the_cua_clipboard_keys_are_only_their_own_standard_commands() {
     let purge = files(Vec::new())
         .with_item_commands("files", vec![command("purge", Some(shift_delete))])
         .unwrap();
-    assert!(files(Vec::new()).with_shortcut("quit", shift_delete).is_ok());
+    assert!(files(Vec::new())
+        .with_shortcut("quit", shift_delete)
+        .is_ok());
     let cut = files(Vec::new())
         .with_standard_commands("map", vec![declaring(StandardCommand::Cut, shift_delete)])
         .unwrap();
     assert_eq!(
-        cut
-            .standard_command("map", StandardCommand::Cut)
+        cut.standard_command("map", StandardCommand::Cut)
             .and_then(|declared| declared.shortcut),
         Some(shift_delete)
     );
