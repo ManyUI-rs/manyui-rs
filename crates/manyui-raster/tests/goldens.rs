@@ -46,6 +46,11 @@ const FRENCH: Labels<'static> = Labels {
     key_delete: "Suppr",
     key_insert: "Inser",
     key_function: "F",
+    copy: "Copier",
+    cut: "Couper",
+    paste: "Coller",
+    menu_hints: "Entrée choisir, Échap fermer",
+    menu_closed: "Menu fermé : l’écran a changé",
 };
 
 /// French typography: a narrow no-break space before the colon (MUI-049).

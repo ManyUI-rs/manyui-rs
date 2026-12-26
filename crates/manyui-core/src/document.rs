@@ -96,6 +96,32 @@ pub struct Labels<'a> {
     pub key_insert: &'a str,
     /// What comes before a function key's number: `"F"`, for `F2`.
     pub key_function: &'a str,
+    /// The entries of a row menu for the standard commands Copy, Cut and
+    /// Paste (MUI-068 SC-11): `"Copy"`, `"Cut"`, `"Paste"`. See
+    /// [`Labels::standard`].
+    pub copy: &'a str,
+    pub cut: &'a str,
+    pub paste: &'a str,
+    /// The keys of an open row menu, shown in place of the screen's footer
+    /// (MUI-068 CM-17): `"Enter choose, Esc close"`.
+    pub menu_hints: &'a str,
+    /// Why a row menu closed by itself, said once: a new revision of the
+    /// screen no longer holds its row or its entries (MUI-068 CM-13).
+    pub menu_closed: &'a str,
+}
+
+impl<'a> Labels<'a> {
+    /// The label of the row menu's entry for `command` (MUI-068 SC-11):
+    /// Copy, Cut and Paste; `None` for the standard commands that are not
+    /// row entries, which a host also offers as actions or commands.
+    pub fn standard(&self, command: StandardCommand) -> Option<&'a str> {
+        match command {
+            StandardCommand::Copy => Some(self.copy),
+            StandardCommand::Cut => Some(self.cut),
+            StandardCommand::Paste => Some(self.paste),
+            _ => None,
+        }
+    }
 }
 
 impl Labels<'static> {
@@ -128,6 +154,11 @@ impl Labels<'static> {
             key_delete: "Del",
             key_insert: "Ins",
             key_function: "F",
+            copy: "Copy",
+            cut: "Cut",
+            paste: "Paste",
+            menu_hints: "Enter choose, Esc close",
+            menu_closed: "Menu closed: the screen changed",
         }
     }
 }
