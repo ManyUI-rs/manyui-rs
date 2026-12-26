@@ -222,7 +222,9 @@ fn status<'a>(document: &'a Document, id: &str) -> &'a str {
     widgets(document)
         .into_iter()
         .find_map(|widget| match widget {
-            Widget::Status { id: found, value, .. } if found == id => Some(value.as_str()),
+            Widget::Status {
+                id: found, value, ..
+            } if found == id => Some(value.as_str()),
             _ => None,
         })
         .unwrap_or_else(|| panic!("no status `{id}`"))
@@ -268,14 +270,19 @@ fn the_packml_example_enables_exactly_the_commands_its_state_allows() {
     for sample in &samples {
         let values = Values::from_toml(&template, &read(sample))
             .unwrap_or_else(|error| panic!("{sample}: {error}"));
-        let document = template.fill(&values).unwrap_or_else(|error| panic!("{sample}: {error}"));
+        let document = template
+            .fill(&values)
+            .unwrap_or_else(|error| panic!("{sample}: {error}"));
         let state = status(&document, "state");
         let mode = status(&document, "mode");
         states.push(state.to_owned());
 
         let commands = choices(&document, "commands");
         let ids: Vec<&str> = commands.iter().map(|(id, _)| *id).collect();
-        assert_eq!(ids, COMMANDS, "{sample}: the nine PackML commands, in order");
+        assert_eq!(
+            ids, COMMANDS,
+            "{sample}: the nine PackML commands, in order"
+        );
         for id in COMMANDS {
             assert!(document.is_action(id), "{sample}: `{id}` is an action");
         }
@@ -296,7 +303,11 @@ fn the_packml_example_enables_exactly_the_commands_its_state_allows() {
         for (id, enabled) in choices(&document, "unit-mode") {
             let target = id.strip_prefix("mode-").expect("a mode choice");
             let current = target.eq_ignore_ascii_case(mode);
-            assert_eq!(enabled, changes && !current, "{sample}: `{id}` in {state}, mode {mode}");
+            assert_eq!(
+                enabled,
+                changes && !current,
+                "{sample}: `{id}` in {state}, mode {mode}"
+            );
         }
 
         // The order a screen opening unscrolled needs: the state and the
@@ -359,10 +370,13 @@ fn the_packml_example_enables_exactly_the_commands_its_state_allows() {
                 );
             }
         }
-        let safety = document.footer().iter().any(|widget| {
-            matches!(widget, Widget::Muted { text, .. } if text.contains("hard-wired"))
-        });
-        assert!(safety, "{sample}: the footer says that the emergency stop is hard-wired");
+        let safety = document.footer().iter().any(
+            |widget| matches!(widget, Widget::Muted { text, .. } if text.contains("hard-wired")),
+        );
+        assert!(
+            safety,
+            "{sample}: the footer says that the emergency stop is hard-wired"
+        );
     }
     states.sort();
     assert_eq!(
