@@ -359,7 +359,11 @@ fn lay_out<'v>(
         terminal_bidi: options.terminal_bidi,
     };
     // The separator joins every label to its value, through the shared
-    // text functions too (MUI-049).
+    // text functions too (MUI-049). It is a field of its own, isolated in
+    // the document's direction like any field without a strong character
+    // (UT-05), never forced into an LRI: in a right-to-left document, an
+    // RLI keeps `": "` reading right to left, the colon against the label
+    // and the space before the value, so that "label: value" reads right.
     let separator = printer.text(labels.separator, false)?;
     // The labels the shared text functions take, as printed.
     let printed = bidi::LabelTexts::new(labels, |text| printer.label(text));
@@ -2063,6 +2067,27 @@ mod tests {
         assert_eq!(
             render_document(&text).unwrap(),
             format!("T\nx{}\n", reversed(HEBREW))
+        );
+    }
+
+    #[test]
+    fn a_right_to_left_separator_is_isolated_against_its_label() {
+        // The separator is a field without a strong character: in a
+        // right-to-left document it takes an RLI (UT-05), never an LRI, so
+        // the colon stays against the label and the space before the value.
+        let field = one(Widget::Field {
+            id: "f".into(),
+            label: HEBREW.into(),
+            value: FieldValue::Known("sda".into()),
+        })
+        .with_dir(Direction::Rtl);
+        let options = LineOptions {
+            terminal_bidi: true,
+            ..LineOptions::default()
+        };
+        assert_eq!(
+            render_document_lines(&field, &Labels::english(), &options).unwrap(),
+            format!("T\n\u{2067}{HEBREW}\u{2069}\u{2067}: \u{2069}sda\n")
         );
     }
 
