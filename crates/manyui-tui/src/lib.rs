@@ -123,7 +123,10 @@ pub enum RenderError {
     AreaTooSmall,
     InvalidFocus,
     FocusedChoiceTooWide,
-    /// Full public document does not fit; scrolling and wrapping are not yet implemented.
+    /// A document that must be drawn whole does not fit: through
+    /// `render_document_complete`, a private view, a document marked
+    /// full-view (MUI-072), or `render_document`, which neither scrolls nor
+    /// wraps. Nothing is drawn.
     ContentDoesNotFit,
     /// Control characters or bidirectional formatting characters in a
     /// private view (UT-15), which has no safe representation for them;

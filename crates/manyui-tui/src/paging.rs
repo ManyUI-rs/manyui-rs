@@ -60,6 +60,14 @@ pub fn tiles_size(area: Rect) -> Option<(u16, u16)> {
 /// while the presentation refuses it (`MissingGlyphs::Refuse`) are reported
 /// before a frame is drawn. Public text is drawn as MUI-057 has it: controls
 /// escaped, each field isolated, each line in visual order.
+///
+/// A document that must be seen whole ([`Document::requires_full_view`],
+/// MUI-072) is never paged, here or through the other paged functions and
+/// [`crate::DocumentController`]: it is drawn as [`render_document_complete`]
+/// draws it, whatever the offset, or refused with
+/// [`RenderError::ContentDoesNotFit`] before anything is drawn when it does
+/// not fit, its footer and hints included (FV-07). The page then reports no
+/// offset, so that scroll and page keys change nothing.
 pub fn render_document_paged(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -136,7 +144,10 @@ pub fn render_document_paged_focus(
 ///
 /// Use this for screens where hiding any line behind a scroll position would
 /// be unsafe, such as a confirmation listing what will be erased. Returns
-/// `ContentDoesNotFit` before anything is drawn when scrolling would be needed.
+/// `ContentDoesNotFit` before anything is drawn when scrolling would be needed,
+/// for the body as for the footer. Such a screen is better marked
+/// ([`Document::with_requires_full_view`], MUI-072), so that every entry
+/// point and every renderer draws it whole.
 pub fn render_document_complete(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -256,6 +267,13 @@ fn render(
     presentation: &Presentation<'_>,
     mode: Mode,
 ) -> Result<PageInfo, RenderError> {
+    // A full-view document is drawn whole or refused from every entry
+    // point, exactly as `render_document_complete` draws it (MUI-072,
+    // FV-07): no offset, and scroll and page keys change nothing.
+    let (mode, requested_offset) = match mode {
+        Mode::Paged if document.requires_full_view() => (Mode::Complete { qr: true }, 0),
+        _ => (mode, requested_offset),
+    };
     let complete = mode != Mode::Paged;
     let draw_qr = mode == Mode::Complete { qr: true };
     if area.height < 3 || area.width < 3 {
@@ -1768,5 +1786,245 @@ mod bidi_tests {
         assert_eq!(rows[3], format!("3)     report-{HEBREW}-2.pdf  2 KiB"));
         // The override is never sent, and its field ends before the next.
         assert_eq!(rows[4], format!("4)     abc{}3 KiB", " ".repeat(16)));
+    }
+}
+
+/// MUI-072: a full-view document is drawn whole or refused from every entry
+/// point (FV-07), its footer included (FV-13).
+#[cfg(test)]
+mod full_view_tests {
+    use super::*;
+    use crate::{DocumentController, DocumentKey};
+    use manyui_core::{Choice, Widget};
+    use ratatui::{backend::TestBackend, buffer::Buffer, Terminal};
+
+    const WIDTH: u16 = 40;
+
+    /// The drawing entry points of FV-07, and `render_document_complete`.
+    #[derive(Clone, Copy, Debug)]
+    enum Via {
+        Paged,
+        PagedWith,
+        PagedFocus,
+        Controller,
+        ControllerWith,
+        Complete,
+    }
+
+    const PAGED: [Via; 5] = [
+        Via::Paged,
+        Via::PagedWith,
+        Via::PagedFocus,
+        Via::Controller,
+        Via::ControllerWith,
+    ];
+
+    /// An erase confirmation: `disks` warnings and a choice in the body,
+    /// `hints` lines in the footer.
+    fn erase(disks: usize, hints: usize) -> Document {
+        let mut children: Vec<Widget> = (0..disks)
+            .map(|index| Widget::Warning {
+                id: format!("disk-{index}"),
+                text: format!("Disk {index} is erased"),
+            })
+            .collect();
+        children.push(Widget::Choice(Choice {
+            id: "erase".into(),
+            label: "Erase".into(),
+            enabled: true,
+        }));
+        let footer = (0..hints)
+            .map(|index| Widget::Muted {
+                id: format!("hint-{index}"),
+                text: format!("Escape: back {index}"),
+            })
+            .collect();
+        let root = Widget::Group {
+            id: "body".into(),
+            label: String::new(),
+            children,
+        };
+        Document::new("erase".into(), "Erase".into(), root)
+            .unwrap()
+            .with_footer(footer)
+            .unwrap()
+    }
+
+    fn marked(disks: usize, hints: usize) -> Document {
+        erase(disks, hints).with_requires_full_view().unwrap()
+    }
+
+    /// `doc` drawn through `via` in `height` rows, asking for offset `at`
+    /// where the entry point takes one, focus on the choice: what it gives
+    /// and what the terminal shows.
+    fn draw(
+        via: Via,
+        doc: &Document,
+        height: u16,
+        at: usize,
+    ) -> (Result<PageInfo, RenderError>, Buffer) {
+        let labels = Labels::english();
+        let shown = Presentation::new(labels);
+        let focus = Some("erase");
+        let choice = focus.map(Focus::Choice);
+        let mut controller = DocumentController::new(doc);
+        let mut terminal = Terminal::new(TestBackend::new(WIDTH, height)).unwrap();
+        let mut result = Err(RenderError::AreaTooSmall);
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                result = match via {
+                    Via::Paged => render_document_paged(frame, area, doc, focus, at, &labels),
+                    Via::PagedWith => {
+                        render_document_paged_with(frame, area, doc, focus, at, &shown)
+                    }
+                    Via::PagedFocus => {
+                        render_document_paged_focus(frame, area, doc, choice, at, &shown)
+                    }
+                    Via::Controller => controller.render(frame, area, doc, &labels),
+                    Via::ControllerWith => controller.render_with(frame, area, doc, &shown),
+                    Via::Complete => render_document_complete(frame, area, doc, focus, &labels),
+                };
+            })
+            .unwrap();
+        (result, terminal.backend().buffer().clone())
+    }
+
+    /// The fewest rows that draw `doc` whole with `render_document_complete`.
+    fn exact_height(doc: &Document) -> u16 {
+        let height = (3..60)
+            .find(|&height| draw(Via::Complete, doc, height, 0).0.is_ok())
+            .unwrap();
+        assert_eq!(
+            draw(Via::Complete, doc, height - 1, 0).0,
+            Err(RenderError::ContentDoesNotFit)
+        );
+        height
+    }
+
+    fn blank(height: u16) -> Buffer {
+        Buffer::empty(Rect::new(0, 0, WIDTH, height))
+    }
+
+    fn text(buffer: &Buffer) -> String {
+        buffer.content.iter().map(|cell| cell.symbol()).collect()
+    }
+
+    #[test]
+    fn a_full_view_document_that_fits_exactly_is_drawn_whole_from_every_entry_point() {
+        let height = exact_height(&erase(4, 1));
+        let (complete, whole) = draw(Via::Complete, &erase(4, 1), height, 0);
+        let page = complete.unwrap();
+        assert_eq!((page.offset, page.max_offset), (0, 0));
+        let shown = text(&whole);
+        for line in [
+            "Disk 0 is erased",
+            "Disk 3 is erased",
+            "Erase",
+            "Escape: back 0",
+        ] {
+            assert!(shown.contains(line), "{line}: {shown}");
+        }
+        for via in PAGED {
+            for at in [0, 1, usize::MAX] {
+                let (result, buffer) = draw(via, &marked(4, 1), height, at);
+                assert_eq!(result, Ok(page), "{via:?} at {at}");
+                assert_eq!(buffer, whole, "{via:?} at {at}");
+            }
+        }
+        // `render_document_complete` draws it as before.
+        let (result, buffer) = draw(Via::Complete, &marked(4, 1), height, 0);
+        assert_eq!((result, buffer), (Ok(page), whole));
+    }
+
+    #[test]
+    fn one_line_longer_is_refused_with_nothing_drawn() {
+        let height = exact_height(&erase(4, 1));
+        for via in PAGED.into_iter().chain([Via::Complete]) {
+            for at in [0, 1, usize::MAX] {
+                let (result, buffer) = draw(via, &marked(5, 1), height, at);
+                assert_eq!(result, Err(RenderError::ContentDoesNotFit), "{via:?}");
+                assert_eq!(buffer, blank(height), "{via:?} at {at}");
+            }
+        }
+        // Without the mark, paged exactly as today.
+        for via in PAGED {
+            let page = draw(via, &erase(5, 1), height, 0).0.unwrap();
+            assert_eq!((page.offset, page.max_offset), (0, 1), "{via:?}");
+            let page = draw(via, &erase(5, 1), height, 1).0.unwrap();
+            if !matches!(via, Via::Controller | Via::ControllerWith) {
+                assert_eq!(page.offset, 1, "{via:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_that_fits_with_a_footer_that_does_not_is_refused() {
+        let height = exact_height(&erase(4, 1));
+        // One hint more, where the body alone still fits, or a footer taller
+        // than the area.
+        let tall = usize::from(height);
+        for via in PAGED.into_iter().chain([Via::Complete]) {
+            for hints in [2, tall] {
+                let (result, buffer) = draw(via, &marked(4, hints), height, 0);
+                assert_eq!(result, Err(RenderError::ContentDoesNotFit), "{via:?}");
+                assert_eq!(buffer, blank(height), "{via:?} with {hints} hints");
+            }
+        }
+        // Without the mark, as today: the body scrolls under the pinned
+        // footer, and a footer taller than the area is refused.
+        for via in PAGED {
+            let page = draw(via, &erase(4, 2), height, 0).0.unwrap();
+            assert_eq!(page.max_offset, 1, "{via:?}");
+            assert_eq!(
+                draw(via, &erase(4, tall), height, 0).0,
+                Err(RenderError::AreaTooSmall),
+                "{via:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scroll_and_page_keys_change_nothing() {
+        let doc = marked(4, 1);
+        let height = exact_height(&erase(4, 1));
+        let mut controller = DocumentController::new(&doc);
+        let mut terminal = Terminal::new(TestBackend::new(WIDTH, height)).unwrap();
+        let mut frames = Vec::new();
+        let keys = [
+            None,
+            Some(DocumentKey::LineDown),
+            Some(DocumentKey::PageDown),
+            Some(DocumentKey::Bottom),
+        ];
+        for key in keys {
+            if let Some(key) = key {
+                controller.handle(&doc, key).unwrap();
+            }
+            terminal
+                .draw(|frame| {
+                    controller
+                        .render(frame, frame.area(), &doc, &Labels::english())
+                        .unwrap();
+                })
+                .unwrap();
+            assert_eq!(controller.offset(), 0);
+            assert_eq!(controller.page().map(|page| page.max_offset), Some(0));
+            frames.push(terminal.backend().buffer().clone());
+        }
+        assert!(frames.windows(2).all(|pair| pair[0] == pair[1]));
+    }
+
+    #[test]
+    fn a_document_without_the_mark_draws_as_before() {
+        // The same document marked or not, where it fits: the same frame.
+        let height = exact_height(&erase(4, 1));
+        for via in PAGED {
+            assert_eq!(
+                draw(via, &erase(4, 1), height, 0),
+                draw(via, &marked(4, 1), height, 0),
+                "{via:?}"
+            );
+        }
     }
 }

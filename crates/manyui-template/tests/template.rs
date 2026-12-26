@@ -1698,3 +1698,66 @@ fn the_revision_fits_a_document() {
         TemplateError::RevisionTooLarge
     );
 }
+
+// Full view (MUI-072, FV-03).
+
+#[test]
+fn requires_full_view_is_written_in_the_template() {
+    let marked = minimal(&format!("requires_full_view = true\n{}", root()));
+    let document = Template::load(&marked)
+        .unwrap()
+        .fill(&Values::new())
+        .unwrap();
+    assert!(document.requires_full_view());
+    let plain = Template::load(&minimal(&root()))
+        .unwrap()
+        .fill(&Values::new())
+        .unwrap();
+    assert!(!plain.requires_full_view());
+}
+
+#[test]
+fn requires_full_view_is_never_a_parameter() {
+    let source = minimal(&format!(
+        "requires_full_view = {{ param = \"full\" }}\n{}",
+        root()
+    ));
+    assert_eq!(
+        refused(&source),
+        TemplateError::MarkParameter {
+            place: Place::Document,
+            key: "requires_full_view".to_owned(),
+        }
+    );
+    // Only `true`: absent is the only way not to set it.
+    for value in ["false", "\"true\"", "1", "{ message = \"full\" }"] {
+        let source = minimal(&format!("requires_full_view = {value}\n{}", root()));
+        assert_eq!(
+            refused(&source),
+            TemplateError::WrongType {
+                place: Place::Document,
+                key: "requires_full_view".to_owned(),
+            },
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn a_full_view_screen_with_a_windowed_table_is_refused_when_filled() {
+    let source = minimal(&format!(
+        "requires_full_view = true\n{}\n[[widget]]\nin = \"main\"\ntype = \"table\"\nid = \"t\"\ncolumns = []\nrows = []\nwindow = {{ offset = 0, total = {{ param = \"total\" }} }}\n",
+        root()
+    ));
+    let template = Template::load(&source).unwrap();
+    let whole = Values::new().integer("total", 0);
+    assert!(template.fill(&whole).unwrap().requires_full_view());
+    let windowed = Values::new().integer("total", 3);
+    match template.fill(&windowed).unwrap_err() {
+        TemplateError::Document(error) => {
+            assert_eq!(error.code(), "full-view.window");
+            assert_eq!(error.widget_id(), Some("t"));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}

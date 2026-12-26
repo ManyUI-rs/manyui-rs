@@ -135,6 +135,8 @@ impl From<DocumentError> for JsonError {
             DocumentError::InvalidLang => Self::new("lang"),
             DocumentError::LiteralWidget { widget } => Self::widget("literal", &widget),
             DocumentError::LiteralColumn { widget, .. } => Self::widget("literal-column", &widget),
+            DocumentError::FullViewWindow { widget } => Self::widget("full-view.window", &widget),
+            DocumentError::FullViewPager { widget } => Self::widget("full-view.pager", &widget),
             DocumentError::DrawingInFooter => Self::new("drawing-in-footer"),
             DocumentError::InvalidDrawing { widget, problem } => Self::widget(
                 match problem {
@@ -307,6 +309,12 @@ pub fn decode(json: &str) -> Result<Document, JsonError> {
         }
         built = built.with_literal_column(&mark.widget, column)?;
     }
+    // Present only as `true`, as `ok` and `back` are (FV-02).
+    match document.requires_full_view {
+        None => {}
+        Some(true) => built = built.with_requires_full_view()?,
+        Some(false) => return Err(JsonError::new("json.shape")),
+    }
     Ok(built)
 }
 
@@ -353,6 +361,7 @@ pub fn encode(document: &Document) -> Result<String, JsonError> {
                 })
             })
             .collect::<Result<_, JsonError>>()?,
+        requires_full_view: document.requires_full_view().then_some(true),
     };
     serde_json::to_string(&json).map_err(json_error)
 }
@@ -415,6 +424,10 @@ struct DocumentJson {
     /// Literal columns (MUI-057), absent when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     literal_columns: Vec<UntrustedColumnJson>,
+    /// The screen must be seen whole (MUI-072, FV-02): `true`, absent when
+    /// not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    requires_full_view: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize)]

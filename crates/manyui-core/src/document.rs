@@ -762,6 +762,17 @@ pub enum DocumentError {
         widget: String,
         column: usize,
     },
+    /// A full-view document holds a tree or table whose window holds fewer
+    /// rows than its total (FV-05, MUI-072): rows outside the window
+    /// cannot be seen.
+    FullViewWindow {
+        widget: String,
+    },
+    /// A full-view document holds a pager (FV-05a, MUI-072): a decision
+    /// answered on one page covers rows not seen on the others.
+    FullViewPager {
+        widget: String,
+    },
 }
 
 /// Host IDs in an error are public (MUI-018) but up to 8 KiB: `Debug`
@@ -850,6 +861,14 @@ impl std::fmt::Debug for DocumentError {
                 .field("widget", &ShortId(widget))
                 .field("column", column)
                 .finish(),
+            Self::FullViewWindow { widget } => f
+                .debug_struct("FullViewWindow")
+                .field("widget", &ShortId(widget))
+                .finish(),
+            Self::FullViewPager { widget } => f
+                .debug_struct("FullViewPager")
+                .field("widget", &ShortId(widget))
+                .finish(),
         }
     }
 }
@@ -883,6 +902,9 @@ pub struct Document {
     literal: Vec<String>,
     /// Literal columns: tree or table ID and column, in the order marked.
     literal_columns: Vec<(String, usize)>,
+    /// The screen must be seen whole: drawn all at once or refused, never
+    /// scrolled or paged (MUI-072).
+    full_view: bool,
 }
 
 /// As derived, with the revision, the untrusted columns, the actions and
@@ -922,6 +944,9 @@ impl std::fmt::Debug for Document {
         if !self.literal_columns.is_empty() {
             out.field("literal_columns", &self.literal_columns);
         }
+        if self.full_view {
+            out.field("requires_full_view", &self.full_view);
+        }
         out.finish()
     }
 }
@@ -954,6 +979,7 @@ impl Document {
             lang: None,
             literal: Vec::new(),
             literal_columns: Vec::new(),
+            full_view: false,
         })
     }
 
@@ -1059,6 +1085,35 @@ impl Document {
     /// Whether Escape goes back on this screen.
     pub fn has_back(&self) -> bool {
         self.back
+    }
+
+    /// Mark this screen as one that must be seen whole (MUI-072, FV-01),
+    /// such as a confirmation listing what will be erased: every renderer
+    /// draws all of it at once, its footer included, or refuses it with its
+    /// own too-small error, and never scrolls it, pages it or cuts a line
+    /// (FV-06). Marking twice changes nothing.
+    ///
+    /// Refused when the document holds a tree or table whose window holds
+    /// fewer rows than its total, whose other rows cannot be seen
+    /// ([`DocumentError::FullViewWindow`], FV-05), or a pager, since a
+    /// person answering on one page has not seen the others
+    /// ([`DocumentError::FullViewPager`], FV-05a): a host with a list too
+    /// long for one screen splits the decision instead. The mark is checked
+    /// when it is set and again by every later builder that adds widgets
+    /// ([`Self::with_footer`]), so that no order of calls gives a marked
+    /// document holding either. A private view may carry the mark, which
+    /// changes nothing there (FV-12).
+    pub fn with_requires_full_view(mut self) -> Result<Self, DocumentError> {
+        check_full_view(std::iter::once(&self.root).chain(&self.footer))?;
+        self.full_view = true;
+        Ok(self)
+    }
+
+    /// Whether this screen must be seen whole (MUI-072): renderers and
+    /// front ends take the fact from here, never from a list of their own
+    /// (FV-08).
+    pub fn requires_full_view(&self) -> bool {
+        self.full_view
     }
 
     /// Set the screen's base direction (MUI-057, UT-03): the direction of
@@ -1253,6 +1308,12 @@ impl Document {
             return Err(DocumentError::EntriesInFooter);
         }
         validate_ids(std::iter::once(&self.root).chain(footer.iter()))?;
+        // The footer's rules above already refuse every tree, table and
+        // pager; the mark is checked again so that it never depends on them
+        // (MUI-072).
+        if self.full_view {
+            check_full_view(footer.iter())?;
+        }
         self.footer = footer;
         Ok(self)
     }
@@ -1373,6 +1434,41 @@ impl Document {
                 .collect(),
         }
     }
+}
+
+/// The refusals of the full-view mark (MUI-072, FV-05, FV-05a) over
+/// `roots` and their descendants, in document order.
+fn check_full_view<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), DocumentError> {
+    let mut pending: Vec<&Widget> = roots.collect();
+    pending.reverse();
+    while let Some(widget) = pending.pop() {
+        if windowed(widget) {
+            return Err(DocumentError::FullViewWindow {
+                widget: widget.id().to_owned(),
+            });
+        }
+        match widget {
+            Widget::Pager { id, .. } => {
+                return Err(DocumentError::FullViewPager { widget: id.clone() })
+            }
+            Widget::Group { children, .. } => pending.extend(children.iter().rev()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Whether `widget` is a tree or table whose window holds fewer rows than
+/// its total (MUI-026): its other rows are not in the document.
+fn windowed(widget: &Widget) -> bool {
+    let (held, window) = match widget {
+        Widget::Tree { rows, window, .. } => (rows.len(), window),
+        Widget::Table { rows, window, .. } => (rows.len(), window),
+        _ => return false,
+    };
+    window
+        .as_ref()
+        .is_some_and(|window| (held as u64) < window.total)
 }
 
 /// Whether `marks` holds column `column` of `widget`.
@@ -2678,5 +2774,263 @@ mod unicode_text_tests {
             .unwrap();
         // A widget of the footer may be marked too (Installer's review).
         assert!(footer.with_literal("hint").unwrap().is_literal("hint"));
+    }
+}
+
+#[cfg(test)]
+mod full_view_tests {
+    use super::*;
+
+    fn column() -> Column {
+        Column {
+            header: "Disk".into(),
+            align: crate::Align::Start,
+        }
+    }
+
+    fn table(rows: usize, window: Option<Window>) -> Widget {
+        Widget::Table {
+            id: "disks".into(),
+            columns: vec![column()],
+            sort: None,
+            rows: (0..rows)
+                .map(|row| TableRow {
+                    id: format!("d{row}"),
+                    cells: vec![format!("Disk {row}")],
+                })
+                .collect(),
+            window,
+            focused: None,
+        }
+    }
+
+    fn tree(rows: usize, window: Option<Window>) -> Widget {
+        Widget::Tree {
+            id: "parts".into(),
+            columns: vec![column()],
+            rows: (0..rows)
+                .map(|row| TreeRow {
+                    id: format!("p{row}"),
+                    depth: 0,
+                    expandable: false,
+                    expanded: false,
+                    cells: vec![format!("Partition {row}")],
+                })
+                .collect(),
+            window,
+            ancestors: Vec::new(),
+            focused: None,
+        }
+    }
+
+    fn erase(widget: Widget) -> Document {
+        let root = Widget::Group {
+            id: "body".into(),
+            label: String::new(),
+            children: vec![
+                Widget::Warning {
+                    id: "erased".into(),
+                    text: "Everything on these disks will be erased.".into(),
+                },
+                widget,
+                Widget::Choice(Choice {
+                    id: "erase".into(),
+                    label: "Erase".into(),
+                    enabled: true,
+                }),
+            ],
+        };
+        Document::new("erase".into(), "Erase disks".into(), root).unwrap()
+    }
+
+    #[test]
+    fn the_mark_is_off_by_default_and_shown_only_when_set() {
+        let plain = erase(table(2, None));
+        assert!(!plain.requires_full_view());
+        let debug = format!("{plain:?}");
+        assert!(!debug.contains("full_view"), "{debug}");
+        let marked = plain.clone().with_requires_full_view().unwrap();
+        assert!(marked.requires_full_view());
+        assert_ne!(marked, plain);
+        assert_eq!(marked.screen_id(), plain.screen_id());
+        assert!(format!("{marked:?}").ends_with("requires_full_view: true }"));
+        // Marking twice changes nothing.
+        assert_eq!(marked.clone().with_requires_full_view().unwrap(), marked);
+        // The other marks keep it.
+        let both = marked.with_ok().with_back().with_revision(3);
+        assert!(both.requires_full_view() && both.has_ok() && both.has_back());
+    }
+
+    #[test]
+    fn a_collection_holding_all_its_rows_may_be_seen_whole() {
+        let whole = Some(Window {
+            offset: 0,
+            total: 2,
+        });
+        for widget in [
+            table(2, None),
+            table(2, whole),
+            tree(2, None),
+            tree(2, whole),
+        ] {
+            assert!(erase(widget).with_requires_full_view().is_ok());
+        }
+    }
+
+    #[test]
+    fn a_windowed_tree_or_table_is_refused() {
+        let window = |offset, total| Some(Window { offset, total });
+        for (widget, id) in [
+            (table(2, window(0, 3)), "disks"),
+            (table(2, window(1, 3)), "disks"),
+            (table(0, window(0, 1)), "disks"),
+            (tree(2, window(5, 9)), "parts"),
+        ] {
+            assert_eq!(
+                erase(widget).with_requires_full_view(),
+                Err(DocumentError::FullViewWindow { widget: id.into() })
+            );
+        }
+        // Nested in a group as well.
+        let nested = Widget::Group {
+            id: "inner".into(),
+            label: "Disks".into(),
+            children: vec![table(1, window(0, 2))],
+        };
+        assert_eq!(
+            erase(nested).with_requires_full_view(),
+            Err(DocumentError::FullViewWindow {
+                widget: "disks".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_pager_is_refused() {
+        let root = Widget::Group {
+            id: "body".into(),
+            label: String::new(),
+            children: vec![
+                table(2, None),
+                Widget::Pager {
+                    id: "pages".into(),
+                    applies_to: "disks".into(),
+                    label: "1 to 2".into(),
+                    previous: false,
+                    next: false,
+                },
+            ],
+        };
+        let document = Document::new("erase".into(), "Erase".into(), root).unwrap();
+        assert_eq!(
+            document.with_requires_full_view(),
+            Err(DocumentError::FullViewPager {
+                widget: "pages".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_builder_called_after_the_mark_cannot_add_what_it_refuses() {
+        let marked = erase(table(2, None)).with_requires_full_view().unwrap();
+        let pager = Widget::Pager {
+            id: "pages".into(),
+            applies_to: "disks".into(),
+            label: "1 to 2".into(),
+            previous: false,
+            next: true,
+        };
+        let window = Window {
+            offset: 0,
+            total: 3,
+        };
+        let windowed = Widget::Table {
+            id: "more".into(),
+            columns: vec![column()],
+            sort: None,
+            rows: Vec::new(),
+            window: Some(window),
+            focused: None,
+        };
+        // The footer's own rules refuse both, nested in a group as well,
+        // before the mark is checked again.
+        let footers = [
+            (vec![pager.clone()], DocumentError::ControlInFooter),
+            (vec![windowed], DocumentError::CollectionInFooter),
+            (
+                vec![Widget::Group {
+                    id: "hints".into(),
+                    label: String::new(),
+                    children: vec![pager],
+                }],
+                DocumentError::ControlInFooter,
+            ),
+        ];
+        for (footer, error) in footers {
+            assert_eq!(marked.clone().with_footer(footer), Err(error));
+        }
+        // A footer the mark allows keeps the mark.
+        let hint = Widget::Muted {
+            id: "hint".into(),
+            text: "Escape: back".into(),
+        };
+        let footed = marked.with_footer(vec![hint]).unwrap();
+        assert!(footed.requires_full_view());
+        assert_eq!(footed.footer().len(), 1);
+    }
+
+    #[test]
+    fn the_shared_check_covers_the_footer() {
+        // What `with_footer` checks again on a marked document, should the
+        // footer's rules ever allow a pager or a windowed collection.
+        let pager = Widget::Pager {
+            id: "pages".into(),
+            applies_to: "disks".into(),
+            label: "1 to 2".into(),
+            previous: false,
+            next: true,
+        };
+        let window = Window {
+            offset: 0,
+            total: 2,
+        };
+        let windowed = table(1, Some(window));
+        let hints = Widget::Group {
+            id: "hints".into(),
+            label: String::new(),
+            children: vec![pager],
+        };
+        assert_eq!(
+            check_full_view([hints].iter()),
+            Err(DocumentError::FullViewPager {
+                widget: "pages".into()
+            })
+        );
+        assert_eq!(
+            check_full_view([windowed].iter()),
+            Err(DocumentError::FullViewWindow {
+                widget: "disks".into()
+            })
+        );
+        assert_eq!(check_full_view([table(2, None)].iter()), Ok(()));
+    }
+
+    #[test]
+    fn a_private_view_may_carry_the_mark() {
+        let root = Widget::Group {
+            id: "body".into(),
+            label: String::new(),
+            children: vec![Widget::Slot { id: "key".into() }],
+        };
+        let document = Document::new("key".into(), "Recovery key".into(), root)
+            .unwrap()
+            .with_requires_full_view()
+            .unwrap();
+        let view = crate::PrivateView::new(
+            document,
+            vec![("key".into(), crate::OnScreen::text("ABCD-EFGH".into()))],
+        )
+        .unwrap();
+        assert!(view.document().requires_full_view());
     }
 }

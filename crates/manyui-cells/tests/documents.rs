@@ -5,7 +5,7 @@ use manyui_cells::{
     PublicPixels, Rgb, TerminusSize,
 };
 use manyui_core::{Choice, Document, FieldValue, Labels, StatusTone, Widget};
-use manyui_tui::{Presentation, Theme};
+use manyui_tui::{Presentation, RenderError, Theme};
 
 const FRENCH: Labels<'static> = Labels {
     unknown: "inconnu",
@@ -467,4 +467,56 @@ fn an_instrument_draws_exactly_as_its_text_equivalent() {
             "pixels differ"
         );
     }
+}
+
+/// MUI-072: a full-view screen is drawn whole through cells, exactly as
+/// without the mark, or refused with the target unchanged (FV-07, FV-13).
+#[test]
+fn a_full_view_screen_is_drawn_whole_or_refused_with_the_target_unchanged() {
+    let disks = |count: usize| -> Vec<Widget> {
+        (0..count)
+            .map(|index| Widget::Warning {
+                id: format!("disk-{index}"),
+                text: format!("Le disque {index} sera effacé."),
+            })
+            .collect()
+    };
+    let hints = |count: usize| -> Vec<Widget> {
+        (0..count)
+            .map(|index| Widget::Muted {
+                id: format!("hint-{index}"),
+                text: format!("Échap : retour ({index})"),
+            })
+            .collect()
+    };
+    let full = |doc: Document| doc.with_requires_full_view().unwrap();
+    let presentation = Presentation::new(FRENCH);
+    let draw = |doc: Document| {
+        let mut gate = ControllerGate::new(doc).unwrap();
+        let mut target = image();
+        let result = renderer()
+            .draw(&mut gate, &presentation, &mut target)
+            .map(drop);
+        (result, target)
+    };
+    let refused = Err(DrawError::Render(RenderError::ContentDoesNotFit));
+
+    // It fits: the same pixels, marked or not.
+    let (plain, plain_target) = draw(document(disks(3)));
+    assert_eq!(plain, Ok(()));
+    let (marked, marked_target) = draw(full(document(disks(3))));
+    assert_eq!(marked, Ok(()));
+    assert!(marked_target == plain_target, "pixels differ");
+
+    // Longer than the grid: refused and nothing drawn; paged without the mark.
+    let (result, target) = draw(full(document(disks(40))));
+    assert_eq!(result, refused);
+    assert!(target == image(), "the target changed");
+    assert_eq!(draw(document(disks(40))).0, Ok(()));
+
+    // The body fits but its footer does not: refused, never cut.
+    let footer = document(disks(3)).with_footer(hints(40)).unwrap();
+    let (result, target) = draw(full(footer));
+    assert_eq!(result, refused);
+    assert!(target == image(), "the target changed");
 }

@@ -109,7 +109,10 @@ pub struct LineOptions<'a> {
     /// for documents that ask for no decision: a hidden line must never be
     /// part of what a person confirms. Public text holding a control is
     /// printed with the control escaped, not hidden (MUI-057); in a private
-    /// view, a line that cannot be printed is hidden too, as before.
+    /// view, a line that cannot be printed is hidden too, as before. A
+    /// document that must be seen whole ([`Document::requires_full_view`],
+    /// MUI-072) is treated the same: hiding a line is not paging it, and no
+    /// line is removed.
     pub hidden_line: Option<&'a str>,
     /// Leave the order of right-to-left text to the terminal (MUI-057,
     /// UT-31), for one that applies the bidirectional algorithm itself:
@@ -149,6 +152,13 @@ pub fn render_document_with_labels(
 }
 
 /// Render public information with the given line layout.
+///
+/// Every document is printed whole, in one output: nothing is paged. A
+/// document that must be seen whole ([`Document::requires_full_view`],
+/// MUI-072) is printed exactly as without the mark: [`LineOptions::hidden_line`]
+/// still replaces a line that reads like a choice, where the host passes
+/// it, and no line is removed or paged. A line front end never passes it
+/// to a pager or stops it at a `--More--` prompt (FV-08).
 pub fn render_document_lines(
     document: &Document,
     labels: &Labels<'_>,
@@ -2325,6 +2335,89 @@ mod entry_tests {
         assert_eq!(
             render_document_with_labels(&with_error, &labels).unwrap(),
             expected
+        );
+    }
+}
+
+#[cfg(test)]
+mod full_view_tests {
+    use super::*;
+
+    /// MUI-072, FV-08: printed whole, in one output, exactly as without
+    /// the mark, however long.
+    #[test]
+    fn a_full_view_document_is_printed_whole() {
+        let disks = (0..200)
+            .map(|index| Widget::Warning {
+                id: format!("disk-{index}"),
+                text: format!("Disk {index} is erased"),
+            })
+            .collect();
+        let root = Widget::Group {
+            id: "body".into(),
+            label: String::new(),
+            children: disks,
+        };
+        let plain = Document::new("erase".into(), "Erase".into(), root)
+            .unwrap()
+            .with_footer(vec![Widget::Muted {
+                id: "hint".into(),
+                text: "Escape: back".into(),
+            }])
+            .unwrap();
+        let marked = plain.clone().with_requires_full_view().unwrap();
+        let printed = render_document(&marked).unwrap();
+        assert_eq!(printed, render_document(&plain).unwrap());
+        assert_eq!(printed.lines().count(), 202);
+        assert!(printed.contains("Warning: Disk 199 is erased\n"));
+        assert!(printed.ends_with("Escape: back\n"));
+    }
+
+    /// FV-08: a marked screen asking for no decision, such as a running
+    /// screen with a tool's log lines, has a line that reads like a numbered
+    /// choice replaced by the placeholder where the host passes one, as
+    /// without the mark: hiding a line is not paging it.
+    #[test]
+    fn a_full_view_document_still_hides_a_line_that_reads_like_a_choice() {
+        let labels = Labels::english();
+        let options = LineOptions {
+            numbered: true,
+            hidden_line: Some("[line not shown]"),
+            ..LineOptions::default()
+        };
+        let root = Widget::Group {
+            id: "g".into(),
+            label: String::new(),
+            children: vec![
+                Widget::Warning {
+                    id: "w".into(),
+                    text: "Installing on sda".into(),
+                },
+                Widget::Muted {
+                    id: "log".into(),
+                    text: "1) Partitioning\nCopying files".into(),
+                },
+            ],
+        };
+        let plain = Document::new("run".into(), "T".into(), root).unwrap();
+        let marked = plain.clone().with_requires_full_view().unwrap();
+        let printed = render_document_lines(&marked, &labels, &options).unwrap();
+        assert_eq!(
+            printed,
+            "T\nWarning: Installing on sda\n[line not shown]\nCopying files\n"
+        );
+        assert_eq!(
+            printed,
+            render_document_lines(&plain, &labels, &options).unwrap()
+        );
+        // Without the option, such a line still refuses a numbered layout.
+        let without = LineOptions {
+            hidden_line: None,
+            ..options
+        };
+        assert_eq!(
+            render_document_lines(&marked, &labels, &without),
+            Err(DocumentRenderError::AmbiguousChoice)
         );
     }
 }
