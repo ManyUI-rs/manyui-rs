@@ -80,7 +80,10 @@ const VALID: &[(&str, &str)] = &[
     ("total", "{ absent = true }"),
     ("enabled", "true"),
     ("extra", "[]"),
-    ("note", "{ type = \"text\", id = \"note\", text = \"Hello\" }"),
+    (
+        "note",
+        "{ type = \"text\", id = \"note\", text = \"Hello\" }",
+    ),
     ("level_text", "\"4.2 bar\""),
     ("level", "{ value = 4.2, max = 10 }"),
 ];
@@ -130,7 +133,10 @@ fn built_without(skip: &str) -> Values {
         (
             "note",
             give(|v| {
-                v.json("note", json!({ "type": "text", "id": "note", "text": "Hello" }))
+                v.json(
+                    "note",
+                    json!({ "type": "text", "id": "note", "text": "Hello" }),
+                )
             }),
         ),
         ("level_text", give(|v| v.text("level_text", "4.2 bar"))),
@@ -335,11 +341,7 @@ fn toml_only_values_are_refused_by_name() {
     for (key, value, expected) in [
         ("focused", "2027-01-09", ParamType::OptionalText),
         ("done", "1979-05-27T07:32:00Z", ParamType::Integer),
-        (
-            "rows",
-            "[{ id = \"a\", cells = [2027-01-09] }]",
-            TABLE_ROWS,
-        ),
+        ("rows", "[{ id = \"a\", cells = [2027-01-09] }]", TABLE_ROWS),
         ("done", "3.0", ParamType::Integer),
         ("title", "1.5", ParamType::Text),
         (
@@ -347,8 +349,16 @@ fn toml_only_values_are_refused_by_name() {
             "{ offset = 0.0, total = 1 }",
             ParamType::Structured { member: "window" },
         ),
-        ("level", "{ value = nan }", ParamType::Structured { member: "traits" }),
-        ("level", "{ value = inf }", ParamType::Structured { member: "traits" }),
+        (
+            "level",
+            "{ value = nan }",
+            ParamType::Structured { member: "traits" },
+        ),
+        (
+            "level",
+            "{ value = inf }",
+            ParamType::Structured { member: "traits" },
+        ),
     ] {
         assert_eq!(
             read_error(&toml_with(key, Some(value))),
@@ -382,12 +392,18 @@ fn a_string_is_data_never_template() {
 
 #[test]
 fn a_value_nested_too_deep_is_refused_by_name() {
-    // Dotted keys nest tables without the parser's recursion.
-    let path: Vec<String> = (0..manyui_template::MAX_PARAMETER_DEPTH)
-        .map(|index| format!("k{index}"))
-        .collect();
+    // The parser refuses more than 80 dotted keys, or 80 nested inline
+    // tables, as a syntax error, but counts the two apart: half the depth
+    // of each nests past the crate's own limit.
+    let half = manyui_template::MAX_PARAMETER_DEPTH / 2;
+    let path: Vec<String> = (0..half).map(|index| format!("k{index}")).collect();
     let mut source = toml_with("level", None);
-    source += &format!("level.{} = 1\n", path.join("."));
+    source += &format!(
+        "level.{} = {}1{}\n",
+        path.join("."),
+        "{ a = ".repeat(half),
+        " }".repeat(half)
+    );
     assert_eq!(
         read_error(&source),
         TemplateError::ParameterTooDeep {

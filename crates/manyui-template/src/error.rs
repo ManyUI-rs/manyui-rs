@@ -275,11 +275,9 @@ impl std::fmt::Display for TemplateError {
             Self::WidgetParameterTwice { name } => {
                 write!(f, "the widget parameter `{name}` is used at two places")
             }
-            Self::ValuesTooLarge => write!(
-                f,
-                "the values are over {} bytes",
-                crate::MAX_TEMPLATE_BYTES
-            ),
+            Self::ValuesTooLarge => {
+                write!(f, "the values are over {} bytes", crate::MAX_TEMPLATE_BYTES)
+            }
             Self::ValuesRevision => f.write_str(
                 "`revision` is set by the host with `Values::revision`, never read from values",
             ),
