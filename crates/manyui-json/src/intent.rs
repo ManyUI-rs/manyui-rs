@@ -1,14 +1,17 @@
 //! `manyui-intent/1`: what a browser adapter gives its host's callback, a
-//! choice made, an action on an item or an edit of a text entry, as JSON
-//! (MUI-032, MUI-033, MUI-048). Nothing here executes anything: the host
-//! checks each event against the document it showed
-//! (`Interaction::select`, `Document::check_item_intent`,
-//! `Document::check_entry_intent`) and decides.
+//! choice made, an action on an item, an edit of a text entry or a
+//! command, as JSON (MUI-032, MUI-033, MUI-048, MUI-061). Nothing here
+//! executes anything: the host checks each event against the document it
+//! showed (`Interaction::select`, `Document::check_item_intent`,
+//! `Document::check_entry_intent`, `Document::check_command_intent`) and
+//! decides.
 use manyui_core::{
-    CaretMove, EntryIntent, ItemAction, ItemIntent, PageStep, Select, SortDirection, TextEdit,
+    CaretMove, CommandIntent, CommandName, CommandTarget, EntryIntent, ItemAction, ItemIntent,
+    PageStep, Select, SortDirection, TextEdit,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::command::{standard_from, standard_to, StandardJson};
 use crate::{json_error, safe, JsonError};
 
 /// The format's version, the value of its `version` member.
@@ -26,6 +29,8 @@ pub enum Event {
     Item(ItemIntent),
     /// An edit of a text entry (MUI-048).
     Entry(EntryIntent),
+    /// A command chosen on an item or a widget (MUI-061, MUI-068).
+    Command(CommandIntent),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -52,6 +57,37 @@ enum EventJson {
         widget: String,
         edit: EditJson,
     },
+    Command {
+        version: String,
+        screen_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+        widget: String,
+        target: TargetJson,
+        command: CommandJson,
+    },
+}
+
+/// `{"item": "a1"}` or `"widget"`; MUI-069 adds `{"selection": …}`.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TargetJson {
+    Item(String),
+    Widget,
+}
+
+/// `"rename"`, a host command's ID, or `{"standard": "copy"}`.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum CommandJson {
+    Host(String),
+    Standard(StandardNameJson),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StandardNameJson {
+    standard: StandardJson,
 }
 
 /// `"backspace"`, `"delete"`, `{"insert": "a"}`, `{"caret": "left"}` or
@@ -164,6 +200,27 @@ pub fn encode_event(event: &Event) -> Result<String, JsonError> {
             widget: intent.widget.clone(),
             edit: edit_to(&intent.edit),
         },
+        Event::Command(intent) => EventJson::Command {
+            version,
+            screen_id: intent.screen_id.clone(),
+            revision: intent
+                .revision
+                .map(|r| safe(r, Some(intent.widget.as_str())))
+                .transpose()?,
+            widget: intent.widget.clone(),
+            target: match &intent.target {
+                CommandTarget::Item(item) => TargetJson::Item(item.clone()),
+                CommandTarget::Widget => TargetJson::Widget,
+                // A target this version does not know has no name here.
+                _ => return Err(JsonError::widget("invalid", &intent.widget)),
+            },
+            command: match &intent.command {
+                CommandName::Host(id) => CommandJson::Host(id.clone()),
+                CommandName::Standard(command) => CommandJson::Standard(StandardNameJson {
+                    standard: standard_to(*command)?,
+                }),
+            },
+        },
     };
     serde_json::to_string(&event).map_err(json_error)
 }
@@ -275,6 +332,33 @@ pub fn decode_event(json: &str) -> Result<Event, JsonError> {
                 revision,
                 widget,
                 edit: edit_from(edit),
+            })
+        }
+        EventJson::Command {
+            screen_id,
+            revision,
+            widget,
+            target,
+            command,
+            ..
+        } => {
+            if let Some(revision) = revision {
+                safe(revision, Some(&widget))?;
+            }
+            Event::Command(CommandIntent {
+                screen_id,
+                revision,
+                widget,
+                target: match target {
+                    TargetJson::Item(item) => CommandTarget::Item(item),
+                    TargetJson::Widget => CommandTarget::Widget,
+                },
+                command: match command {
+                    CommandJson::Host(id) => CommandName::Host(id),
+                    CommandJson::Standard(name) => {
+                        CommandName::Standard(standard_from(name.standard))
+                    }
+                },
             })
         }
     })

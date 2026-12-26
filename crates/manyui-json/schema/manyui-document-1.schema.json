@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:manyui:manyui-document:1",
   "title": "manyui-document/1",
-  "description": "A public ManyUI document (MUI-033). Every text is public: on-screen-only content (a slot) is never serialized (MUI-018). Integers stay within 2^53 - 1. The schema checks shape only; the decoder also validates the document (unique widget IDs, collections, tiles) and refuses it with a stable code: json.syntax, json.shape, version, on-screen-only, unsafe-integer, too-deep, empty-screen-id, empty-widget-id, duplicate-widget-id, choice-in-footer, collection-in-footer, revision-backwards, collection.empty-item-id, collection.item-id-too-long, collection.duplicate-item-id, collection.cell-count, collection.depth, collection.window, collection.sort-column, collection.tile-geometry, collection.tile-nesting, collection.too-many-tiles, collection.tone, collection.selection, collection.equivalent, collection.invalid, link, control.applies-to, control.option-id, control.selection, control-in-footer, untrusted-in-footer, untrusted-column, action, drawing-in-footer, drawing.name, drawing.text, drawing.empty-stroke, drawing.too-many-strokes, drawing.too-many-points, drawing.point, drawing.invalid, instrument-in-footer, instrument.kind, instrument.name, instrument.text, instrument.display, instrument.trait, instrument.value, instrument.writer, instrument.mode, instrument.range, instrument.too-large, instrument.invalid, entries-in-footer, entry.label, entry.value, entry.direction, entry.too-long, entry.max-length, entry.caret, entry.error, entry.invalid, dir, lang, literal, literal-column, full-view.window, full-view.pager, invalid. Since MUI-057, entry.direction is no longer produced, and entry.value only for a line break in a text entry's value: public text holds any character, right-to-left text, bidirectional formatting characters and controls included, and renderers draw controls escaped. More codes may come; a host treats an unknown one as a refusal.",
+  "description": "A public ManyUI document (MUI-033). Every text is public: on-screen-only content (a slot) is never serialized (MUI-018). Integers stay within 2^53 - 1. The schema checks shape only; the decoder also validates the document (unique widget IDs, collections, tiles) and refuses it with a stable code: json.syntax, json.shape, version, on-screen-only, unsafe-integer, too-deep, empty-screen-id, empty-widget-id, duplicate-widget-id, choice-in-footer, collection-in-footer, revision-backwards, collection.empty-item-id, collection.item-id-too-long, collection.duplicate-item-id, collection.cell-count, collection.depth, collection.window, collection.sort-column, collection.tile-geometry, collection.tile-nesting, collection.too-many-tiles, collection.tone, collection.selection, collection.equivalent, collection.invalid, link, control.applies-to, control.option-id, control.selection, control-in-footer, untrusted-in-footer, untrusted-column, action, drawing-in-footer, drawing.name, drawing.text, drawing.empty-stroke, drawing.too-many-strokes, drawing.too-many-points, drawing.point, drawing.invalid, instrument-in-footer, instrument.kind, instrument.name, instrument.text, instrument.display, instrument.trait, instrument.value, instrument.writer, instrument.mode, instrument.range, instrument.too-large, instrument.invalid, entries-in-footer, entry.label, entry.value, entry.direction, entry.too-long, entry.max-length, entry.caret, entry.error, entry.invalid, dir, lang, literal, literal-column, full-view.window, full-view.pager, command.widget, command.repeated, command.id, command.duplicate, command.label, command.too-many, command.secret-entry, command.invalid, standard.widget, standard.repeated, standard.duplicate, standard.select-all, standard.invalid, shortcut.key, shortcut.case, shortcut.reserved, shortcut.duplicate, shortcut.target, shortcut.secret-entry, shortcut.invalid, invalid. Since MUI-057, entry.direction is no longer produced, and entry.value only for a line break in a text entry's value: public text holds any character, right-to-left text, bidirectional formatting characters and controls included, and renderers draw controls escaped. More codes may come; a host treats an unknown one as a refusal.",
   "type": "object",
   "properties": {
     "version": {
@@ -114,6 +114,93 @@
     "requires_full_view": {
       "const": true,
       "description": "The screen must be seen whole (MUI-072), such as a confirmation listing what will be erased: every renderer draws all of it at once, its footer included, or refuses it with a content-free error, and never scrolls it, pages it or cuts a line. The decoder refuses it with a tree or table whose window holds fewer rows than its total (full-view.window), or with a pager (full-view.pager). Absent when not."
+    },
+    "item_commands": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 32,
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Unique within its widget, at most 8,192 bytes of UTF-8."
+            },
+            "label": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Public text, such as Rename."
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "destructive": {
+              "type": "boolean",
+              "description": "Lets a renderer set the command apart; never a check: the host confirms a destructive command on its own screen."
+            },
+            "shortcut": {
+              "$ref": "#/$defs/shortcut"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "enabled",
+            "destructive"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "description": "Commands on the items of trees, tables or tiles of the body, by widget ID, in the host's order (MUI-061, MUI-068): a renderer lists them in a row's menu and gives a command event for the one chosen, which executes nothing. Every enabled command applies to every held item. The decoder refuses a widget that is not a tree, table or tiles (command.widget), an ID repeated in a widget (command.duplicate), more than 32 commands (command.too-many), and any command on a document holding a secret entry (command.secret-entry). Absent when there are none; never an empty object or list."
+    },
+    "shortcuts": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "$ref": "#/$defs/shortcut"
+      },
+      "description": "Shortcuts of choices marked as actions, by choice ID (MUI-061): pressing one gives the choice, checked as a click on it. The decoder refuses a choice that is not an action (shortcut.target) and any shortcut on a document holding a secret entry (shortcut.secret-entry). Absent when there are none; never an empty object."
+    },
+    "standard_commands": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "enum": [
+                "copy",
+                "cut",
+                "paste",
+                "select_all",
+                "undo",
+                "back",
+                "forward"
+              ]
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "shortcut": {
+              "$ref": "#/$defs/shortcut",
+              "description": "A key of the host's in addition to the renderer's own."
+            }
+          },
+          "required": [
+            "command",
+            "enabled"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "description": "The standard commands a tree, table or tiles of the body supports, by widget ID (MUI-068): each renderer gives them on its platform's keys and never performs one; a document never binds those keys itself. The decoder refuses a widget that is not a tree, table or tiles (standard.widget), a command declared twice for a widget (standard.duplicate), select_all, which only a multiselectable widget may declare and none is yet (standard.select-all), and any standard command on a document holding a secret entry (command.secret-entry). Absent when there are none; never an empty object or list."
     }
   },
   "required": [
@@ -1205,6 +1292,29 @@
         }
       ],
       "description": "A trait's value as the contract types it; a non-finite number is the string \"nan\", \"inf\" or \"-inf\", where the contract allows one."
+    },
+    "shortcut": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "pattern": "^([a-z0-9]|f([1-9]|1[0-2])|delete|insert)$"
+        },
+        "primary": {
+          "const": true
+        },
+        "shift": {
+          "const": true
+        },
+        "alt": {
+          "const": true
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "additionalProperties": false,
+      "description": "One key with modifiers (MUI-061, MUI-068): a lower-case ASCII letter, a digit, f1 to f12, delete or insert; primary is Ctrl, or Cmd on macOS. Each modifier is present only as true. The decoder refuses another key (shortcut.key), an upper-case letter (shortcut.case), a key that the gate, text editing, a terminal or a console keeps, such as primary with c, v, x, a, z, y or q, primary with alt, alt with a function key, f10, or b, j, k, g alone (shortcut.reserved), and a shortcut given twice on one screen (shortcut.duplicate)."
     }
   }
 }

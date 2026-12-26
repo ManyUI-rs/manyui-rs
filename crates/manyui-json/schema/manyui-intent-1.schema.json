@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:manyui:manyui-intent:1",
   "title": "manyui-intent/1",
-  "description": "An event a ManyUI adapter gives its host: a choice made, an action on an item of a tree, table or tiles (MUI-027), or an edit of a text entry (MUI-048). It executes nothing. The host checks it against the document it showed (same screen_id, same revision, an item that document holds) and rejects it otherwise, never applying it to another screen, revision or item (MUI-003).",
+  "description": "An event a ManyUI adapter gives its host: a choice made, an action on an item of a tree, table or tiles (MUI-027), an edit of a text entry (MUI-048), or a command on an item or a widget (MUI-061, MUI-068). It executes nothing. The host checks it against the document it showed (same screen_id, same revision, an item that document holds) and rejects it otherwise, never applying it to another screen, revision or item (MUI-003).",
   "oneOf": [
     {
       "type": "object",
@@ -186,7 +186,20 @@
                 "type"
               ],
               "additionalProperties": false,
-              "description": "Leave the current tiles level (zoom out)."
+              "description": "Leave the current tiles level (zoom out), or the standard command back of a tree, table or tiles that declares it (MUI-068)."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "forward"
+                }
+              },
+              "required": [
+                "type"
+              ],
+              "additionalProperties": false,
+              "description": "The standard command forward of a tree, table or tiles that declares it (MUI-068)."
             },
             {
               "type": "object",
@@ -345,6 +358,92 @@
       ],
       "additionalProperties": false,
       "description": "An edit of a text entry (MUI-048)."
+    },
+    {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": "manyui-intent/1"
+        },
+        "type": {
+          "const": "command"
+        },
+        "screen_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "The revision shown when the command was chosen; absent for a document without revisions. A command is bound to it."
+        },
+        "widget": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "item": {
+                  "$ref": "#/$defs/itemId"
+                }
+              },
+              "required": [
+                "item"
+              ],
+              "additionalProperties": false,
+              "description": "One item the revision holds: a row or a tile."
+            },
+            {
+              "const": "widget",
+              "description": "The widget as a whole, only for the standard commands paste and undo."
+            }
+          ]
+        },
+        "command": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "description": "A host command's ID, declared in item_commands."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "standard": {
+                  "enum": [
+                    "copy",
+                    "cut",
+                    "paste",
+                    "select_all",
+                    "undo",
+                    "back",
+                    "forward"
+                  ]
+                }
+              },
+              "required": [
+                "standard"
+              ],
+              "additionalProperties": false,
+              "description": "A standard command declared in standard_commands: copy and cut on an item, paste and undo on the widget."
+            }
+          ]
+        }
+      },
+      "required": [
+        "version",
+        "type",
+        "screen_id",
+        "widget",
+        "target",
+        "command"
+      ],
+      "additionalProperties": false,
+      "description": "A command chosen from a menu, a shortcut or a standard command's key (MUI-061, MUI-068). It executes nothing: the host checks it against the document it showed (Document::check_command_intent), and confirms a destructive one on its own screen."
     }
   ],
   "$defs": {

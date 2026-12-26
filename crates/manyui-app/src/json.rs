@@ -162,6 +162,9 @@ fn intent(value: &Value) -> Result<AppIntent, &'static str> {
         // The engine is the host of its entries (MUI-048): it answers each
         // edit with a new revision of the view.
         Ok(manyui_json::Event::Entry(entry)) => Ok(AppIntent::Entry(entry)),
+        // Product consoles declare no item command yet (MUI-061, MUI-068):
+        // a command is refused, never dropped silently.
+        Ok(manyui_json::Event::Command(_)) => Err("command"),
         Err(error) => Err(error.code()),
     }
 }
