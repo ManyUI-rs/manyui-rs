@@ -17,10 +17,10 @@
 //! ([`MAX_SAFE_INTEGER`]), and groups nest at most [`GROUP_DEPTH`] deep, so
 //! that every document [`encode`] writes, [`decode`] reads back.
 use manyui_core::{
-    Align, CheckState, Choice, Column, CommandProblem, CommandSetProblem, ControlProblem, Direction,
-    Document, DocumentError, DrawingProblem, EntryProblem, FieldValue, FilterOption, InstrumentKind,
-    InstrumentProblem, LinkTarget, NonFinite, Range, RangeRole, SecretRepeat, Shading,
-    ShortcutProblem, Sort, SortDirection, StandardProblem, StatusTone, StepState, Stroke,
+    Align, CheckState, Choice, Column, CommandProblem, CommandSetProblem, ControlProblem,
+    Direction, Document, DocumentError, DrawingProblem, EntryProblem, FieldValue, FilterOption,
+    InstrumentKind, InstrumentProblem, LinkTarget, NonFinite, Range, RangeRole, SecretRepeat,
+    Shading, ShortcutProblem, Sort, SortDirection, StandardProblem, StatusTone, StepState, Stroke,
     StrokePoint, TableRow, Tile, Tone, TraitValue, TreeRow, Widget, Window,
 };
 use serde::{Deserialize, Serialize};
@@ -155,9 +155,7 @@ impl From<DocumentError> for JsonError {
                 &widget,
             ),
             DocumentError::InvalidCommandSet {
-                widget,
-                problem,
-                ..
+                widget, problem, ..
             } => Self::widget(
                 match problem {
                     CommandSetProblem::Widget => "command.widget",
