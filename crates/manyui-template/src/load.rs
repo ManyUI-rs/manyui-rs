@@ -913,6 +913,9 @@ fn emit(
 /// `source` parsed as one TOML table, or the syntax error with its line
 /// and column; for templates and, in `values`, for values.
 pub(crate) fn parse(source: &str) -> Result<toml::Table, TemplateError> {
+    // Only `message()`, the line and the column: never `{error}` or
+    // `to_string()`, whose `Display` prints the source line, and so a
+    // value, under a caret (TP-11).
     toml::from_str(source).map_err(|error| TemplateError::Syntax {
         position: error.span().map(|span| line_column(source, span.start)),
         message: error.message().to_owned(),

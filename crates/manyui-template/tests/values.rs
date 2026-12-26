@@ -427,3 +427,25 @@ fn no_parameter_is_called_revision() {
         }
     );
 }
+
+/// TP-11: a syntax error never quotes the source, in its `Display` or its
+/// `Debug`, for values or for a template; a toml error's own `Display`
+/// would print the offending line.
+#[test]
+fn a_syntax_error_never_quotes_the_source() {
+    for source in [
+        "title = HUNTER2SECRET\n",
+        "title = \"HUNTER2SECRET\n",
+        "title = \"a\\qHUNTER2SECRET\"\n",
+    ] {
+        let error = read_error(source);
+        assert!(matches!(error, TemplateError::Syntax { .. }), "{error:?}");
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("HUNTER2SECRET"), "{shown}");
+    }
+    let template = "format = \"manyui-template/1\"\ntitle = HUNTER2SECRET\n";
+    let error = Template::load(template).unwrap_err();
+    assert!(matches!(error, TemplateError::Syntax { .. }), "{error:?}");
+    let shown = format!("{error} {error:?}");
+    assert!(!shown.contains("HUNTER2SECRET"), "{shown}");
+}
