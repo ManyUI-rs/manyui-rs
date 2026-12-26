@@ -16,12 +16,13 @@
 //! `format = "manyui-template/1"`, on the first line that is neither blank
 //! nor a comment, then the document-level keys of
 //! `manyui-document/1` (`screen_id`, `title`, `ok`, `back`, `dir`, `lang`,
-//! `actions`, `literal`), with the same names and meanings. The widget tree
-//! is flat: each widget is a `[[widget]]` table naming its group with `in`,
-//! depth first, each group's children contiguous; exactly one has no `in`,
-//! the root. Footer widgets are `[[footer]]` tables, without `in`, and hold
-//! no group. Column marks are written on their tree or table
-//! (`literal_columns = [0]`, `untrusted_columns = [1]`).
+//! `actions`, `literal`, `requires_full_view`), with the same names and
+//! meanings. The widget tree is flat: each widget is a `[[widget]]` table
+//! naming its group with `in`, depth first, each group's children
+//! contiguous; exactly one has no `in`, the root. Footer widgets are
+//! `[[footer]]` tables, without `in`, and hold no group. Column marks are
+//! written on their tree or table (`literal_columns = [0]`,
+//! `untrusted_columns = [1]`).
 //!
 //! ```
 //! use manyui_template::{Template, Values};
@@ -71,7 +72,10 @@
 //!
 //! `id`, `type`, `in`, the marks (`literal`, `untrusted`, `literal_columns`,
 //! `untrusted_columns`) and `actions` are never parameters: IDs from data
-//! never mark a widget or turn a choice into an action. A text entry's
+//! never mark a widget or turn a choice into an action. Nor is
+//! `requires_full_view` (MUI-072, FV-03), written only as `true`, so that
+//! no value filled at run time lets a screen that must be seen whole be
+//! paged. A text entry's
 //! `value` and `caret` and a secret entry's `length` are always parameters
 //! (TP-10b, TP-21). `slot` is refused, and so is `revision`, which
 //! [`Values::revision`] sets (TP-23); neither is a parameter's name.

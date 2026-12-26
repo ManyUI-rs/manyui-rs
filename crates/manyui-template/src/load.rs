@@ -70,7 +70,14 @@ const MARKS: [&str; 5] = [
 /// On-screen-only content, never in a template (TP-21).
 const ON_SCREEN_ONLY: [&str; 3] = ["slot", "private_view", "on_screen"];
 /// Document-level keys the loader handles itself.
-const DOCUMENT_OWN: [&str; 5] = ["format", "literal", "actions", "widget", "footer"];
+const DOCUMENT_OWN: [&str; 6] = [
+    "format",
+    "literal",
+    "actions",
+    "requires_full_view",
+    "widget",
+    "footer",
+];
 /// Widget types the footer never holds, as `manyui-core` has it.
 const NOT_IN_FOOTER: [&str; 10] = [
     "choice",
@@ -180,6 +187,25 @@ pub(crate) fn load(source: &str) -> Result<Loaded, TemplateError> {
             key: key.to_owned(),
         })?;
         document.insert(key.to_owned(), Json::Array(list));
+    }
+    // Structure, never a parameter (FV-03, TP-10): no value filled at run
+    // time can turn it off. Written only as `true`, as `manyui-document/1`
+    // writes it.
+    if let Some(value) = top.get("requires_full_view") {
+        let key = "requires_full_view".to_owned();
+        if is_param_table(value) {
+            return Err(TemplateError::MarkParameter {
+                place: Place::Document,
+                key,
+            });
+        }
+        if value.as_bool() != Some(true) {
+            return Err(TemplateError::WrongType {
+                place: Place::Document,
+                key,
+            });
+        }
+        document.insert(key, Json::Bool(true));
     }
 
     let empty: Vec<Toml> = Vec::new();

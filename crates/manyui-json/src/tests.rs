@@ -1570,3 +1570,103 @@ mod unicode_text {
         );
     }
 }
+
+mod full_view {
+    use super::*;
+
+    fn schema_errors(value: &Value) -> Vec<String> {
+        validator()
+            .iter_errors(value)
+            .map(|error| error.to_string())
+            .collect()
+    }
+
+    fn erase(widgets: Vec<Value>) -> Value {
+        let warning = json!({"type": "warning", "id": "w", "text": "All of sda is erased."});
+        let choice = json!({"type": "choice", "id": "erase", "label": "Erase", "enabled": true});
+        let mut children = vec![warning];
+        children.extend(widgets);
+        children.push(choice);
+        document_with(json!({"type": "group", "id": "g", "label": "", "children": children}))
+    }
+
+    fn disks(window: Value) -> Value {
+        let mut table = json!({"type": "table", "id": "disks",
+            "columns": [{"header": "Disk", "align": "start"}],
+            "rows": [{"id": "sda", "cells": ["sda"]}, {"id": "sdb", "cells": ["sdb"]}]});
+        if !window.is_null() {
+            table["window"] = window;
+        }
+        table
+    }
+
+    #[test]
+    fn the_mark_round_trips_and_is_absent_when_not_set() {
+        let plain = decode(&erase(vec![disks(Value::Null)]).to_string()).unwrap();
+        assert!(!plain.requires_full_view());
+        let json = encode(&plain).unwrap();
+        assert!(!json.contains("requires_full_view"), "{json}");
+        let marked = plain.with_requires_full_view().unwrap();
+        let json = encode(&marked).unwrap();
+        assert!(json.ends_with(r#","requires_full_view":true}"#), "{json}");
+        assert_eq!(decode(&json).unwrap(), marked);
+        assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["requires_full_view"], json!(true));
+        assert!(schema_errors(&value).is_empty(), "{json}");
+    }
+
+    #[test]
+    fn a_document_without_the_mark_encodes_as_before() {
+        let text = Widget::Text {
+            id: "t".into(),
+            text: "Ready".into(),
+        };
+        let document = Document::new("s".into(), "Disks".into(), text).unwrap();
+        assert_eq!(
+            encode(&document).unwrap(),
+            r#"{"version":"manyui-document/1","screen_id":"s","title":"Disks","root":{"type":"text","id":"t","text":"Ready"}}"#
+        );
+        for document in [everything(), console(), secret_screen()] {
+            assert!(!encode(&document).unwrap().contains("requires_full_view"));
+        }
+    }
+
+    #[test]
+    fn false_is_refused() {
+        let mut value = erase(vec![disks(Value::Null)]);
+        value["requires_full_view"] = json!(false);
+        assert_eq!(refused(&value).code(), "json.shape");
+        assert!(!schema_errors(&value).is_empty());
+        value["requires_full_view"] = json!("true");
+        assert_eq!(refused(&value).code(), "json.shape");
+        assert!(!schema_errors(&value).is_empty());
+    }
+
+    #[test]
+    fn a_windowed_collection_or_a_pager_is_refused_with_its_code() {
+        // A window holding every row is allowed.
+        let mut value = erase(vec![disks(json!({"offset": 0, "total": 2}))]);
+        value["requires_full_view"] = json!(true);
+        assert!(decode(&value.to_string()).unwrap().requires_full_view());
+        let mut value = erase(vec![disks(json!({"offset": 0, "total": 3}))]);
+        value["requires_full_view"] = json!(true);
+        assert!(schema_errors(&value).is_empty());
+        let error = refused(&value);
+        assert_eq!(
+            (error.code(), error.widget_id()),
+            ("full-view.window", Some("disks"))
+        );
+        // A pager on a table holding all its rows: only the mark refuses it.
+        let pager = json!({"type": "pager", "id": "pages", "applies_to": "disks",
+                           "label": "1 to 2", "previous": false, "next": true});
+        let mut value = erase(vec![disks(Value::Null), pager]);
+        assert!(decode(&value.to_string()).is_ok());
+        value["requires_full_view"] = json!(true);
+        let error = refused(&value);
+        assert_eq!(
+            (error.code(), error.widget_id()),
+            ("full-view.pager", Some("pages"))
+        );
+    }
+}

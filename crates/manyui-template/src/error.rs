@@ -78,10 +78,11 @@ pub enum TemplateError {
     /// from data (TP-10).
     StructureParameter { place: Place, key: String },
     /// A mark (`literal`, `untrusted`, `literal_columns`,
-    /// `untrusted_columns`) or `actions` written as a parameter: they are
-    /// written in the template, or added in code after filling, so that
-    /// IDs from data never mark a widget or turn a choice into an action
-    /// (TP-04, TP-10).
+    /// `untrusted_columns`, `requires_full_view`) or `actions` written as a
+    /// parameter: they are written in the template, or added in code after
+    /// filling, so that IDs from data never mark a widget or turn a choice
+    /// into an action, and no value turns off a full view (TP-04, TP-10,
+    /// FV-03).
     MarkParameter { place: Place, key: String },
     /// A value the host owns written statically: a text entry's `value`
     /// and `caret`, a secret entry's `length` (TP-10b, TP-21).
