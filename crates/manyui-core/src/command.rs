@@ -390,3 +390,6 @@ pub(crate) fn commandable(widget: &Widget) -> bool {
         Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. }
     )
 }
+
+#[cfg(test)]
+mod tests;

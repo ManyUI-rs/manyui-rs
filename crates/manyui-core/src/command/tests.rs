@@ -1,0 +1,891 @@
+// SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+// SPDX-License-Identifier: MIT
+
+use super::*;
+use crate::{
+    Align, Choice, Column, ItemAction, ItemIntent, OnScreen, OnScreenError, PrivateView,
+    SecretRepeat, Shading, TableRow, Tile, Tone,
+};
+
+fn table() -> Widget {
+    Widget::Table {
+        id: "files".into(),
+        columns: vec![Column {
+            header: "Name".into(),
+            align: Align::Start,
+        }],
+        sort: None,
+        rows: ["a1", "b7"]
+            .into_iter()
+            .map(|id| TableRow {
+                id: id.into(),
+                cells: vec![id.into()],
+            })
+            .collect(),
+        window: None,
+        focused: None,
+    }
+}
+
+fn tiles() -> Widget {
+    Widget::Tiles {
+        id: "map".into(),
+        equivalent: "files".into(),
+        tiles: vec![Tile {
+            id: "a1".into(),
+            x: 0,
+            y: 0,
+            w: 10_000,
+            h: 10_000,
+            tone: Tone::Neutral,
+            depth: 0,
+            frame: false,
+            label: None,
+            detail: None,
+        }],
+        selected: None,
+        shading: Shading::Flat,
+        fallback: String::new(),
+    }
+}
+
+fn choice(id: &str) -> Widget {
+    Widget::Choice(Choice {
+        id: id.into(),
+        label: id.into(),
+        enabled: true,
+    })
+}
+
+fn secret() -> Widget {
+    Widget::SecretEntry {
+        id: "passphrase".into(),
+        label: "Passphrase".into(),
+        repeat: Some(SecretRepeat::First),
+        length: 0,
+        cursor: true,
+    }
+}
+
+/// A file list with a treemap, a note, and two actions.
+fn files(extra: Vec<Widget>) -> Document {
+    let mut children = vec![
+        table(),
+        tiles(),
+        Widget::Text {
+            id: "note".into(),
+            text: "2 files".into(),
+        },
+        choice("quit"),
+        choice("help"),
+    ];
+    children.extend(extra);
+    let root = Widget::Group {
+        id: "body".into(),
+        label: String::new(),
+        children,
+    };
+    Document::new("folder".into(), "Documents".into(), root)
+        .unwrap()
+        .with_revision(4)
+        .with_action("quit")
+        .unwrap()
+        .with_action("help")
+        .unwrap()
+}
+
+/// A screen without a table, where `s` and `S` sort nothing.
+fn no_table() -> Document {
+    let tree = Widget::Tree {
+        id: "files".into(),
+        columns: vec![Column {
+            header: "Name".into(),
+            align: Align::Start,
+        }],
+        rows: vec![crate::TreeRow {
+            id: "a1".into(),
+            depth: 0,
+            expandable: false,
+            expanded: false,
+            cells: vec!["a1".into()],
+        }],
+        window: None,
+        ancestors: Vec::new(),
+        focused: None,
+    };
+    Document::new("tree".into(), "Tree".into(), tree).unwrap()
+}
+
+fn key(key: ShortcutKey) -> Shortcut {
+    Shortcut::new(key)
+}
+
+fn letter(letter: char) -> Shortcut {
+    key(ShortcutKey::Letter(letter))
+}
+
+fn command(id: &str, shortcut: Option<Shortcut>) -> ItemCommand {
+    ItemCommand {
+        shortcut,
+        ..ItemCommand::new(id, id)
+    }
+}
+
+fn standard(command: StandardCommand, enabled: bool) -> StandardDecl {
+    StandardDecl {
+        command,
+        enabled,
+        shortcut: None,
+    }
+}
+
+/// A file list with rename on F2, a disabled move to the trash on Delete,
+/// Copy, Paste and a disabled Undo, and Back.
+fn declared() -> Document {
+    let trash = ItemCommand {
+        enabled: false,
+        destructive: true,
+        ..command("trash", Some(key(ShortcutKey::Delete)))
+    };
+    files(Vec::new())
+        .with_item_commands(
+            "files",
+            vec![command("rename", Some(key(ShortcutKey::F(2)))), trash],
+        )
+        .unwrap()
+        .with_standard_commands(
+            "files",
+            vec![
+                standard(StandardCommand::Copy, true),
+                standard(StandardCommand::Paste, true),
+                standard(StandardCommand::Undo, false),
+                standard(StandardCommand::Back, true),
+            ],
+        )
+        .unwrap()
+}
+
+fn widget_error(problem: CommandProblem) -> DocumentError {
+    DocumentError::InvalidCommand {
+        widget: "files".into(),
+        problem,
+    }
+}
+
+fn shortcut_error(widget: &str, problem: ShortcutProblem) -> DocumentError {
+    DocumentError::InvalidShortcut {
+        widget: widget.into(),
+        problem,
+    }
+}
+
+#[test]
+fn a_document_without_marks_is_unchanged() {
+    let plain = files(Vec::new());
+    assert!(plain.item_command_marks().is_empty());
+    assert!(plain.shortcuts().is_empty());
+    assert!(plain.standard_command_marks().is_empty());
+    assert!(plain.item_commands("files").is_empty());
+    assert!(plain.standard_commands("files").is_empty());
+    assert_eq!(plain.shortcut("quit"), None);
+    let debug = format!("{plain:?}");
+    for member in ["item_commands", "shortcuts", "standard_commands"] {
+        assert!(!debug.contains(member), "{debug}");
+    }
+    // An empty list declares nothing.
+    let empty = plain
+        .clone()
+        .with_item_commands("files", Vec::new())
+        .unwrap()
+        .with_standard_commands("map", Vec::new())
+        .unwrap();
+    assert_eq!(empty, plain);
+    assert_eq!(format!("{empty:?}"), debug);
+}
+
+#[test]
+fn marks_are_kept_in_order_and_shown_only_when_set() {
+    let plain = files(Vec::new());
+    let marked = declared()
+        .with_item_commands("map", vec![command("open", None)])
+        .unwrap()
+        .with_shortcut("help", key(ShortcutKey::F(1)))
+        .unwrap();
+    assert_ne!(marked, plain);
+    assert_eq!(marked.screen_id(), plain.screen_id());
+    let ids: Vec<&str> = marked
+        .item_command_marks()
+        .iter()
+        .map(|(widget, _)| widget.as_str())
+        .collect();
+    assert_eq!(ids, ["files", "map"]);
+    let commands: Vec<&str> = marked
+        .item_commands("files")
+        .iter()
+        .map(|command| command.id.as_str())
+        .collect();
+    assert_eq!(commands, ["rename", "trash"]);
+    assert_eq!(marked.shortcut("help"), Some(key(ShortcutKey::F(1))));
+    assert_eq!(marked.shortcut("quit"), None);
+    assert_eq!(
+        marked.standard_command("files", StandardCommand::Undo),
+        Some(&standard(StandardCommand::Undo, false))
+    );
+    assert_eq!(marked.standard_command("files", StandardCommand::Cut), None);
+    assert_eq!(marked.standard_command("map", StandardCommand::Copy), None);
+    let debug = format!("{marked:?}");
+    let at = |member: &str| debug.find(member).unwrap();
+    assert!(at("item_commands") < at("shortcuts") && at("shortcuts") < at("standard_commands"));
+    // The other marks keep them.
+    let kept = marked.clone().with_ok().with_back().with_revision(5);
+    assert_eq!(kept.item_command_marks(), marked.item_command_marks());
+    assert_eq!(kept.shortcuts(), marked.shortcuts());
+    assert_eq!(kept.standard_command_marks(), marked.standard_command_marks());
+}
+
+#[test]
+fn commands_go_on_trees_tables_and_tiles_of_the_body() {
+    assert!(no_table()
+        .with_item_commands("files", vec![command("open", None)])
+        .is_ok());
+    assert!(files(Vec::new())
+        .with_item_commands("map", vec![command("open", None)])
+        .is_ok());
+    for widget in ["note", "quit", "body", "missing"] {
+        assert_eq!(
+            files(Vec::new()).with_item_commands(widget, vec![command("open", None)]),
+            Err(DocumentError::InvalidCommand {
+                widget: widget.into(),
+                problem: CommandProblem::Widget,
+            })
+        );
+        assert_eq!(
+            files(Vec::new()).with_standard_commands(
+                widget,
+                vec![standard(StandardCommand::Copy, true)]
+            ),
+            Err(DocumentError::InvalidStandard {
+                widget: widget.into(),
+                problem: StandardProblem::Widget,
+            })
+        );
+    }
+}
+
+#[test]
+fn invalid_commands_are_refused() {
+    let long = "x".repeat(crate::ITEM_ID_BYTES + 1);
+    let no_label = ItemCommand::new("rename", "");
+    for (commands, problem) in [
+        (vec![command("", None)], CommandProblem::Id),
+        (vec![command(&long, None)], CommandProblem::Id),
+        (
+            vec![command("rename", None), command("rename", None)],
+            CommandProblem::Duplicate,
+        ),
+        (vec![no_label], CommandProblem::Label),
+        (
+            (0..=MAX_ITEM_COMMANDS)
+                .map(|index| command(&format!("c{index}"), None))
+                .collect(),
+            CommandProblem::TooMany,
+        ),
+    ] {
+        assert_eq!(
+            files(Vec::new()).with_item_commands("files", commands),
+            Err(widget_error(problem))
+        );
+    }
+    let most: Vec<ItemCommand> = (0..MAX_ITEM_COMMANDS)
+        .map(|index| command(&format!("c{index}"), None))
+        .collect();
+    assert!(files(Vec::new()).with_item_commands("files", most).is_ok());
+    let id = "x".repeat(crate::ITEM_ID_BYTES);
+    assert!(files(Vec::new())
+        .with_item_commands("files", vec![command(&id, None)])
+        .is_ok());
+    // Declared once per widget, even when empty the second time.
+    for commands in [vec![command("open", None)], Vec::new()] {
+        assert_eq!(
+            declared().with_item_commands("files", commands),
+            Err(widget_error(CommandProblem::Repeated))
+        );
+    }
+}
+
+#[test]
+fn keys_are_lower_case_ascii_digits_and_f1_to_f12() {
+    let refused = |shortcut| {
+        files(Vec::new())
+            .with_item_commands("files", vec![command("open", Some(shortcut))])
+            .unwrap_err()
+    };
+    assert_eq!(
+        refused(letter('R')),
+        shortcut_error("files", ShortcutProblem::Case)
+    );
+    assert_eq!(
+        refused(letter('R').with_shift()),
+        shortcut_error("files", ShortcutProblem::Case)
+    );
+    for shortcut in [
+        letter('é'),
+        letter('.'),
+        letter('1'),
+        key(ShortcutKey::Digit(10)),
+        key(ShortcutKey::F(0)),
+        key(ShortcutKey::F(13)),
+        key(ShortcutKey::F(24)).with_primary(),
+    ] {
+        assert_eq!(
+            refused(shortcut),
+            shortcut_error("files", ShortcutProblem::Key),
+            "{shortcut:?}"
+        );
+    }
+}
+
+#[test]
+fn reserved_keys_are_refused() {
+    let reserved = |document: Document, shortcut: Shortcut| {
+        document
+            .with_item_commands("files", vec![command("open", Some(shortcut))])
+            .err()
+            == Some(DocumentError::ReservedShortcut {
+                widget: "files".into(),
+            })
+    };
+    let mut keys = Vec::new();
+    // Primary with C, V, X, A, Z (IA-11), Y and Q (MK-10), with or without
+    // Shift.
+    for letter in ['a', 'c', 'q', 'v', 'x', 'y', 'z'] {
+        keys.push(self::letter(letter).with_primary());
+        keys.push(self::letter(letter).with_primary().with_shift());
+    }
+    // Every shortcut with Primary and Alt (MK-10).
+    keys.extend([
+        letter('r').with_primary().with_alt(),
+        key(ShortcutKey::Digit(1)).with_primary().with_alt(),
+        key(ShortcutKey::F(1)).with_primary().with_alt(),
+        key(ShortcutKey::Delete).with_primary().with_alt(),
+    ]);
+    // Alt with F1 to F12 (MK-10).
+    for number in 1..=12 {
+        keys.push(key(ShortcutKey::F(number)).with_alt());
+        keys.push(key(ShortcutKey::F(number)).with_alt().with_shift());
+    }
+    // F10 alone (MK-10) and with Shift (IA-11), Primary with Delete (MK-10).
+    keys.extend([
+        key(ShortcutKey::F(10)),
+        key(ShortcutKey::F(10)).with_shift(),
+        key(ShortcutKey::Delete).with_primary(),
+        key(ShortcutKey::Delete).with_primary().with_shift(),
+    ]);
+    // The TUI's printable fallbacks for scrolling (IA-11).
+    keys.extend([
+        letter('b'),
+        letter('j'),
+        letter('k'),
+        letter('g'),
+        letter('g').with_shift(),
+    ]);
+    for shortcut in keys {
+        assert!(reserved(files(Vec::new()), shortcut), "{shortcut:?}");
+        assert!(reserved(no_table(), shortcut), "{shortcut:?}");
+    }
+    // `s` and `S` sort a table, so only a screen holding one reserves them.
+    for shortcut in [letter('s'), letter('s').with_shift()] {
+        assert!(reserved(files(Vec::new()), shortcut));
+        assert!(!reserved(no_table(), shortcut));
+        assert!(no_table()
+            .with_item_commands("files", vec![command("open", Some(shortcut))])
+            .is_ok());
+    }
+}
+
+#[test]
+fn the_keys_file_manager_asked_for_are_accepted() {
+    let accepted = [
+        key(ShortcutKey::F(2)),
+        key(ShortcutKey::Delete),
+        key(ShortcutKey::Delete).with_shift(),
+        key(ShortcutKey::F(5)),
+        letter('r').with_primary(),
+        letter('l').with_primary(),
+        letter('f').with_primary(),
+        letter('n').with_primary().with_shift(),
+        key(ShortcutKey::Digit(1)).with_primary(),
+        key(ShortcutKey::Digit(4)).with_primary(),
+        key(ShortcutKey::F(7)),
+        // Primary with I, M, H and J: hidden where not receivable (MK-12).
+        letter('i').with_primary(),
+        letter('m').with_primary(),
+        letter('h').with_primary(),
+        letter('j').with_primary(),
+        // Bare letters and keys (IA-13), Ctrl+F10, Insert.
+        letter('r'),
+        letter('b').with_shift(),
+        letter('r').with_alt(),
+        key(ShortcutKey::F(10)).with_primary(),
+        key(ShortcutKey::Insert),
+        key(ShortcutKey::Insert).with_primary(),
+    ];
+    for shortcut in accepted {
+        assert!(
+            files(Vec::new())
+                .with_item_commands("files", vec![command("open", Some(shortcut))])
+                .is_ok(),
+            "{shortcut:?}"
+        );
+    }
+    // All at once: none is another's.
+    let commands = accepted
+        .iter()
+        .enumerate()
+        .map(|(index, shortcut)| command(&format!("c{index}"), Some(*shortcut)))
+        .collect();
+    assert!(files(Vec::new())
+        .with_item_commands("files", commands)
+        .is_ok());
+}
+
+#[test]
+fn a_shortcut_belongs_to_one_command_or_action_of_a_screen() {
+    let f2 = key(ShortcutKey::F(2));
+    // Twice in one list.
+    assert_eq!(
+        files(Vec::new()).with_item_commands(
+            "files",
+            vec![command("rename", Some(f2)), command("edit", Some(f2))]
+        ),
+        Err(shortcut_error("files", ShortcutProblem::Duplicate))
+    );
+    // On another widget's command, an action or a standard command.
+    assert_eq!(
+        declared().with_item_commands("map", vec![command("open", Some(f2))]),
+        Err(shortcut_error("map", ShortcutProblem::Duplicate))
+    );
+    assert_eq!(
+        declared().with_shortcut("quit", f2),
+        Err(shortcut_error("quit", ShortcutProblem::Duplicate))
+    );
+    let copy = StandardDecl {
+        shortcut: Some(f2),
+        ..standard(StandardCommand::Copy, true)
+    };
+    assert_eq!(
+        declared().with_standard_commands("map", vec![copy]),
+        Err(shortcut_error("map", ShortcutProblem::Duplicate))
+    );
+    let help = files(Vec::new()).with_shortcut("help", f2).unwrap();
+    assert_eq!(
+        help.with_item_commands("files", vec![command("rename", Some(f2))]),
+        Err(shortcut_error("files", ShortcutProblem::Duplicate))
+    );
+    // The same key with another modifier is another shortcut.
+    assert!(declared()
+        .with_shortcut("quit", f2.with_shift())
+        .is_ok());
+}
+
+#[test]
+fn only_an_action_takes_a_shortcut_and_only_one() {
+    let f1 = key(ShortcutKey::F(1));
+    let root = Widget::Group {
+        id: "body".into(),
+        label: String::new(),
+        children: vec![choice("fr"), choice("back")],
+    };
+    let language = Document::new("language".into(), "Langue".into(), root).unwrap();
+    for choice in ["fr", "missing", "body"] {
+        assert_eq!(
+            language.clone().with_shortcut(choice, f1),
+            Err(shortcut_error(choice, ShortcutProblem::Target))
+        );
+    }
+    let back = language
+        .with_action("back")
+        .unwrap()
+        .with_shortcut("back", f1)
+        .unwrap();
+    assert_eq!(back.shortcut("back"), Some(f1));
+    assert_eq!(
+        back.with_shortcut("back", key(ShortcutKey::F(2))),
+        Err(shortcut_error("back", ShortcutProblem::Target))
+    );
+    // Reserved and invalid keys are refused for actions too.
+    assert_eq!(
+        files(Vec::new()).with_shortcut("quit", letter('q').with_primary()),
+        Err(DocumentError::ReservedShortcut {
+            widget: "quit".into()
+        })
+    );
+    assert_eq!(
+        files(Vec::new()).with_shortcut("quit", letter('Q')),
+        Err(shortcut_error("quit", ShortcutProblem::Case))
+    );
+}
+
+#[test]
+fn standard_commands_are_declared_once_each() {
+    assert_eq!(
+        files(Vec::new()).with_standard_commands(
+            "files",
+            vec![
+                standard(StandardCommand::Copy, true),
+                standard(StandardCommand::Copy, false)
+            ]
+        ),
+        Err(DocumentError::InvalidStandard {
+            widget: "files".into(),
+            problem: StandardProblem::Duplicate,
+        })
+    );
+    assert_eq!(
+        declared().with_standard_commands("files", vec![standard(StandardCommand::Cut, true)]),
+        Err(DocumentError::InvalidStandard {
+            widget: "files".into(),
+            problem: StandardProblem::Repeated,
+        })
+    );
+    // No widget is multiselectable before MUI-069.
+    assert_eq!(
+        files(Vec::new())
+            .with_standard_commands("files", vec![standard(StandardCommand::SelectAll, true)]),
+        Err(DocumentError::InvalidStandard {
+            widget: "files".into(),
+            problem: StandardProblem::SelectAll,
+        })
+    );
+    // Every other one, on a tree, a table or tiles.
+    let all = [
+        StandardCommand::Copy,
+        StandardCommand::Cut,
+        StandardCommand::Paste,
+        StandardCommand::Undo,
+        StandardCommand::Back,
+        StandardCommand::Forward,
+    ]
+    .map(|command| standard(command, true));
+    for (document, widget) in [
+        (files(Vec::new()), "files"),
+        (files(Vec::new()), "map"),
+        (no_table(), "files"),
+    ] {
+        let marked = document.with_standard_commands(widget, all.to_vec()).unwrap();
+        assert_eq!(marked.standard_commands(widget), all);
+    }
+    // A host's own key is checked as any shortcut.
+    let copy = StandardDecl {
+        shortcut: Some(key(ShortcutKey::Insert).with_primary()),
+        ..standard(StandardCommand::Copy, true)
+    };
+    assert!(files(Vec::new())
+        .with_standard_commands("files", vec![copy])
+        .is_ok());
+    let reserved = StandardDecl {
+        shortcut: Some(letter('c').with_primary()),
+        ..copy
+    };
+    assert_eq!(
+        files(Vec::new()).with_standard_commands("files", vec![reserved]),
+        Err(DocumentError::ReservedShortcut {
+            widget: "files".into()
+        })
+    );
+}
+
+#[test]
+fn a_secret_screen_has_no_command_shortcut_or_menu() {
+    let rename = || vec![command("rename", None)];
+    let copy = || vec![standard(StandardCommand::Copy, true)];
+    let f1 = key(ShortcutKey::F(1));
+    // A secret entry in the body.
+    let body = files(vec![secret()]);
+    assert_eq!(
+        body.clone().with_item_commands("files", rename()),
+        Err(DocumentError::CommandWithSecretEntry)
+    );
+    assert_eq!(
+        body.clone().with_standard_commands("files", copy()),
+        Err(DocumentError::CommandWithSecretEntry)
+    );
+    assert_eq!(
+        body.clone().with_shortcut("quit", f1),
+        Err(DocumentError::ShortcutWithSecretEntry)
+    );
+    // Declaring nothing is not refused.
+    assert!(body.with_item_commands("files", Vec::new()).is_ok());
+    // A secret entry in the footer, before or after the marks.
+    let footer = files(Vec::new()).with_footer(vec![secret()]).unwrap();
+    assert_eq!(
+        footer.clone().with_item_commands("files", rename()),
+        Err(DocumentError::CommandWithSecretEntry)
+    );
+    assert_eq!(
+        footer.with_shortcut("quit", f1),
+        Err(DocumentError::ShortcutWithSecretEntry)
+    );
+    let hint = Widget::Text {
+        id: "hint".into(),
+        text: "F2: rename".into(),
+    };
+    let nested = Widget::Group {
+        id: "entry".into(),
+        label: String::new(),
+        children: vec![secret()],
+    };
+    for marked in [
+        files(Vec::new()).with_item_commands("files", rename()),
+        files(Vec::new()).with_standard_commands("map", copy()),
+    ] {
+        let marked = marked.unwrap();
+        assert!(marked.clone().with_footer(vec![hint.clone()]).is_ok());
+        assert_eq!(
+            marked.clone().with_footer(vec![secret()]),
+            Err(DocumentError::CommandWithSecretEntry)
+        );
+        assert_eq!(
+            marked.with_footer(vec![nested.clone()]),
+            Err(DocumentError::CommandWithSecretEntry)
+        );
+    }
+    let action = files(Vec::new()).with_shortcut("quit", f1).unwrap();
+    assert_eq!(
+        action.with_footer(vec![secret()]),
+        Err(DocumentError::ShortcutWithSecretEntry)
+    );
+}
+
+#[test]
+fn a_private_view_has_no_command_shortcut_or_menu() {
+    let view = |document: Document| {
+        PrivateView::new(
+            document,
+            vec![("key".into(), OnScreen::text("ABCD-EFGH".into()))],
+        )
+    };
+    let slot = Widget::Slot { id: "key".into() };
+    let plain = files(vec![slot]);
+    assert!(view(plain.clone()).is_ok());
+    for (marked, widget) in [
+        (
+            plain
+                .clone()
+                .with_item_commands("map", vec![command("open", None)]),
+            "map",
+        ),
+        (
+            plain.clone().with_shortcut("help", key(ShortcutKey::F(1))),
+            "help",
+        ),
+        (
+            plain
+                .clone()
+                .with_standard_commands("files", vec![standard(StandardCommand::Copy, false)]),
+            "files",
+        ),
+    ] {
+        assert_eq!(
+            view(marked.unwrap()).unwrap_err(),
+            OnScreenError::ShortcutInPrivateView {
+                widget: widget.into()
+            }
+        );
+    }
+}
+
+fn intent(target: CommandTarget, command: CommandName) -> CommandIntent {
+    CommandIntent {
+        screen_id: "folder".into(),
+        revision: Some(4),
+        widget: "files".into(),
+        target,
+        command,
+    }
+}
+
+fn item(id: &str) -> CommandTarget {
+    CommandTarget::Item(id.into())
+}
+
+fn host(id: &str) -> CommandName {
+    CommandName::Host(id.into())
+}
+
+#[test]
+fn a_declared_enabled_command_on_a_held_item_passes() {
+    let document = declared();
+    for intent in [
+        intent(item("a1"), host("rename")),
+        intent(item("b7"), host("rename")),
+        intent(item("a1"), CommandName::Standard(StandardCommand::Copy)),
+        intent(
+            CommandTarget::Widget,
+            CommandName::Standard(StandardCommand::Paste),
+        ),
+    ] {
+        assert_eq!(document.check_command_intent(&intent), Ok(()), "{intent:?}");
+    }
+    let tiles = files(Vec::new())
+        .with_item_commands("map", vec![command("open", None)])
+        .unwrap();
+    let open = CommandIntent {
+        widget: "map".into(),
+        revision: Some(4),
+        ..intent(item("a1"), host("open"))
+    };
+    assert_eq!(tiles.check_command_intent(&open), Ok(()));
+}
+
+#[test]
+fn another_screen_or_revision_is_stale() {
+    let document = declared();
+    let other = CommandIntent {
+        screen_id: "other".into(),
+        ..intent(item("a1"), host("rename"))
+    };
+    assert_eq!(
+        document.check_command_intent(&other),
+        Err(IntentError::StaleScreen)
+    );
+    for revision in [Some(3), Some(5), None] {
+        let old = CommandIntent {
+            revision,
+            ..intent(item("a1"), host("rename"))
+        };
+        assert_eq!(
+            document.check_command_intent(&old),
+            Err(IntentError::StaleRevision)
+        );
+    }
+}
+
+#[test]
+fn widgets_commands_and_targets_must_match_the_document() {
+    let document = declared();
+    let on = |widget: &str| CommandIntent {
+        widget: widget.into(),
+        ..intent(item("a1"), host("rename"))
+    };
+    for (intent, error) in [
+        (on("note"), IntentError::UnknownWidget),
+        (on("quit"), IntentError::UnknownWidget),
+        (on("missing"), IntentError::UnknownWidget),
+        // Declared on the table, not the tiles.
+        (on("map"), IntentError::UnknownCommand),
+        (intent(item("a1"), host("open")), IntentError::UnknownCommand),
+        (intent(item("a1"), host("")), IntentError::UnknownCommand),
+        (intent(item("a1"), host("trash")), IntentError::Disabled),
+        (intent(item("c3"), host("rename")), IntentError::UnknownItem),
+        (
+            intent(CommandTarget::Widget, host("rename")),
+            IntentError::UnsupportedTarget,
+        ),
+        (
+            intent(item("a1"), CommandName::Standard(StandardCommand::Cut)),
+            IntentError::StandardNotDeclared,
+        ),
+        (
+            intent(
+                CommandTarget::Widget,
+                CommandName::Standard(StandardCommand::Undo),
+            ),
+            IntentError::StandardNotDeclared,
+        ),
+        (
+            intent(
+                CommandTarget::Widget,
+                CommandName::Standard(StandardCommand::Copy),
+            ),
+            IntentError::UnsupportedTarget,
+        ),
+        (
+            intent(item("c3"), CommandName::Standard(StandardCommand::Copy)),
+            IntentError::UnknownItem,
+        ),
+        (
+            intent(item("a1"), CommandName::Standard(StandardCommand::Paste)),
+            IntentError::UnsupportedTarget,
+        ),
+        // Back is an item intent, never a command intent.
+        (
+            intent(
+                CommandTarget::Widget,
+                CommandName::Standard(StandardCommand::Back),
+            ),
+            IntentError::UnsupportedAction,
+        ),
+    ] {
+        assert_eq!(
+            document.check_command_intent(&intent),
+            Err(error),
+            "{intent:?}"
+        );
+    }
+    // Without any mark, every command is unknown.
+    assert_eq!(
+        files(Vec::new()).check_command_intent(&intent(item("a1"), host("rename"))),
+        Err(IntentError::UnknownCommand)
+    );
+}
+
+#[test]
+fn back_and_forward_follow_the_standard_marks() {
+    let back = |widget: &str, action| ItemIntent {
+        screen_id: "folder".into(),
+        revision: Some(4),
+        widget: widget.into(),
+        action,
+    };
+    // Without the marks, as before: tiles take Back, a table neither.
+    let plain = files(Vec::new());
+    assert_eq!(plain.check_item_intent(&back("map", ItemAction::Back)), Ok(()));
+    for (widget, action) in [
+        ("files", ItemAction::Back),
+        ("files", ItemAction::Forward),
+        ("map", ItemAction::Forward),
+    ] {
+        assert_eq!(
+            plain.check_item_intent(&back(widget, action)),
+            Err(IntentError::UnsupportedAction)
+        );
+    }
+    // Declared and enabled, they pass; declared disabled, they are refused.
+    let marked = plain
+        .with_standard_commands(
+            "files",
+            vec![
+                standard(StandardCommand::Back, true),
+                standard(StandardCommand::Forward, true),
+            ],
+        )
+        .unwrap()
+        .with_standard_commands(
+            "map",
+            vec![
+                standard(StandardCommand::Back, false),
+                standard(StandardCommand::Forward, false),
+            ],
+        )
+        .unwrap();
+    for action in [ItemAction::Back, ItemAction::Forward] {
+        assert_eq!(
+            marked.check_item_intent(&back("files", action.clone())),
+            Ok(())
+        );
+        assert_eq!(
+            marked.check_item_intent(&back("map", action)),
+            Err(IntentError::StandardNotDeclared)
+        );
+    }
+    // Stale intents stay stale.
+    let old = ItemIntent {
+        revision: Some(3),
+        ..back("files", ItemAction::Forward)
+    };
+    assert_eq!(
+        marked.check_item_intent(&old),
+        Err(IntentError::StaleRevision)
+    );
+}
