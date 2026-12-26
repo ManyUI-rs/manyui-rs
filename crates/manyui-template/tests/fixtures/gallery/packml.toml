@@ -1,0 +1,262 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+# description: A supervisory screen of a fictitious packaging machine after the PackML state model (ISA-TR88.00.02): its state and stack light, its speed setpoint and speed, the nine PackML commands, each enabled by the host only where the state allows it, its unit mode with a switch to each other mode, and its counts; a mock-up, never a safety function, since a real emergency stop is hard-wired.
+
+# The host owns everything here, as a PLC's HMI does: it writes the state,
+# the stack light, the counts and, for each command, whether the state
+# allows it now (`*_enabled`). Choosing a command gives an intent and
+# nothing else; the host checks it against the state again, since the
+# screen may be out of date, and answers with a new revision. In the
+# playground, the page acts as that host with a simulated PLC.
+#
+# The stack light follows the usual PackML colours, by tier (top to
+# bottom): red for Stopped and Aborted, amber for Held and Suspended,
+# green for Execute, blue flashing while a Reset is needed (Stopped,
+# Complete), and white for Idle. An acting state ("-ing") flashes the
+# tier of the state it leads to. The colour is never the only cue: the
+# state is also a status word, and the light has its text.
+#
+# The order puts what the operator needs first on a screen that opens
+# unscrolled: the state and the stack light, then the speed setpoint, the
+# first text entry, which the graphical renderer focuses first and
+# scrolls into view, then the gauge, the commands, the unit mode and the
+# counts.
+#
+# There is no emergency stop on this screen, and there must never be one:
+# an emergency stop is a hard-wired safety function, outside any HMI.
+
+format = "manyui-template/1"
+screen_id = "packml"
+title = "Line 1, case packer"
+# The nine commands, and the unit mode's switches, are actions (MUI-051),
+# never options of a question: an option list has a first choice that a
+# renderer may draw as selected (the graphical renderer's cursor, a
+# filled radio mark), which under "Current mode" would read as the mode.
+# The mode is the status above them, and each switch says what it does.
+actions = [
+  "reset", "start", "stop",
+  "hold", "unhold",
+  "suspend", "unsuspend",
+  "abort", "clear",
+  "mode-production", "mode-maintenance", "mode-manual",
+]
+
+[[widget]]
+type = "group"
+id = "main"
+label = ""
+
+[[widget]]
+in = "main"
+type = "group"
+id = "machine"
+label = "Machine"
+
+[[widget]]
+in = "machine"
+type = "status"
+id = "state"
+label = "PackML state"
+value = { param = "state" }
+tone = { param = "state_tone" }
+
+[[widget]]
+in = "machine"
+type = "text"
+id = "state-hint"
+text = { param = "state_hint" }
+
+[[widget]]
+in = "machine"
+type = "instrument"
+id = "lamp"
+kind = "stacklight"
+name = "Stack light"
+text = { param = "lamp_text" }
+traits = { param = "lamp" }
+
+[[widget]]
+in = "main"
+type = "group"
+id = "speed-group"
+label = "Speed"
+
+[[widget]]
+in = "speed-group"
+type = "text_entry"
+id = "setpoint"
+label = "Speed setpoint, packs per minute (10 to 200)"
+value = { param = "setpoint" }
+caret = { param = "setpoint_caret" }
+max_length = 3
+enabled = true
+error = { param = "setpoint_error" }
+
+[[widget]]
+in = "speed-group"
+type = "instrument"
+id = "speed"
+kind = "gauge"
+name = "Machine speed"
+text = { param = "speed_text" }
+display = { param = "speed_display" }
+ranges = [
+  { from = 0, to = 160, role = "normal" },
+  { from = 160, to = 200, role = "warning" },
+]
+traits = { param = "speed" }
+
+[[widget]]
+in = "main"
+type = "group"
+id = "commands"
+label = "Commands"
+
+[[widget]]
+in = "commands"
+type = "choice"
+id = "reset"
+label = "Reset"
+enabled = { param = "reset_enabled" }
+
+[[widget]]
+in = "commands"
+type = "choice"
+id = "start"
+label = "Start"
+enabled = { param = "start_enabled" }
+
+[[widget]]
+in = "commands"
+type = "choice"
+id = "stop"
+label = "Stop"
+enabled = { param = "stop_enabled" }
+
+[[widget]]
+in = "commands"
+type = "choice"
+id = "hold"
+label = "Hold"
+enabled = { param = "hold_enabled" }
+
+[[widget]]
+in = "commands"
+type = "choice"
+id = "unhold"
+label = "Unhold"
+enabled = { param = "unhold_enabled" }
+
+[[widget]]
+in = "commands"
+type = "choice"
+id = "suspend"
+label = "Suspend"
+enabled = { param = "suspend_enabled" }
+
+[[widget]]
+in = "commands"
+type = "choice"
+id = "unsuspend"
+label = "Unsuspend"
+enabled = { param = "unsuspend_enabled" }
+
+[[widget]]
+in = "commands"
+type = "choice"
+id = "abort"
+label = "Abort"
+enabled = { param = "abort_enabled" }
+
+[[widget]]
+in = "commands"
+type = "choice"
+id = "clear"
+label = "Clear"
+enabled = { param = "clear_enabled" }
+
+[[widget]]
+in = "main"
+type = "group"
+id = "unit-mode"
+label = "Unit mode"
+
+[[widget]]
+in = "unit-mode"
+type = "status"
+id = "mode"
+label = "Current mode"
+value = { param = "mode" }
+tone = "neutral"
+
+[[widget]]
+in = "unit-mode"
+type = "choice"
+id = "mode-production"
+label = "Switch to Production"
+enabled = { param = "mode_production_enabled" }
+
+[[widget]]
+in = "unit-mode"
+type = "choice"
+id = "mode-maintenance"
+label = "Switch to Maintenance"
+enabled = { param = "mode_maintenance_enabled" }
+
+[[widget]]
+in = "unit-mode"
+type = "choice"
+id = "mode-manual"
+label = "Switch to Manual"
+enabled = { param = "mode_manual_enabled" }
+
+[[widget]]
+in = "main"
+type = "group"
+id = "production"
+label = "Production"
+
+[[widget]]
+in = "production"
+type = "instrument"
+id = "good"
+kind = "kpitile"
+name = "Good packs"
+text = { param = "good_text" }
+display = { param = "good_display" }
+traits = { param = "good" }
+
+[[widget]]
+in = "production"
+type = "instrument"
+id = "reject"
+kind = "kpitile"
+name = "Rejected packs"
+text = { param = "reject_text" }
+display = { param = "reject_display" }
+traits = { param = "reject" }
+
+[[widget]]
+in = "production"
+type = "instrument"
+id = "availability"
+kind = "kpitile"
+name = "Availability"
+text = { param = "availability_text" }
+display = { param = "availability_display" }
+traits = { param = "availability" }
+
+[[widget]]
+in = "production"
+type = "instrument"
+id = "batch"
+kind = "sevensegment"
+name = "Batches completed"
+text = { param = "batch_text" }
+display = { param = "batch_display" }
+traits = { param = "batch" }
+
+[[footer]]
+type = "muted"
+id = "safety"
+text = "A supervisory mock-up, not a safety function: the emergency stop is hard-wired, outside this screen."
