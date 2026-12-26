@@ -75,7 +75,7 @@ mod font;
 mod gate;
 
 pub use font::{CellFont, FontError, TerminusSize, Weight, TERMINUS_NOTICE, TERMINUS_VERSION};
-pub use gate::{ControllerGate, FrameToken, GateError, TuiController};
+pub use gate::{ControllerGate, FocusCause, FrameToken, GateError, TuiController};
 
 use manyui_core::{Document, Widget};
 use manyui_gate::DrawFailure;

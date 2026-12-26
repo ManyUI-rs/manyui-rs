@@ -36,6 +36,13 @@
 //! enabled choice of the document is refused, never moved: the gate then
 //! draws nothing until a document is accepted.
 //!
+//! On the same screen, the host says why its focus changed with
+//! [`ControllerGate::replace_document_focused_by`] and a [`FocusCause`]:
+//! the person's key, or anything else, such as a revision that made the
+//! selected choice unavailable. A controller may then show a focus the
+//! person did not move to before an action takes it. Without a cause, the
+//! gate assumes [`FocusCause::Revision`], the safe default.
+//!
 //! # Drawing
 //!
 //! A renderer draws through [`ControllerGate::draw`]: it gets the document
@@ -93,6 +100,28 @@ pub struct StaleScreen;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FocusRefused;
 
+/// Why the host's focus changed on the screen on display, as the host
+/// declares it with [`ControllerGate::replace_document_focused_by`].
+///
+/// A host whose own session keeps the selection gives the gate its focus
+/// with each new document, whatever moved it. A controller may treat the
+/// two causes apart: a focus the person moved is theirs, and an action may
+/// take it once a frame shows it; a focus that moved by itself is one the
+/// person never chose, and a controller may show it first and let only a
+/// later press act on it (the graphical renderer's KG-08d). More causes may
+/// come: match with a wildcard arm.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusCause {
+    /// The host moved its selection because of the person's key in this
+    /// turn: Up or Down, for example, which the host's session took.
+    Person,
+    /// Anything else: a new revision made the selected choice unavailable
+    /// or removed it and the host's session moved its selection, the host
+    /// chose a default, or the host does not know. The safe default.
+    Revision,
+}
+
 /// The focus and scroll state of one renderer for one document.
 pub trait Controller: Clone {
     /// The renderer's abstract keys. A key is applied once, so it needs
@@ -121,6 +150,20 @@ pub trait Controller: Clone {
         document: &Document,
         id: Option<&str>,
     ) -> Result<(), FocusRefused>;
+
+    /// [`Self::set_focused_choice`] on the screen on display, told why the
+    /// host's focus changed. The gate calls it from
+    /// [`ControllerGate::replace_document_focused_by`] with the same screen
+    /// ID, and from [`ControllerGate::replace_document_focused`] with
+    /// [`FocusCause::Revision`]. By default the cause is ignored.
+    fn set_focused_choice_by(
+        &mut self,
+        document: &Document,
+        id: Option<&str>,
+        _cause: FocusCause,
+    ) -> Result<(), FocusRefused> {
+        self.set_focused_choice(document, id)
+    }
 }
 
 /// Proof that a renderer drew one frame for one gate. Not `Clone`:
@@ -302,17 +345,44 @@ impl<C: Controller> ControllerGate<C> {
     /// When `id` is not an enabled choice of the new document, nothing is
     /// replaced, keys close, and draws are refused until a document is
     /// accepted: no frame with another focus can be drawn instead.
+    ///
+    /// The same as [`Self::replace_document_focused_by`] with
+    /// [`FocusCause::Revision`]: a change of focus on the same screen is
+    /// taken as one the person did not make, the safe default. A host whose
+    /// focus moved because of the person's key says so with
+    /// [`FocusCause::Person`].
     pub fn replace_document_focused(
         &mut self,
         document: Document,
         focus: Option<&str>,
     ) -> Result<(), GateError> {
-        let mut controller = if document.screen_id() == self.document.screen_id() {
+        self.replace_document_focused_by(document, focus, FocusCause::Revision)
+    }
+
+    /// [`Self::replace_document_focused`], with why the host's focus
+    /// changed: [`FocusCause::Person`] when the host moved its selection
+    /// because of the person's key in this turn, else
+    /// [`FocusCause::Revision`]. On the same screen ID the controller gets
+    /// the cause ([`Controller::set_focused_choice_by`]); a new screen has
+    /// no earlier focus, so nothing moved and the cause is not passed, as
+    /// with [`Self::new_focused`].
+    pub fn replace_document_focused_by(
+        &mut self,
+        document: Document,
+        focus: Option<&str>,
+        cause: FocusCause,
+    ) -> Result<(), GateError> {
+        let same = document.screen_id() == self.document.screen_id();
+        let mut controller = if same {
             self.controller.clone()
         } else {
             C::new(&document)
         };
-        let focused = controller.set_focused_choice(&document, focus);
+        let focused = if same {
+            controller.set_focused_choice_by(&document, focus, cause)
+        } else {
+            controller.set_focused_choice(&document, focus)
+        };
         self.close();
         if focused.is_err() {
             self.refused = true;
