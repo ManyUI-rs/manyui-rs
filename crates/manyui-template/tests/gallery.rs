@@ -118,7 +118,10 @@ fn values_from_toml(template: &Template, source: &str, file: &str) -> Values {
     let missing: Vec<&str> = declared.difference(&given).copied().collect();
     let extra: Vec<&str> = given.difference(&declared).copied().collect();
     assert!(missing.is_empty(), "{file}: no value for {missing:?}");
-    assert!(extra.is_empty(), "{file}: values for no parameter: {extra:?}");
+    assert!(
+        extra.is_empty(),
+        "{file}: values for no parameter: {extra:?}"
+    );
 
     let mut values = Values::new();
     for (name, ty) in template.parameters() {
@@ -226,17 +229,29 @@ fn every_gallery_file_is_a_template_or_its_values() {
 #[test]
 fn the_values_reader_refuses_missing_and_extra_parameters() {
     let template = Template::load(
-        "format = \"manyui-template/1\"\nscreen_id = \"s\"\ntitle = { param = \"title\" }\n",
+        "format = \"manyui-template/1\"\nscreen_id = \"s\"\ntitle = { param = \"title\" }\n\
+         \n[[widget]]\ntype = \"group\"\nid = \"main\"\nlabel = \"\"\n",
     )
     .expect("loads");
-    let missing = catch_unwind(AssertUnwindSafe(|| {
-        values_from_toml(&template, "", "missing");
-    }));
-    assert!(missing.is_err());
-    let extra = catch_unwind(AssertUnwindSafe(|| {
-        values_from_toml(&template, "title = \"T\"\nother = 1\n", "extra");
-    }));
-    assert!(extra.is_err());
+    // Refused for the reason named, not for any panic.
+    let reason = |source: &str, file: &str| -> String {
+        let payload = catch_unwind(AssertUnwindSafe(|| {
+            values_from_toml(&template, source, file);
+        }))
+        .expect_err("refused");
+        match payload.downcast::<String>() {
+            Ok(message) => *message,
+            Err(payload) => payload
+                .downcast::<&str>()
+                .map(|message| (*message).to_owned())
+                .unwrap_or_default(),
+        }
+    };
+    assert_eq!(reason("", "missing"), "missing: no value for [\"title\"]");
+    assert_eq!(
+        reason("title = \"T\"\nother = 1\n", "extra"),
+        "extra: values for no parameter: [\"other\"]"
+    );
     let given = values_from_toml(&template, "title = \"T\"\n", "given");
     assert!(template.fill(&given).is_ok());
 }
