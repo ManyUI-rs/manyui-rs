@@ -148,6 +148,9 @@
 
 ### Added
 
+- Full-view documents in line mode (MUI-072, stage 4: FV-08). `manyui-cli` prints every document whole, in one output, and a document marked with `Document::with_requires_full_view` exactly as without the mark; its documentation says that a line front end never passes such output to a pager or a `--More--` prompt, and takes the fact from `Document::requires_full_view()`. `LineOptions::hidden_line` is not applied to such a document: a line that reads like a numbered choice refuses it with `AmbiguousChoice`, as without the option, rather than being replaced by the placeholder, so that the screen is printed whole or not at all. Documents without the mark print as before.
+
+  Assisted-by: AI.
 - Full-view documents in the TUI and cells (MUI-072, stage 3: FV-07, FV-13). `render_document_paged`, `render_document_paged_with`, `render_document_paged_focus`, and so `DocumentController::render` and `render_with`, draw a document marked with `Document::with_requires_full_view` exactly as `render_document_complete` draws it: whole, whatever the offset asked, or refused with `RenderError::ContentDoesNotFit` before anything is drawn, the footer and hints counted (a footer that does not fit is `ContentDoesNotFit` rather than the paged view's `AreaTooSmall`). The page reports no offset, so scroll and page keys change nothing. A host that calls `render_document_complete` keeps the same output, and a document without the mark draws as before. `manyui-cells` and `webterminal` draw through `DocumentController` and follow with no code of their own; cells leaves its target unchanged on the refusal. `render_document` already neither scrolls nor wraps, and private views were already complete (FV-12). No API change.
 
   Assisted-by: AI.

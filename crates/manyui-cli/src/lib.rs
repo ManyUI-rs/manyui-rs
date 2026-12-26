@@ -109,7 +109,10 @@ pub struct LineOptions<'a> {
     /// for documents that ask for no decision: a hidden line must never be
     /// part of what a person confirms. Public text holding a control is
     /// printed with the control escaped, not hidden (MUI-057); in a private
-    /// view, a line that cannot be printed is hidden too, as before.
+    /// view, a line that cannot be printed is hidden too, as before. Never
+    /// applied to a document that must be seen whole
+    /// ([`Document::requires_full_view`], MUI-072): such a line refuses it,
+    /// as without this option, so that it is printed whole or not at all.
     pub hidden_line: Option<&'a str>,
     /// Leave the order of right-to-left text to the terminal (MUI-057,
     /// UT-31), for one that applies the bidirectional algorithm itself:
@@ -149,6 +152,12 @@ pub fn render_document_with_labels(
 }
 
 /// Render public information with the given line layout.
+///
+/// Every document is printed whole, in one output: nothing is paged. A
+/// document that must be seen whole ([`Document::requires_full_view`],
+/// MUI-072) is printed exactly as without the mark, with no line hidden
+/// ([`LineOptions::hidden_line`] is not applied), and a line front end
+/// never passes it to a pager or stops it at a `--More--` prompt (FV-08).
 pub fn render_document_lines(
     document: &Document,
     labels: &Labels<'_>,
@@ -368,6 +377,10 @@ fn lay_out<'v>(
     // The labels the shared text functions take, as printed.
     let printed = bidi::LabelTexts::new(labels, |text| printer.label(text));
     let printed = printed.labels();
+    // A screen that must be seen whole hides no line (MUI-072, FV-08).
+    let hidden_line = options
+        .hidden_line
+        .filter(|_| !document.requires_full_view());
     let mut lines = Vec::new();
     let push = |text: String, choice: bool, lines: &mut Vec<Out<'v>>| {
         lines.push(Out::Line { text, choice });
@@ -384,7 +397,7 @@ fn lay_out<'v>(
         let base = printer.paragraph_base(text, literal);
         for (index, part) in text.split('\n').enumerate() {
             let lead = if index == 0 { prefix } else { &continuation };
-            let line = match options.hidden_line.filter(|_| !footer) {
+            let line = match hidden_line.filter(|_| !footer) {
                 // As before MUI-057 (UT-15).
                 Some(hidden) if !printer.public => {
                     let line = format!("{indent}{lead}{part}");
@@ -2325,6 +2338,96 @@ mod entry_tests {
         assert_eq!(
             render_document_with_labels(&with_error, &labels).unwrap(),
             expected
+        );
+    }
+}
+
+#[cfg(test)]
+mod full_view_tests {
+    use super::*;
+
+    /// MUI-072, FV-08: printed whole, in one output, exactly as without
+    /// the mark, however long.
+    #[test]
+    fn a_full_view_document_is_printed_whole() {
+        let disks = (0..200)
+            .map(|index| Widget::Warning {
+                id: format!("disk-{index}"),
+                text: format!("Disk {index} is erased"),
+            })
+            .collect();
+        let root = Widget::Group {
+            id: "body".into(),
+            label: String::new(),
+            children: disks,
+        };
+        let plain = Document::new("erase".into(), "Erase".into(), root)
+            .unwrap()
+            .with_footer(vec![Widget::Muted {
+                id: "hint".into(),
+                text: "Escape: back".into(),
+            }])
+            .unwrap();
+        let marked = plain.clone().with_requires_full_view().unwrap();
+        let printed = render_document(&marked).unwrap();
+        assert_eq!(printed, render_document(&plain).unwrap());
+        assert_eq!(printed.lines().count(), 202);
+        assert!(printed.contains("Warning: Disk 199 is erased\n"));
+        assert!(printed.ends_with("Escape: back\n"));
+    }
+
+    /// No line of a full-view document is hidden: a line that reads like a
+    /// numbered choice refuses it, as without `hidden_line`.
+    #[test]
+    fn a_full_view_document_hides_no_line() {
+        let labels = Labels::english();
+        let options = LineOptions {
+            numbered: true,
+            hidden_line: Some("[line not shown]"),
+            ..LineOptions::default()
+        };
+        let plain = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Muted {
+                id: "m".into(),
+                text: "1) sda".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            render_document_lines(&plain, &labels, &options).unwrap(),
+            "T\n[line not shown]\n"
+        );
+        let marked = plain.with_requires_full_view().unwrap();
+        assert_eq!(
+            render_document_lines(&marked, &labels, &options),
+            Err(DocumentRenderError::AmbiguousChoice)
+        );
+        // As without the option.
+        let without = LineOptions {
+            hidden_line: None,
+            ..options
+        };
+        assert_eq!(
+            render_document_lines(&marked, &labels, &without),
+            Err(DocumentRenderError::AmbiguousChoice)
+        );
+        // Printed whole when nothing reads like a choice.
+        let text = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Muted {
+                id: "m".into(),
+                text: "sda".into(),
+            },
+        )
+        .unwrap()
+        .with_requires_full_view()
+        .unwrap();
+        assert_eq!(
+            render_document_lines(&text, &labels, &options).unwrap(),
+            "T\nsda\n"
         );
     }
 }
