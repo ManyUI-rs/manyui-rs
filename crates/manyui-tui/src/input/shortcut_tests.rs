@@ -12,7 +12,11 @@ use ratatui::{backend::TestBackend, Terminal};
 
 const DELETE: Shortcut = Shortcut::new(ShortcutKey::Delete);
 const INSERT: Shortcut = Shortcut::new(ShortcutKey::Insert);
-const INPUTS: [KeyInput; 2] = [KeyInput::Legacy, KeyInput::LegacyXterm];
+const INPUTS: [KeyInput; 3] = [
+    KeyInput::Legacy,
+    KeyInput::LegacyScreen,
+    KeyInput::LegacyXterm,
+];
 
 fn letter(letter: char) -> Shortcut {
     Shortcut::new(ShortcutKey::Letter(letter))
@@ -354,6 +358,67 @@ fn shift_delete_is_received_only_with_its_modifier() {
         assert_eq!(purge, Outcome::Continue, "{term}");
         assert_eq!(press(&mut c, &doc, DELETE), on("a", host("trash")));
     }
+}
+
+/// GNU screen keeps Ctrl+A, its prefix key (`TERM=screen*`): the
+/// renderer's Select all key (SC-05) is not received there, so it is never
+/// drawn as a hint nor routed; its other keys are the console's.
+#[test]
+fn ctrl_a_is_not_receivable_under_gnu_screen() {
+    let doc = files();
+    for term in ["screen", "screen-256color", "screen.xterm-256color"] {
+        let input = KeyInput::from_term(term);
+        assert_eq!(input, KeyInput::LegacyScreen, "{term}");
+        let mut c = DocumentController::new(&doc).with_key_input(input);
+        assert!(!c.receivable(&ctrl('a')), "{term}");
+        assert!(c.receivable(&ctrl('v')), "{term}");
+        assert!(c.receivable(&DELETE), "{term}");
+        assert!(!c.receivable(&DELETE.with_shift()), "{term}");
+        let text = draw(&mut c, &doc);
+        assert!(!text.contains("Ctrl+A"), "{text}");
+        assert!(text.contains("[Ctrl+R]"), "{text}");
+        let outcome = press(&mut c, &doc, ctrl('a'));
+        assert_eq!(outcome, Outcome::Continue, "{term}");
+        assert_eq!(press(&mut c, &doc, ctrl('r')), select("reload"));
+    }
+    let c = DocumentController::new(&doc);
+    assert!(c.receivable(&ctrl('a')));
+}
+
+/// MUI-061 IA-17, MUI-068 MK-19: a hint's key names are the labels';
+/// English ones give the ASCII hints.
+#[test]
+fn hints_are_drawn_with_the_key_names_of_the_labels() {
+    let doc = screen(vec![choice("rename"), choice("remove")])
+        .with_action("rename")
+        .unwrap()
+        .with_shortcut("rename", f(2).with_shift())
+        .unwrap()
+        .with_action("remove")
+        .unwrap()
+        .with_shortcut("remove", DELETE)
+        .unwrap();
+    let french = Labels {
+        key_ctrl: "Ctrl",
+        key_shift: "Maj",
+        key_alt: "Alt",
+        key_delete: "Suppr",
+        key_insert: "Inser",
+        ..Labels::english()
+    };
+    let mut c = DocumentController::new(&doc).with_key_input(KeyInput::LegacyXterm);
+    let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+    terminal
+        .draw(|frame| {
+            c.render(frame, frame.area(), &doc, &french).unwrap();
+        })
+        .unwrap();
+    let text = text(&terminal);
+    assert!(text.contains("RENAME (rename) [Maj+F2]"), "{text}");
+    assert!(text.contains("REMOVE (remove) [Suppr]"), "{text}");
+    let text = draw(&mut c, &doc);
+    assert!(text.contains("RENAME (rename) [Shift+F2]"), "{text}");
+    assert!(text.contains("REMOVE (remove) [Del]"), "{text}");
 }
 
 /// A screen with a table, a text entry and OK; the table declares Copy on
@@ -747,6 +812,7 @@ mod decoding {
             ("linux", false),
             ("vt100", false),
             ("screen-256color", false),
+            ("screen", false),
         ] {
             let input = KeyInput::from_term(term);
             let c = DocumentController::new(&doc).with_key_input(input);

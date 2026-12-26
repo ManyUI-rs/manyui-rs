@@ -10,26 +10,39 @@
 //! Ctrl+J is a line feed, Ctrl+Shift+R is Ctrl+R, and Alt+R is Escape then
 //! `r`. A shortcut that cannot be told apart is never decoded and its hint
 //! is never shown (MK-12); it stays reachable from the menu (IA-16).
-use manyui_core::{Document, Shortcut, ShortcutKey, StandardCommand, Widget};
+//!
+//! Ctrl with a letter reaches the TUI only while the terminal is in raw
+//! mode, with `ISIG` and `IEXTEN` off, as crossterm's `enable_raw_mode`
+//! sets it. Outside raw mode the terminal's line discipline takes them
+//! first: Ctrl+C sends SIGINT, Ctrl+Z suspends the process, Ctrl+V quotes
+//! the next key, and so on. The renderer's keys of Cut, Paste, Select all
+//! and Undo, Ctrl+X, Ctrl+V, Ctrl+A and Ctrl+Z (SC-05), and every
+//! Ctrl+letter shortcut of a host, need it.
+use manyui_core::{Document, Labels, Shortcut, ShortcutKey, StandardCommand, Widget};
 
 /// What the terminal's keyboard input tells apart, which decides the
 /// shortcuts `manyui-tui` receives (MUI-068 MK-12, MK-13) and the hints it
 /// shows. Set it with [`crate::DocumentController::set_key_input`].
 ///
-/// Both modes are without a keyboard protocol. MUI-068's stage 3c adds the
-/// kitty keyboard protocol's mode here, entered only once the terminal has
-/// answered its query (MK-15, MK-15a), in which every shortcut of the
-/// vocabulary but the reserved ones is received; match with a wildcard arm.
+/// These modes are without a keyboard protocol, and assume raw mode (see
+/// [`KeyInput::receives`]). MUI-068's stage 3c adds the kitty keyboard
+/// protocol's mode here, entered only once the terminal has answered its
+/// query (MK-15, MK-15a), in which every shortcut of the vocabulary but the
+/// reserved ones is received; match with a wildcard arm.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum KeyInput {
     /// A terminal that may send a function key, Delete or Insert alike
     /// with or without Shift or Ctrl: the Linux virtual console, whose
     /// keymap decides what these keys send, vt100 and serial terminals,
-    /// GNU screen, and any terminal not known to do better. The default,
-    /// so that no hint is shown for a key that may not arrive.
+    /// and any terminal not known to do better. The default, so that no
+    /// hint is shown for a key that may not arrive.
     #[default]
     Legacy,
+    /// [`Self::Legacy`] inside GNU screen (`TERM=screen*`), whose prefix
+    /// key is Ctrl+A: screen keeps it, so the renderer's Select all key
+    /// (SC-05), and any Ctrl+A shortcut, is not received.
+    LegacyScreen,
     /// A terminal that reports Shift and Ctrl with the function keys,
     /// Delete and Insert in xterm's modifier parameters, such as
     /// `ESC [ 3 ; 2 ~` for Shift+Delete: `xterm-256color` and the
@@ -43,12 +56,15 @@ impl KeyInput {
     /// (`xterm-256color`, which Terminal.app, iTerm2, VTE, Konsole,
     /// Alacritty, WezTerm and foot report, and `xterm-kitty`), `tmux*`
     /// (tmux sends xterm's parameters, its `xterm-keys`, on by default since
-    /// 2.4), `alacritty`, `foot*` and `wezterm`; [`Self::Legacy`] for every
-    /// other name, `linux`, `vt100`, `screen-256color` and an unknown one
-    /// included: a modifier is never guessed.
+    /// 2.4), `alacritty`, `foot*` and `wezterm`; [`Self::LegacyScreen`] for
+    /// `screen*` (`screen`, `screen-256color`, `screen.xterm-256color`);
+    /// [`Self::Legacy`] for every other name, `linux`, `vt100` and an
+    /// unknown one included: a modifier is never guessed.
     pub fn from_term(term: &str) -> Self {
         const XTERM: [&str; 5] = ["xterm", "tmux", "alacritty", "foot", "wezterm"];
-        if XTERM.iter().any(|prefix| term.starts_with(prefix)) {
+        if term.starts_with("screen") {
+            Self::LegacyScreen
+        } else if XTERM.iter().any(|prefix| term.starts_with(prefix)) {
             Self::LegacyXterm
         } else {
             Self::Legacy
@@ -74,13 +90,24 @@ impl KeyInput {
     ///   in [`Self::LegacyXterm`]; never Shift+Insert, which the terminal
     ///   takes for its own paste (MK-10a);
     /// - never Alt (MK-14), never Ctrl with Shift, and never Ctrl or Shift
-    ///   with a digit.
+    ///   with a digit;
+    /// - in [`Self::LegacyScreen`], never Ctrl+A, GNU screen's prefix key.
+    ///
+    /// This assumes raw mode, with `ISIG` and `IEXTEN` off, as crossterm's
+    /// `enable_raw_mode` sets it: outside it Ctrl+C sends SIGINT, Ctrl+Z
+    /// suspends, Ctrl+V quotes the next key, and Ctrl+X, Ctrl+V, Ctrl+A
+    /// and Ctrl+Z (SC-05), like any Ctrl+letter shortcut, may never reach
+    /// the TUI.
     ///
     /// Whether a document may bind the key is the core's check
     /// ([`manyui_core::DocumentError::ReservedShortcut`]).
     pub fn receives(self, shortcut: &Shortcut) -> bool {
         match self {
             Self::Legacy => legacy_receives(shortcut, false),
+            Self::LegacyScreen => {
+                let prefix = shortcut.primary && shortcut.key == ShortcutKey::Letter('a');
+                !prefix && legacy_receives(shortcut, false)
+            }
             Self::LegacyXterm => legacy_receives(shortcut, true),
         }
     }
@@ -151,11 +178,13 @@ pub(crate) fn decode_shortcut(event: &ratatui::crossterm::event::KeyEvent) -> Op
     })
 }
 
-/// A shortcut's hint as `manyui-tui` writes it, in ASCII (MUI-068 MK-19):
-/// `Ctrl+R`, `Shift+F2`, `Del`, `Ins`, and a letter alone as typed, `r`.
-/// The modifiers come in the order Ctrl, Alt, Shift. `None` for a key this
-/// renderer cannot name, which it never receives either.
-pub fn shortcut_hint(shortcut: &Shortcut) -> Option<String> {
+/// A shortcut's hint as `manyui-tui` writes it (MUI-068 MK-19), with the
+/// key names of `labels` joined by `+`: with [`Labels::english`], in
+/// ASCII, `Ctrl+R`, `Shift+F2`, `Del`, `Ins`, and a letter alone as typed,
+/// `r`; with French names, `Maj+F2` and `Suppr`. The modifiers come in the
+/// order Ctrl, Alt, Shift. `None` for a key this renderer cannot name,
+/// which it never receives either.
+pub fn shortcut_hint(shortcut: &Shortcut, labels: &Labels<'_>) -> Option<String> {
     let modified = shortcut.primary || shortcut.alt || shortcut.shift;
     let key = match shortcut.key {
         ShortcutKey::Letter(letter) if letter.is_ascii_alphabetic() => {
@@ -166,19 +195,22 @@ pub fn shortcut_hint(shortcut: &Shortcut) -> Option<String> {
             }
         }
         ShortcutKey::Digit(digit) if digit <= 9 => digit.to_string(),
-        ShortcutKey::F(number) if (1..=12).contains(&number) => format!("F{number}"),
-        ShortcutKey::Delete => "Del".to_owned(),
-        ShortcutKey::Insert => "Ins".to_owned(),
+        ShortcutKey::F(number) if (1..=12).contains(&number) => {
+            format!("{}{number}", labels.key_function)
+        }
+        ShortcutKey::Delete => labels.key_delete.to_owned(),
+        ShortcutKey::Insert => labels.key_insert.to_owned(),
         _ => return None,
     };
     let mut hint = String::new();
     for (on, name) in [
-        (shortcut.primary, "Ctrl+"),
-        (shortcut.alt, "Alt+"),
-        (shortcut.shift, "Shift+"),
+        (shortcut.primary, labels.key_ctrl),
+        (shortcut.alt, labels.key_alt),
+        (shortcut.shift, labels.key_shift),
     ] {
         if on {
             hint.push_str(name);
+            hint.push('+');
         }
     }
     hint.push_str(&key);
@@ -284,7 +316,8 @@ mod tests {
     }
 
     /// MK-13's table, by terminal: what is received without a keyboard
-    /// protocol, `(shortcut, Legacy, LegacyXterm)`.
+    /// protocol, `(shortcut, Legacy, LegacyXterm)`. `LegacyScreen` is
+    /// `Legacy` without Ctrl+A.
     fn table() -> Vec<(Shortcut, bool, bool)> {
         let f = |number| Shortcut::new(ShortcutKey::F(number));
         let delete = Shortcut::new(ShortcutKey::Delete);
@@ -342,7 +375,9 @@ mod tests {
             ("linux", KeyInput::Legacy),
             ("vt100", KeyInput::Legacy),
             ("vt220", KeyInput::Legacy),
-            ("screen-256color", KeyInput::Legacy),
+            ("screen", KeyInput::LegacyScreen),
+            ("screen-256color", KeyInput::LegacyScreen),
+            ("screen.xterm-256color", KeyInput::LegacyScreen),
             ("dumb", KeyInput::Legacy),
             ("", KeyInput::Legacy),
             ("xterm-256color", KeyInput::LegacyXterm),
@@ -356,15 +391,34 @@ mod tests {
             assert_eq!(KeyInput::from_term(term), input, "{term:?}");
         }
         assert_eq!(KeyInput::default(), KeyInput::Legacy);
-        const INPUTS: [KeyInput; 2] = [KeyInput::Legacy, KeyInput::LegacyXterm];
+        const INPUTS: [KeyInput; 3] = [
+            KeyInput::Legacy,
+            KeyInput::LegacyScreen,
+            KeyInput::LegacyXterm,
+        ];
         for (shortcut, legacy, xterm) in table() {
             let received = INPUTS.map(|input| input.receives(&shortcut));
-            assert_eq!(received, [legacy, xterm], "{shortcut:?}");
+            let screen = legacy && shortcut != ctrl('a');
+            assert_eq!(received, [legacy, screen, xterm], "{shortcut:?}");
         }
     }
 
     #[test]
+    fn gnu_screen_keeps_its_prefix_key() {
+        let screen = KeyInput::from_term("screen-256color");
+        assert!(!screen.receives(&ctrl('a')));
+        assert!(KeyInput::Legacy.receives(&ctrl('a')));
+        // Its other keys are the console's.
+        for shortcut in [ctrl('x'), ctrl('v'), ctrl('z'), letter('a')] {
+            assert!(screen.receives(&shortcut), "{shortcut:?}");
+        }
+        let f2 = Shortcut::new(ShortcutKey::F(2)).with_shift();
+        assert!(!screen.receives(&f2));
+    }
+
+    #[test]
     fn hints_are_ascii() {
+        let english = Labels::english();
         let f = |number| Shortcut::new(ShortcutKey::F(number));
         let delete = Shortcut::new(ShortcutKey::Delete);
         let insert = Shortcut::new(ShortcutKey::Insert);
@@ -381,9 +435,43 @@ mod tests {
             (letter('x').with_alt(), "Alt+X"),
             (Shortcut::new(ShortcutKey::Digit(3)), "3"),
         ] {
-            assert_eq!(shortcut_hint(&shortcut).as_deref(), Some(hint));
+            assert_eq!(shortcut_hint(&shortcut, &english).as_deref(), Some(hint));
         }
-        assert_eq!(shortcut_hint(&f(13)), None);
+        assert_eq!(shortcut_hint(&f(13), &english), None);
+    }
+
+    #[test]
+    fn hints_take_their_key_names_from_the_labels() {
+        let french = Labels {
+            key_shift: "Maj",
+            key_delete: "Suppr",
+            key_insert: "Inser",
+            ..Labels::english()
+        };
+        let f = |number| Shortcut::new(ShortcutKey::F(number));
+        let delete = Shortcut::new(ShortcutKey::Delete);
+        let insert = Shortcut::new(ShortcutKey::Insert);
+        for (shortcut, hint) in [
+            (ctrl('r'), "Ctrl+R"),
+            (f(2).with_shift(), "Maj+F2"),
+            (delete, "Suppr"),
+            (delete.with_shift(), "Maj+Suppr"),
+            (insert.with_primary(), "Ctrl+Inser"),
+            (ctrl('n').with_shift(), "Ctrl+Maj+N"),
+            (letter('x').with_alt(), "Alt+X"),
+            (letter('r'), "r"),
+        ] {
+            assert_eq!(shortcut_hint(&shortcut, &french).as_deref(), Some(hint));
+        }
+        let german = Labels {
+            key_ctrl: "Strg",
+            key_shift: "Umschalt",
+            key_delete: "Entf",
+            key_insert: "Einfg",
+            ..Labels::english()
+        };
+        let hint = shortcut_hint(&insert.with_primary(), &german);
+        assert_eq!(hint.as_deref(), Some("Strg+Einfg"));
     }
 
     #[test]

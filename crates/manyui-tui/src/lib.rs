@@ -23,9 +23,11 @@
 //! commands, as far as a terminal without a keyboard protocol tells them
 //! apart ([`KeyInput`], [`DocumentController::receivable`]), gives each as
 //! a checked intent ([`Outcome::Command`]), and draws the hint of each
-//! receivable action shortcut beside its action. The free `decode_key`
-//! and the free rendering functions decode and draw none, so a host that
-//! does not use the controller sees no change. The row menu (CM-15 to
+//! receivable action shortcut beside its action, with the key names of
+//! the [`Labels`] (`key_ctrl`, `key_shift`…). The free `decode_key` and the
+//! free rendering functions decode and draw none, so a host that does not
+//! use the controller sees no change. Ctrl with a letter reaches the TUI
+//! only in raw mode, with `ISIG` and `IEXTEN` off. The row menu (CM-15 to
 //! CM-17) and the kitty keyboard protocol (MK-15) come in later stages.
 mod input;
 mod keys;
@@ -509,6 +511,12 @@ mod tests {
             separator: ": ",
             ok: "OK",
             back: "Retour",
+            key_ctrl: "Ctrl",
+            key_shift: "Maj",
+            key_alt: "Alt",
+            key_delete: "Suppr",
+            key_insert: "Inser",
+            key_function: "F",
         };
         let doc = Document::new(
             "screen".into(),

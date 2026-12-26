@@ -347,17 +347,17 @@ impl<'d> Shown<'d> {
         Self { hints, ..self }
     }
 
-    /// The hint of the shortcut of the action `choice`, when the input
-    /// receives it and it acts on this document (MUI-061 IA-16, MUI-068
-    /// MK-12, MK-19): never in a private view, and never for a key that
-    /// would not act.
-    pub(crate) fn hint(&self, choice: &str) -> Option<String> {
+    /// The hint of the shortcut of the action `choice`, with the key names
+    /// of `labels`, when the input receives it and it acts on this document
+    /// (MUI-061 IA-16, IA-17, MUI-068 MK-12, MK-19): never in a private
+    /// view, and never for a key that would not act.
+    pub(crate) fn hint(&self, choice: &str, labels: &Labels<'_>) -> Option<String> {
         let (document, input) = (self.document?, self.hints?);
         let shortcut = document.shortcut(choice)?;
         if !keys::acts(input, document, &shortcut) {
             return None;
         }
-        keys::shortcut_hint(&shortcut)
+        keys::shortcut_hint(&shortcut, labels)
     }
 
     /// Public text, prepared and reordered.
@@ -1347,7 +1347,7 @@ pub(crate) fn shown_rows<'a>(
                     // A receivable shortcut's hint (MUI-068 MK-19), in the
                     // style of the unavailable mark; none without one, so
                     // that a screen without shortcuts draws as before.
-                    let hint = match shown.hint(&choice.id) {
+                    let hint = match shown.hint(&choice.id, &presentation.labels) {
                         Some(hint) => format!(" [{}]", shown.field(&hint, false)),
                         None => String::new(),
                     };

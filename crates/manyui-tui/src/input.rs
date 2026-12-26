@@ -113,6 +113,14 @@ pub enum FocusError {
 /// document the controller was made for: each tree, table or tiles, then
 /// each enabled text entry of the body and then of the footer, in document
 /// order, then the choices.
+///
+/// Shortcuts (MUI-068) are decoded with the controller's `decode_key` and
+/// handed back as [`DocumentKey::Shortcut`]. Ctrl with a letter, the
+/// renderer's Ctrl+X, Ctrl+V, Ctrl+A and Ctrl+Z (SC-05) included, reaches
+/// the TUI only while the terminal is in raw mode, with `ISIG` and
+/// `IEXTEN` off, as crossterm's `enable_raw_mode` sets it. Outside raw mode
+/// the line discipline takes them first: Ctrl+C sends SIGINT, Ctrl+Z
+/// suspends the process, Ctrl+V quotes the next key, and so on.
 #[derive(Clone, Debug)]
 pub struct DocumentController {
     screen: Screen,
@@ -356,9 +364,17 @@ impl DocumentController {
     /// command stays reachable from the row's menu (IA-16). Ctrl with I, M,
     /// H, J, C, S or Q, every Alt shortcut, Ctrl with Shift, and Shift+Insert
     /// are never received without a keyboard protocol; Shift and Ctrl with a
-    /// function key, Delete or Insert only with [`KeyInput::LegacyXterm`].
-    /// The kitty keyboard protocol, a later stage (MK-15), will add an
-    /// input in which every shortcut of the vocabulary is received.
+    /// function key, Delete or Insert only with [`KeyInput::LegacyXterm`];
+    /// Ctrl+A, GNU screen's prefix key, never with
+    /// [`KeyInput::LegacyScreen`]. The kitty keyboard protocol, a later
+    /// stage (MK-15), will add an input in which every shortcut of the
+    /// vocabulary is received.
+    ///
+    /// This assumes raw mode, with `ISIG` and `IEXTEN` off: outside it,
+    /// Ctrl+X, Ctrl+V, Ctrl+A and Ctrl+Z, like every Ctrl+letter shortcut,
+    /// may be taken by the terminal's line discipline before the TUI reads
+    /// them (Ctrl+Z suspends, Ctrl+V quotes the next key, Ctrl+C sends
+    /// SIGINT), whatever this says.
     pub fn receivable(&self, shortcut: &Shortcut) -> bool {
         self.key_input.receives(shortcut)
     }
