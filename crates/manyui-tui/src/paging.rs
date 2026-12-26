@@ -2026,8 +2026,15 @@ mod bidi_tests {
         terminal
             .draw(|frame| {
                 let focus = Some(Focus::Entry("host"));
-                render_document_paged_focus(frame, frame.area(), &document, focus, 0, &presentation)
-                    .unwrap();
+                render_document_paged_focus(
+                    frame,
+                    frame.area(),
+                    &document,
+                    focus,
+                    0,
+                    &presentation,
+                )
+                .unwrap();
             })
             .unwrap();
         let cursor = terminal.get_cursor_position().unwrap();
