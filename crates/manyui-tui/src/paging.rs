@@ -264,10 +264,24 @@ fn qr_lines(width: usize, modules: &[bool], area_width: usize) -> Option<Zeroizi
     Some(lines)
 }
 
+/// Where a frame drew what a row menu is placed by (MUI-068 CM-15, CM-17):
+/// no document text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Drawn {
+    pub page: PageInfo,
+    /// The line of the frame's inner area that holds the focused row or
+    /// choice, when one is drawn on a line of its own.
+    pub focus_line: Option<usize>,
+    /// The lines the footer takes at the bottom of the inner area, with the
+    /// focused row's whole text pinned with it.
+    pub footer_lines: usize,
+}
+
 /// [`render_document_paged_focus`] with the hints of the shortcuts `input`
 /// receives beside their actions (MUI-068 MK-19), as
-/// [`crate::DocumentController`] draws, since it decodes them. The public
-/// entry points draw no hint: they decode no shortcut.
+/// [`crate::DocumentController`] draws, since it decodes them, and where
+/// the focus and the footer were drawn, for its row menu. The public entry
+/// points draw no hint: they decode no shortcut.
 pub(crate) fn render_document_paged_hints(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -276,8 +290,8 @@ pub(crate) fn render_document_paged_hints(
     requested_offset: usize,
     presentation: &Presentation<'_>,
     input: KeyInput,
-) -> Result<PageInfo, RenderError> {
-    render(
+) -> Result<Drawn, RenderError> {
+    render_layout(
         frame,
         area,
         document,
@@ -304,6 +318,33 @@ fn render(
     mode: Mode,
     hints: Option<KeyInput>,
 ) -> Result<PageInfo, RenderError> {
+    let drawn = render_layout(
+        frame,
+        area,
+        document,
+        view,
+        focus,
+        requested_offset,
+        presentation,
+        mode,
+        hints,
+    )?;
+    Ok(drawn.page)
+}
+
+/// [`render`], and where the focus and the footer were drawn.
+#[allow(clippy::too_many_arguments)]
+fn render_layout(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    document: &Document,
+    view: Option<&PrivateView>,
+    focus: Option<Focus<'_>>,
+    requested_offset: usize,
+    presentation: &Presentation<'_>,
+    mode: Mode,
+    hints: Option<KeyInput>,
+) -> Result<Drawn, RenderError> {
     // A full-view document is drawn whole or refused from every entry
     // point, exactly as `render_document_complete` draws it (MUI-072,
     // FV-07): no offset, and scroll and page keys change nothing.
@@ -597,6 +638,7 @@ fn render(
         .take(body_height)
         .cloned()
         .collect();
+    let mut focus_line = None;
     if let Some(focus) = focused_line {
         // In reading order when its position is on this page, otherwise
         // pinned at the nearest edge so that it stays visible.
@@ -611,7 +653,9 @@ fn render(
             lines.resize(at, Line::default());
         }
         lines.insert(at, focus);
+        focus_line = Some(at);
     }
+    let footer_lines = footer.len();
     if !footer.is_empty() {
         lines.resize(body_height + pinned - footer.len(), Line::default());
     }
@@ -629,11 +673,16 @@ fn render(
     if let Some((x, y)) = cursor {
         frame.set_cursor_position((area.x + 1 + x, area.y + 1 + y));
     }
-    Ok(PageInfo {
+    let page = PageInfo {
         offset,
         max_offset,
         content_rows: body.len(),
         visible_content_rows,
+    };
+    Ok(Drawn {
+        page,
+        focus_line,
+        footer_lines,
     })
 }
 
@@ -670,7 +719,7 @@ pub(crate) fn titled<'a>(shown: &Shown<'_>, block: Block<'a>, title: String) -> 
 /// `text`, a row's text, wrapped as [`wrap`] wraps it, each line as drawn
 /// ([`Shown::drawn`]): in visual order for public text, in the isolates
 /// and embeddings left open before it on its line of `text`.
-fn drawn_lines<'t>(
+pub(crate) fn drawn_lines<'t>(
     shown: &Shown<'_>,
     text: &'t str,
     width: usize,

@@ -27,10 +27,16 @@
 //! the [`Labels`] (`key_ctrl`, `key_shift`…). The free `decode_key` and the
 //! free rendering functions decode and draw none, so a host that does not
 //! use the controller sees no change. Ctrl with a letter reaches the TUI
-//! only in raw mode, with `ISIG` and `IEXTEN` off. The row menu (CM-15 to
-//! CM-17) and the kitty keyboard protocol (MK-15) come in later stages.
+//! only in raw mode, with `ISIG` and `IEXTEN` off.
+//!
+//! The row menu (MUI-068 §7): F10, Shift+F10 or the Menu key
+//! ([`DocumentKey::Menu`]) opens the commands of the focused row or tile
+//! in an overlay box, with their hints, and an entry chosen gives the
+//! [`Outcome::Command`] its shortcut gives. The kitty keyboard protocol
+//! (MK-15) comes in a later stage.
 mod input;
 mod keys;
+mod menu;
 mod paging;
 mod present;
 mod private;
@@ -517,6 +523,11 @@ mod tests {
             key_delete: "Suppr",
             key_insert: "Inser",
             key_function: "F",
+            copy: "Copier",
+            cut: "Couper",
+            paste: "Coller",
+            menu_hints: "Entrée choisir, Échap fermer",
+            menu_closed: "Menu fermé : l’écran a changé",
         };
         let doc = Document::new(
             "screen".into(),
