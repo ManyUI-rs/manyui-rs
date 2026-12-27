@@ -294,6 +294,8 @@ pub fn route_standard(
 /// A key is bound by the screen, not by the focused widget: one that
 /// another widget binds is still taken as a shortcut, and gives nothing
 /// there, rather than reaching the focused widget with another meaning.
+/// So are the renderer's own keys of Back and Forward outside the
+/// shortcut vocabulary, such as Alt+Left ([`Self::binds_standard`]).
 /// Being bound does not mean that it acts: [`route_shortcut`] decides,
 /// and refuses a disabled command, a letter or digit alone beside literal
 /// or untrusted text ([`bare_shortcut_refused`]), a stale focus.
@@ -303,6 +305,8 @@ pub struct ShortcutBindings {
     actions: Vec<Shortcut>,
     /// The item commands' shortcuts, and the standard commands' keys.
     widgets: Vec<Shortcut>,
+    /// Back and Forward, when a widget of the body declares them.
+    arrows: Vec<StandardCommand>,
 }
 
 impl ShortcutBindings {
@@ -311,9 +315,11 @@ impl ShortcutBindings {
     /// renderer's own, which `standard_key` gives by platform (SC-05), as
     /// for [`route_shortcut`]. A letter or digit alone, or with Shift, of a
     /// standard command that the row menu does not list is not bound, since
-    /// it never acts (IA-13, condition 4). Disabled actions and commands
-    /// bind their keys, which give nothing (CM-07). None on a screen where
-    /// no command acts ([`commands_act`], MK-06).
+    /// it never acts (IA-13, condition 4). Back and Forward declared by a
+    /// tree, table or tiles of the body also bind the renderer's own keys
+    /// outside the vocabulary ([`Self::binds_standard`]). Disabled actions
+    /// and commands bind their keys, which give nothing (CM-07). None on a
+    /// screen where no command acts ([`commands_act`], MK-06).
     pub fn new(
         document: &Document,
         standard_key: impl Fn(StandardCommand) -> Option<Shortcut>,
@@ -331,15 +337,28 @@ impl ShortcutBindings {
             .iter()
             .flat_map(|(_, commands)| commands.iter().filter_map(|command| command.shortcut))
             .collect();
-        for (_, declarations) in document.standard_command_marks() {
+        let mut arrows = Vec::new();
+        for (widget, declarations) in document.standard_command_marks() {
             for declared in declarations {
                 let keys = [declared.shortcut, standard_key(declared.command)];
                 let shown = declared.command.in_row_menu();
                 let bound = keys.into_iter().flatten();
                 widgets.extend(bound.filter(|key| shown || !bare(key)));
+                let arrow = matches!(
+                    declared.command,
+                    StandardCommand::Back | StandardCommand::Forward
+                );
+                let body = document.is_commandable(widget);
+                if arrow && body && !arrows.contains(&declared.command) {
+                    arrows.push(declared.command);
+                }
             }
         }
-        Self { actions, widgets }
+        Self {
+            actions,
+            widgets,
+            arrows,
+        }
     }
 
     /// Whether the screen binds `shortcut` with the focus at `focus`: in a
@@ -354,10 +373,25 @@ impl ShortcutBindings {
         }
     }
 
-    /// Whether the screen binds no shortcut at all, such as one where no
-    /// command acts: a renderer then decodes every key as before (IA-13).
+    /// Whether the screen binds the renderer's own key of the standard
+    /// command `command` outside the shortcut vocabulary, Alt+Left or
+    /// Alt+Right, `Cmd+[` or `Cmd+]` on macOS (MUI-068 SC-05, MK-16a), with
+    /// the focus at `focus`: Back or Forward, when a tree, table or tiles of
+    /// the body declares it, enabled or not, whichever widget has the focus,
+    /// so that the key never reaches a widget that does not declare it with
+    /// another meaning, such as Left on a tree; never in a text entry, whose
+    /// keys these are (SC-09), and never where no command acts
+    /// ([`commands_act`], MK-06). A key it binds goes to
+    /// [`route_standard`] with [`StandardSource::Key`], which gives nothing
+    /// unless the focused widget declares the command.
+    pub fn binds_standard(&self, focus: ShortcutFocus<'_>, command: StandardCommand) -> bool {
+        !matches!(focus, ShortcutFocus::Entry) && self.arrows.contains(&command)
+    }
+
+    /// Whether the screen binds no key at all, such as one where no command
+    /// acts: a renderer then decodes every key as before (IA-13).
     pub fn is_empty(&self) -> bool {
-        self.actions.is_empty() && self.widgets.is_empty()
+        self.actions.is_empty() && self.widgets.is_empty() && self.arrows.is_empty()
     }
 }
 

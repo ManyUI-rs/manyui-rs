@@ -859,3 +859,67 @@ fn nothing_is_bound_with_a_secret_entry_or_a_slot() {
         ShortcutBindings::default()
     );
 }
+
+/// MUI-068 SC-05, SC-09, MK-16a: the renderer's own keys of Back and
+/// Forward are bound for the whole screen when a widget of the body
+/// declares the command, enabled or not, whichever widget has the focus;
+/// never in a text entry, nor where no command acts.
+#[test]
+fn the_keys_of_back_and_forward_are_bound_for_the_whole_screen() {
+    let back = standard(BACK, true, None);
+    let forward = standard(FORWARD, false, None);
+    let document = two_tables(Vec::new(), vec![back, forward]);
+    let bindings = ShortcutBindings::new(&document, platform);
+    assert!(!bindings.is_empty());
+    // On the declarer, on a widget without the declaration, elsewhere.
+    for focus in [in_widget("other"), on("a"), ELSEWHERE] {
+        assert!(bindings.binds_standard(focus, BACK), "{focus:?}");
+        assert!(bindings.binds_standard(focus, FORWARD), "{focus:?}");
+    }
+    // The key is bound on `files`, but only the declarer routes it.
+    assert_eq!(route_standard(&document, on("a"), BACK, KEY), None);
+    let other = intent_on(&document, "other", ItemAction::Back);
+    let routed = route_standard(&document, in_widget("other"), BACK, KEY);
+    assert_eq!(routed, other);
+    // Never in a text entry (SC-09).
+    assert!(!bindings.binds_standard(ENTRY, BACK));
+    assert!(!bindings.binds_standard(ENTRY, FORWARD));
+    // Only Back and Forward have such keys.
+    for command in [StandardCommand::Copy, StandardCommand::Paste] {
+        let declares = screen(Vec::new())
+            .with_standard_commands("files", vec![standard(command, true, None)])
+            .unwrap();
+        let bindings = ShortcutBindings::new(&declares, platform);
+        assert!(!bindings.binds_standard(on("a"), command), "{command:?}");
+    }
+    // Nothing declares Back: not bound, whatever else is.
+    let forward_only = screen(Vec::new())
+        .with_standard_commands("files", vec![standard(FORWARD, true, None)])
+        .unwrap();
+    let bindings = ShortcutBindings::new(&forward_only, platform);
+    assert!(bindings.binds_standard(on("a"), FORWARD));
+    for focus in [on("a"), ELSEWHERE] {
+        assert!(!bindings.binds_standard(focus, BACK), "{focus:?}");
+    }
+    let plain = ShortcutBindings::new(&screen(Vec::new()), platform);
+    assert!(!plain.binds_standard(on("a"), BACK));
+    // A secret entry declares nothing; a slot binds nothing, whatever it
+    // declares (MK-06).
+    let secret = Widget::SecretEntry {
+        id: "passphrase".into(),
+        label: "Passphrase".into(),
+        repeat: None,
+        length: 0,
+        cursor: true,
+    };
+    let slot = Widget::Slot { id: "key".into() };
+    for document in [screen(vec![secret]), declared(vec![slot])] {
+        let bindings = ShortcutBindings::new(&document, platform);
+        for focus in [ELSEWHERE, on("a")] {
+            for command in [BACK, FORWARD] {
+                let bound = bindings.binds_standard(focus, command);
+                assert!(!bound, "{focus:?} {command:?}");
+            }
+        }
+    }
+}
