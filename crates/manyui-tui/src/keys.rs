@@ -20,7 +20,9 @@
 //! the next key, and so on. The renderer's keys of Cut, Paste, Select all
 //! and Undo, Ctrl+X, Ctrl+V, Ctrl+A and Ctrl+Z (SC-05), and every
 //! Ctrl+letter shortcut of a host, need it.
-use manyui_core::{bare_shortcut_refused, Document, Shortcut, ShortcutKey, StandardCommand, Widget};
+use manyui_core::{
+    bare_shortcut_refused, Document, Shortcut, ShortcutKey, StandardCommand, Widget,
+};
 
 /// What the terminal's keyboard input tells apart, which decides the
 /// shortcuts `manyui-tui` receives (MUI-068 MK-12, MK-13) and the hints it
