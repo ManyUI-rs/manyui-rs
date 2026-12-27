@@ -125,7 +125,11 @@ impl ShortcutRoute {
 ///
 /// Every route is checked against `document`. Which keys arrive, and
 /// whether the frame presented allows one to act, are the renderer's: see
-/// the module's documentation, and [`ShortcutRoute::item`].
+/// the module's documentation, and [`ShortcutRoute::item`]. An action's
+/// route ([`ShortcutRoute::Activate`]) has no item to guard, so
+/// [`ShortcutRoute::item`] gives `None` for it, but the renderer's
+/// presented-frame guard (IA-15) still applies: no route acts before a
+/// frame of `document` has been presented.
 pub fn route_shortcut(
     document: &Document,
     focus: ShortcutFocus<'_>,
