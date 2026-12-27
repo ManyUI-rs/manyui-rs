@@ -66,12 +66,14 @@ pub enum ItemAction {
 pub enum IntentError {
     /// Made on another screen instance.
     StaleScreen,
-    /// Made on another revision of this screen.
+    /// Made on another revision of this screen; for a split intent, on a
+    /// revision this document cannot follow (MUI-070 LR-27).
     StaleRevision,
-    /// No tree, table or tiles with this widget ID.
+    /// No tree, table or tiles with this widget ID; for a split intent, no
+    /// region with this group ID (MUI-070).
     UnknownWidget,
     /// This widget kind has no such action (toggling a table, sorting a
-    /// tree, going back from a list).
+    /// tree, going back from a list, resizing `Main` or `Toolbar`).
     UnsupportedAction,
     /// The item is not held by this revision: not in the window shown, or
     /// not a tile.
@@ -110,6 +112,9 @@ pub enum IntentError {
     /// (MUI-061 IA-02, [`Document::with_item_command_set`]): declared by
     /// the widget and enabled, but not one that applies to this item.
     NotApplicable,
+    /// A split intent's width is 0 (MUI-070 LR-27,
+    /// [`Document::check_split_intent`]).
+    InvalidWidth,
 }
 
 impl Document {

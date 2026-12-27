@@ -70,6 +70,10 @@ pub enum OnScreenError {
     /// view has no menu and takes no shortcut. Names the public ID of the
     /// widget or choice declaring the first one.
     ShortcutInPrivateView { widget: String },
+    /// The document marks regions (MUI-070 LR-35): on-screen content is
+    /// shown in a complete, unpaged view, never beside another region and
+    /// never collapsed. Names the public ID of the first region's group.
+    RegionInPrivateView { widget: String },
 }
 
 impl OnScreen {
@@ -234,6 +238,11 @@ impl PrivateView {
         if let Some(widget) = declared {
             return Err(OnScreenError::ShortcutInPrivateView {
                 widget: widget.clone(),
+            });
+        }
+        if let Some((group, _)) = document.regions().first() {
+            return Err(OnScreenError::RegionInPrivateView {
+                widget: group.clone(),
             });
         }
         let mut expected: Vec<&str> = document

@@ -421,13 +421,13 @@ pub(crate) fn shortcut_refusal(
 }
 
 /// Whether the gate, text editing, a terminal or a console keeps
-/// `shortcut` on at least one renderer (MUI-061 IA-11, MUI-068 MK-10), so
-/// that no document may bind it, for the standard command `standard` or,
-/// with `None`, for an item command or an action. Keys outside the
-/// vocabulary (Tab, Enter, Escape, Space, Backspace, the arrows, Page Up
-/// and Down, Home, End, the Menu key) cannot be written at all. Primary
-/// with I, M, H and J is not reserved: renderers that cannot receive it
-/// hide its hint (MK-12).
+/// `shortcut` on at least one renderer (MUI-061 IA-11, MUI-068 MK-10,
+/// MUI-070 LR-24), so that no document may bind it, for the standard
+/// command `standard` or, with `None`, for an item command or an action.
+/// Keys outside the vocabulary (Tab, Enter, Escape, Space, Backspace, the
+/// arrows, Page Up and Down, Home, End, the Menu key) cannot be written at
+/// all. Primary with I, M, H and J is not reserved: renderers that cannot
+/// receive it hide its hint (MK-12).
 fn reserved(shortcut: &Shortcut, standard: Option<StandardCommand>, table: bool) -> bool {
     // A CUA clipboard key is only its own standard command's (MK-10a,
     // SC-07): a terminal turns Shift+Insert into a bracketed paste, so a
@@ -467,6 +467,10 @@ fn reserved(shortcut: &Shortcut, standard: Option<StandardCommand>, table: bool)
         // F10 alone opens the TUI's menu, and Shift+F10 every menu (IA-11,
         // MK-10, CM-03).
         ShortcutKey::F(10) => !primary,
+        // F6 and Shift+F6 move between regions, on every screen, with
+        // regions or not (MUI-070 LR-24). Ctrl+F6 stays the platform's (the
+        // next window or document, MUI-065), which the gate never takes.
+        ShortcutKey::F(6) => !primary,
         // Primary with Delete deletes a word (MK-10).
         ShortcutKey::Delete => primary,
         _ => false,

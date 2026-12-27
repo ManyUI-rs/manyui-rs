@@ -16,6 +16,7 @@ use crate::instrument::{
     check_instrument, InstrumentKind, InstrumentProblem, Parts, Range, Totals, TraitValue,
 };
 use crate::intent::holds_item;
+use crate::region::{check_regions, RegionProblem, RegionRole, SplitHint, SplitProblem};
 use crate::{direction::valid_lang, Choice, Direction, Screen};
 
 /// A public display value. Absence and an unknown value are distinct.
@@ -861,7 +862,8 @@ pub enum DocumentError {
         problem: ShortcutProblem,
     },
     /// A shortcut takes a key that the gate, text editing, a terminal or a
-    /// console keeps (MUI-061 IA-11, MUI-068 MK-10), or a CUA clipboard key
+    /// console keeps (MUI-061 IA-11, MUI-068 MK-10), F6 or Shift+F6, which
+    /// move between regions (MUI-070 LR-24), or a CUA clipboard key
     /// (Shift+Insert, Primary+Insert) other than as its own
     /// standard command's (MK-10a).
     ReservedShortcut {
@@ -874,6 +876,18 @@ pub enum DocumentError {
     /// standard command (MUI-068 MK-05a, SC-02): a secret screen has no
     /// menu.
     CommandWithSecretEntry,
+    /// Region marks are invalid ([`Document::with_regions`], MUI-070): the
+    /// group concerned and the problem.
+    InvalidRegion {
+        widget: String,
+        problem: RegionProblem,
+    },
+    /// A split hint is invalid ([`Document::with_split_hint`], MUI-070
+    /// LR-07): the group named and the problem.
+    InvalidSplit {
+        widget: String,
+        problem: SplitProblem,
+    },
 }
 
 /// Host IDs in an error are public (MUI-018) but up to 8 KiB: `Debug`
@@ -1001,6 +1015,16 @@ impl std::fmt::Debug for DocumentError {
                 .finish(),
             Self::ShortcutWithSecretEntry => f.write_str("ShortcutWithSecretEntry"),
             Self::CommandWithSecretEntry => f.write_str("CommandWithSecretEntry"),
+            Self::InvalidRegion { widget, problem } => f
+                .debug_struct("InvalidRegion")
+                .field("widget", &ShortId(widget))
+                .field("problem", problem)
+                .finish(),
+            Self::InvalidSplit { widget, problem } => f
+                .debug_struct("InvalidSplit")
+                .field("widget", &ShortId(widget))
+                .field("problem", problem)
+                .finish(),
         }
     }
 }
@@ -1049,6 +1073,10 @@ pub struct Document {
     /// Item command sets (MUI-061 IA-02): tree, table or tiles ID and its
     /// items' sets, in the order declared.
     item_command_sets: Vec<(String, Vec<ItemCommandSet>)>,
+    /// Layout regions (MUI-070): group ID and role, in the order given.
+    regions: Vec<(String, RegionRole)>,
+    /// Split hints (MUI-070): region group ID and hint, in the order given.
+    splits: Vec<(String, SplitHint)>,
 }
 
 /// As derived, with the revision, the untrusted columns, the actions and
@@ -1103,6 +1131,12 @@ impl std::fmt::Debug for Document {
         if !self.item_command_sets.is_empty() {
             out.field("item_command_sets", &self.item_command_sets);
         }
+        if !self.regions.is_empty() {
+            out.field("regions", &self.regions);
+        }
+        if !self.splits.is_empty() {
+            out.field("splits", &self.splits);
+        }
         out.finish()
     }
 }
@@ -1140,6 +1174,8 @@ impl Document {
             shortcuts: Vec::new(),
             standard_commands: Vec::new(),
             item_command_sets: Vec::new(),
+            regions: Vec::new(),
+            splits: Vec::new(),
         })
     }
 
@@ -1263,8 +1299,19 @@ impl Document {
     /// ([`Self::with_footer`]), so that no order of calls gives a marked
     /// document holding either. A private view may carry the mark, which
     /// changes nothing there (FV-12).
+    ///
+    /// Refused on a document with regions ([`DocumentError::InvalidRegion`]
+    /// with [`RegionProblem::FullView`], MUI-070 LR-15a), as
+    /// [`Self::with_regions`] refuses regions on a marked document: a
+    /// screen seen whole is never split into regions.
     pub fn with_requires_full_view(mut self) -> Result<Self, DocumentError> {
         check_full_view(std::iter::once(&self.root).chain(&self.footer))?;
+        if let Some((group, _)) = self.regions.first() {
+            return Err(DocumentError::InvalidRegion {
+                widget: group.clone(),
+                problem: RegionProblem::FullView,
+            });
+        }
         self.full_view = true;
         Ok(self)
     }
@@ -1274,6 +1321,103 @@ impl Document {
     /// (FV-08).
     pub fn requires_full_view(&self) -> bool {
         self.full_view
+    }
+
+    /// Mark the regions of the screen (MUI-070): each group named takes the
+    /// role given, a landmark that renderers arrange in the room they have
+    /// and assistive technology moves between (LR-01). A renderer that does
+    /// not arrange them draws the groups as it draws any group, in document
+    /// order under their labels: the stacked arrangement (LR-14). The marks
+    /// are given all at once, since together they cover the root group's
+    /// children, and kept in the order given; an empty list marks nothing.
+    ///
+    /// Refused ([`DocumentError::InvalidRegion`]) for a mark naming anything
+    /// but a group that is a direct child of the body's root group
+    /// ([`RegionProblem::Place`], LR-04), a group marked twice or a
+    /// document whose regions were already marked, even with an empty list
+    /// the second time (`Repeated`), a role given twice (`Duplicate`), a
+    /// group with an empty label, which names the landmark (`Label`,
+    /// LR-06), a child of the root group left unmarked or no `Main`
+    /// (`Main`, LR-05), a secret entry outside `Main` (`Secret`, LR-36),
+    /// and a document that must be seen whole (`FullView`, LR-15a). A
+    /// private view refuses a document with regions
+    /// ([`crate::OnScreenError::RegionInPrivateView`], LR-35).
+    pub fn with_regions(mut self, regions: &[(&str, RegionRole)]) -> Result<Self, DocumentError> {
+        let invalid = |widget: &str, problem| DocumentError::InvalidRegion {
+            widget: widget.to_owned(),
+            problem,
+        };
+        if let Some((marked, _)) = self.regions.first() {
+            return Err(invalid(marked, RegionProblem::Repeated));
+        }
+        let Some(&(first, _)) = regions.first() else {
+            return Ok(self);
+        };
+        if self.full_view {
+            return Err(invalid(first, RegionProblem::FullView));
+        }
+        check_regions(&self.root, regions)
+            .map_err(|(widget, problem)| invalid(&widget, problem))?;
+        self.regions = regions
+            .iter()
+            .map(|(group, role)| ((*group).to_owned(), *role))
+            .collect();
+        Ok(self)
+    }
+
+    /// The role of the region `group`, if it is one.
+    pub fn region(&self, group: &str) -> Option<RegionRole> {
+        self.regions
+            .iter()
+            .find(|(id, _)| id == group)
+            .map(|(_, role)| *role)
+    }
+
+    /// The regions, group ID and role, in the order marked; empty on a
+    /// screen without regions.
+    pub fn regions(&self) -> &[(String, RegionRole)] {
+        &self.regions
+    }
+
+    /// Give the host's split hint for the `Navigation` or `Aside` region
+    /// `group` (MUI-070 LR-07, LR-28): the width the person chose, kept by
+    /// the host per screen kind and unit. A renderer follows a hint that
+    /// changed from the previous revision, clamped, and otherwise keeps its
+    /// own split; `Main` takes the rest.
+    ///
+    /// Refused ([`DocumentError::InvalidSplit`]) for a group that is not a
+    /// `Navigation` or `Aside` region ([`SplitProblem::Region`]), so after
+    /// [`Self::with_regions`] only, a width of 0 (`Extent`), and a region
+    /// whose hint was already given (`Repeated`).
+    pub fn with_split_hint(mut self, group: &str, hint: SplitHint) -> Result<Self, DocumentError> {
+        let invalid = |problem| DocumentError::InvalidSplit {
+            widget: group.to_owned(),
+            problem,
+        };
+        if !self.region(group).is_some_and(RegionRole::takes_split) {
+            return Err(invalid(SplitProblem::Region));
+        }
+        if self.split_hint(group).is_some() {
+            return Err(invalid(SplitProblem::Repeated));
+        }
+        if hint.pixels == Some(0) || hint.cells == Some(0) {
+            return Err(invalid(SplitProblem::Extent));
+        }
+        self.splits.push((group.to_owned(), hint));
+        Ok(self)
+    }
+
+    /// The split hint of the region `group`, if the host gave one.
+    pub fn split_hint(&self, group: &str) -> Option<SplitHint> {
+        self.splits
+            .iter()
+            .find(|(id, _)| id == group)
+            .map(|(_, hint)| *hint)
+    }
+
+    /// The split hints, region group ID and hint, in the order given.
+    pub fn split_hints(&self) -> &[(String, SplitHint)] {
+        &self.splits
     }
 
     /// Declare the commands of the items of the tree, table or tiles
