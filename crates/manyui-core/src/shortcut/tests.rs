@@ -604,7 +604,11 @@ fn back_and_forward_act_on_the_widget_that_declares_them() {
         for (command, action) in [(BACK, ItemAction::Back), (FORWARD, ItemAction::Forward)] {
             for focus in [on("a"), on(".."), no_row] {
                 let routed = route_standard(&document, focus, command, source);
-                assert_eq!(routed, intent(&document, action), "{focus:?} {source:?}");
+                assert_eq!(
+                    routed,
+                    intent(&document, action.clone()),
+                    "{focus:?} {source:?}"
+                );
                 assert_eq!(routed.as_ref().and_then(ShortcutRoute::item), None);
             }
         }
