@@ -7,10 +7,10 @@ use crate::{
     Focus, Key, KeyInput, Navigation, PageInfo, Presentation, RenderError, StaleScreen,
 };
 use manyui_core::{
-    commands_act, has_menus, menu_entries, route_shortcut, route_standard, CaretMove, CommandIntent,
-    CommandName, CommandTarget, Document, EntryIntent, ItemIntent, Labels, ListFocus, ListKey,
-    RegionRole, Screen, ScrollAction, Select, Shortcut, ShortcutBindings, ShortcutFocus,
-    ShortcutRoute, StandardCommand, StandardSource, TextEdit, TileFocus, TileKey, Widget,
+    has_menus, menu_entries, route_shortcut, route_standard, CaretMove, CommandIntent, CommandName,
+    CommandTarget, Document, EntryIntent, ItemIntent, Labels, ListFocus, ListKey, RegionRole,
+    Screen, ScrollAction, Select, Shortcut, ShortcutBindings, ShortcutFocus, ShortcutRoute,
+    StandardCommand, StandardSource, TextEdit, TileFocus, TileKey, Widget,
 };
 use ratatui::{layout::Rect, Frame};
 
@@ -179,15 +179,12 @@ pub struct DocumentController {
     /// The shortcuts the document followed binds, the renderer's own keys
     /// of the standard commands it declares included (SC-05), as the core
     /// has them ([`ShortcutBindings`]): the keys `Self::decode_key` gives
-    /// as shortcuts. Empty on a screen where no shortcut acts (MK-06), and
-    /// on one that binds none, so that it decodes exactly as before
-    /// (IA-13).
+    /// as shortcuts, and Alt+Left and Alt+Right as
+    /// [`DocumentKey::Standard`] with the kitty protocol, on a screen that
+    /// declares Back or Forward (MK-16a). Empty on a screen where no
+    /// shortcut acts (MK-06), and on one that binds none, so that it
+    /// decodes exactly as before (IA-13).
     bindings: ShortcutBindings,
-    /// The trees, tables and tiles of the document followed that declare
-    /// Back or Forward, with the command, on a screen where keys act
-    /// (MK-06): where `Self::decode_key` gives Alt+Left and Alt+Right as
-    /// [`DocumentKey::Standard`] with the kitty protocol (SC-05).
-    arrows: Vec<(String, StandardCommand)>,
     /// The letters the document followed binds both alone and with Shift
     /// ([`keys::case_pairs`]), which Caps Lock swaps where Shift is read
     /// from the character's case, so that neither is received there
@@ -322,26 +319,6 @@ impl Zone {
     }
 }
 
-/// The trees, tables and tiles of `document` that declare Back or Forward,
-/// with the command, on a screen where keys act (MUI-068 MK-06, SC-05).
-fn standard_arrows(document: &Document) -> Vec<(String, StandardCommand)> {
-    if !commands_act(document) {
-        return Vec::new();
-    }
-    let mut arrows = Vec::new();
-    for (widget, declarations) in document.standard_command_marks() {
-        for declared in declarations {
-            if matches!(
-                declared.command,
-                StandardCommand::Back | StandardCommand::Forward
-            ) {
-                arrows.push((widget.clone(), declared.command));
-            }
-        }
-    }
-    arrows
-}
-
 /// The command intent `command` on `target` of `widget`, when `document`
 /// accepts it (MUI-061 IA-03): [`Outcome::Command`], else nothing.
 fn checked_command(
@@ -436,7 +413,6 @@ impl DocumentController {
             held: None,
             key_input: KeyInput::default(),
             bindings: ShortcutBindings::new(document, keys::standard_key),
-            arrows: standard_arrows(document),
             case_pairs: keys::case_pairs(document),
             given: None,
             chosen_in: None,
@@ -566,7 +542,6 @@ impl DocumentController {
                 list.rebase(document);
             }
             self.bindings = ShortcutBindings::new(document, keys::standard_key);
-            self.arrows = standard_arrows(document);
             self.case_pairs = keys::case_pairs(document);
             // A new revision lifts the guard against repeats (IA-15).
             self.given = None;
@@ -1906,8 +1881,12 @@ impl DocumentController {
     /// The standard command `event` gives as the renderer's own key outside
     /// the shortcut vocabulary (SC-05), as [`Self::decode_key`] gives it:
     /// Alt+Left, Back, and Alt+Right, Forward, pressed, with the kitty
-    /// protocol only (MK-14, MK-15), while a tree, table or tiles that
-    /// declares it has the focus; never in a text entry (SC-09).
+    /// protocol only (MK-14, MK-15), on a screen where a tree, table or
+    /// tiles declares it, whichever has the focus (MK-16a,
+    /// [`ShortcutBindings::binds_standard`]); never in a text entry
+    /// (SC-09). Only the focused widget that declares it acts on it
+    /// ([`Self::handle`]); elsewhere it gives nothing, and never reaches a
+    /// tree as Left or Right.
     #[cfg(feature = "crossterm")]
     fn standard_arrow(
         &self,
@@ -1920,13 +1899,11 @@ impl DocumentController {
             _ => return None,
         };
         let alt = event.modifiers == KeyModifiers::ALT && event.kind == KeyEventKind::Press;
-        if !alt || self.key_input != KeyInput::Kitty || self.entry_zone().is_some() {
+        if !alt || self.key_input != KeyInput::Kitty {
             return None;
         }
-        let widget = self.lists[self.list_zone()?].widget();
-        let declares =
-            |(id, declared): &(String, StandardCommand)| id == widget && *declared == command;
-        self.arrows.iter().any(declares).then_some(command)
+        let bound = self.bindings.binds_standard(self.shortcut_focus(), command);
+        bound.then_some(command)
     }
 
     /// The shortcut `event` names when the screen followed binds it and

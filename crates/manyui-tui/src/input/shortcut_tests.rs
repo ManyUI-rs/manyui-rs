@@ -5,8 +5,8 @@
 //! where, and what it draws. The decoder's table is `keys`' tests.
 use super::*;
 use manyui_core::{
-    Align, Choice, Column, DocumentError, ItemAction, ItemCommand, OnScreenError, PrivateView,
-    ShortcutKey, StandardDecl, TableRow,
+    commands_act, Align, Choice, Column, DocumentError, ItemAction, ItemCommand, OnScreenError,
+    PrivateView, ShortcutKey, StandardDecl, TableRow,
 };
 use ratatui::{backend::TestBackend, Terminal};
 
@@ -1447,5 +1447,65 @@ mod decoding {
         c.handle(&doc, DocumentKey::NextZone).unwrap();
         assert_eq!(c.focused_entry(), Some("name"));
         assert_eq!(decode(&c, KeyCode::Left, ALT), None);
+    }
+
+    /// MK-16a, SC-05, SC-09: Alt+Left and Alt+Right are bound for the
+    /// whole screen once a widget declares Back or Forward: on a focused
+    /// tree that does not declare them they decode as Back and Forward and
+    /// give nothing, so the tree never reads them as Left or Right, which
+    /// would collapse or expand a row.
+    #[test]
+    fn alt_arrows_on_an_undeclaring_tree_neither_collapse_nor_go_back() {
+        let row = |id: &str, depth| manyui_core::TreeRow {
+            id: id.into(),
+            depth,
+            expandable: depth == 0,
+            expanded: depth == 0,
+            cells: vec![id.into()],
+        };
+        let places = Widget::Tree {
+            id: "places".into(),
+            columns: vec![Column {
+                header: "Name".into(),
+                align: Align::Start,
+            }],
+            rows: vec![row("home", 0), row("docs", 1)],
+            window: None,
+            ancestors: Vec::new(),
+            focused: Some("home".into()),
+        };
+        let standards = vec![
+            standard(StandardCommand::Back, None),
+            standard(StandardCommand::Forward, None),
+        ];
+        let doc = screen(vec![places, table("files", &["a"]), choice("go")])
+            .with_standard_commands("files", standards)
+            .unwrap();
+        let mut c = DocumentController::new(&doc).with_key_input(KeyInput::Kitty);
+        draw(&mut c, &doc);
+        assert_eq!(c.focused_item(), Some(("places", "home")));
+        for (code, command) in [
+            (KeyCode::Left, StandardCommand::Back),
+            (KeyCode::Right, StandardCommand::Forward),
+        ] {
+            let decoded = decode(&c, code, ALT);
+            assert_eq!(decoded, Some(DocumentKey::Standard(command)));
+            let outcome = c.handle(&doc, decoded.unwrap()).unwrap();
+            assert_eq!(outcome, Outcome::Continue, "{command:?}");
+            assert_eq!(c.focused_item(), Some(("places", "home")));
+        }
+        // Left alone still collapses the row.
+        assert_eq!(decode(&c, KeyCode::Left, NONE), Some(DocumentKey::Left));
+        let left = c.handle(&doc, DocumentKey::Left).unwrap();
+        let Outcome::Intent(intent) = left else {
+            panic!("{left:?}");
+        };
+        assert_eq!(intent.action, ItemAction::Toggle("home".into()));
+        // On `files`, which declares it, Alt+Left goes back.
+        c.handle(&doc, DocumentKey::NextZone).unwrap();
+        draw(&mut c, &doc);
+        let decoded = decode(&c, KeyCode::Left, ALT).unwrap();
+        let back = c.handle(&doc, decoded).unwrap();
+        assert_eq!(back, files_action(ItemAction::Back));
     }
 }
