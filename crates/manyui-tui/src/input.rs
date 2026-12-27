@@ -72,6 +72,15 @@ pub enum DocumentKey {
     /// key on a screen that declares commands: nothing on a row without
     /// one (CM-06), nor elsewhere. See [`DocumentController::handle`].
     Menu,
+    /// The renderer's own key of a standard command outside the shortcut
+    /// vocabulary (MUI-068 SC-05), as `DocumentController::decode_key`
+    /// gives it with the kitty keyboard protocol only (MK-14, MK-15):
+    /// Alt+Left for [`StandardCommand::Back`] and Alt+Right for
+    /// [`StandardCommand::Forward`], while a tree, table or tiles that
+    /// declares it has the focus. It gives that command's
+    /// [`Outcome::Intent`], held as a shortcut is; see
+    /// [`DocumentController::handle`].
+    Standard(StandardCommand),
 }
 
 /// Result of one key. No outcome executes an intent.
@@ -161,6 +170,11 @@ pub struct DocumentController {
     /// it decodes exactly as before (IA-13).
     action_keys: Vec<Shortcut>,
     widget_keys: Vec<Shortcut>,
+    /// The trees, tables and tiles of the document followed that declare
+    /// Back or Forward, with the command, on a screen where keys act
+    /// (MK-06): where `Self::decode_key` gives Alt+Left and Alt+Right as
+    /// [`DocumentKey::Standard`] with the kitty protocol (SC-05).
+    arrows: Vec<(String, StandardCommand)>,
     /// The letters the document followed binds both alone and with Shift
     /// ([`keys::case_pairs`]), which Caps Lock swaps where Shift is read
     /// from the character's case, so that neither is received there
@@ -282,6 +296,26 @@ fn bound_keys(document: &Document) -> (Vec<Shortcut>, Vec<Shortcut>) {
         }
     }
     (actions, widgets)
+}
+
+/// The trees, tables and tiles of `document` that declare Back or Forward,
+/// with the command, on a screen where keys act (MUI-068 MK-06, SC-05).
+fn standard_arrows(document: &Document) -> Vec<(String, StandardCommand)> {
+    if !keys::keys_allowed(document) {
+        return Vec::new();
+    }
+    let mut arrows = Vec::new();
+    for (widget, declarations) in document.standard_command_marks() {
+        for declared in declarations {
+            if matches!(
+                declared.command,
+                StandardCommand::Back | StandardCommand::Forward
+            ) {
+                arrows.push((widget.clone(), declared.command));
+            }
+        }
+    }
+    arrows
 }
 
 /// Whether the row menu lists the standard command `command`, with its
@@ -415,6 +449,7 @@ impl DocumentController {
             key_input: KeyInput::default(),
             action_keys,
             widget_keys,
+            arrows: standard_arrows(document),
             case_pairs: keys::case_pairs(document),
             given: None,
             chosen_in: None,
@@ -455,15 +490,18 @@ impl DocumentController {
     /// are never received without a keyboard protocol; Shift and Ctrl with a
     /// function key, Delete or Insert only with [`KeyInput::LegacyXterm`];
     /// Ctrl+A, GNU screen's prefix key, never with
-    /// [`KeyInput::LegacyScreen`]. The kitty keyboard protocol, a later
-    /// stage (MK-15), will add an input in which every shortcut of the
-    /// vocabulary is received.
+    /// [`KeyInput::LegacyScreen`]. With the kitty keyboard protocol
+    /// ([`KeyInput::Kitty`], MK-15), every shortcut of the vocabulary is
+    /// received but Ctrl with C, S or Q, Ctrl with Shift on a letter or a
+    /// digit (MK-15b), Shift with a digit and Shift+Insert
+    /// ([`KeyInput::receives`]).
     ///
-    /// The answer also depends on the screen: without a keyboard protocol
-    /// Shift on a letter is read from the character's case, so Caps Lock
-    /// swaps `x` and Shift+X, and on a screen that binds both a letter
-    /// alone and the same letter with Shift, to any actions, item commands
-    /// or standard commands, neither is received. Both stay reachable from
+    /// The answer also depends on the screen: in every mode, the kitty
+    /// protocol's included, a letter alone or with Shift arrives as the
+    /// text it types, so Shift on it is read from the character's case.
+    /// Caps Lock swaps `x` and Shift+X, and on a screen that binds both a
+    /// letter alone and the same letter with Shift, to any actions, item
+    /// commands or standard commands, neither is received. Both stay reachable from
     /// the menu. A screen that binds only one of the two keeps it. For the
     /// same reason Shift with a letter that is alone one of this renderer's
     /// printable scroll keys ([`manyui_core::SCROLL_KEYS`]), Shift+B,
@@ -518,6 +556,7 @@ impl DocumentController {
                 list.rebase(document);
             }
             (self.action_keys, self.widget_keys) = bound_keys(document);
+            self.arrows = standard_arrows(document);
             self.case_pairs = keys::case_pairs(document);
             // A new revision lifts the guard against repeats (IA-15).
             self.given = None;
@@ -818,6 +857,20 @@ impl DocumentController {
     /// shortcut held while edits are in flight is released on the new
     /// revision, which lifts the guard first.
     ///
+    /// The guard stays with the kitty keyboard protocol ([`KeyInput::Kitty`],
+    /// MK-15): its disambiguation mode, the one pushed, reports neither
+    /// repeats nor releases, so a held key's repeats still arrive as
+    /// presses; and a terminal that reports them, with a key event kind of
+    /// repeat, gives none, as `Self::decode_key` drops every repeated
+    /// shortcut (IA-15) and every release.
+    ///
+    /// The renderer's Alt+Left and Alt+Right, received with the kitty
+    /// protocol only ([`DocumentKey::Standard`], SC-05), give Back's and
+    /// Forward's [`Outcome::Intent`] on the focused tree, table or tiles
+    /// that declares the command, as the host's shortcut for it would; they
+    /// are held and guarded as shortcuts are, and never act while a text
+    /// entry has the focus (SC-09).
+    ///
     /// Host guidance: after a shortcut the shortcuts, and after a menu
     /// choice Enter in that zone and the shortcuts, stay held until a new
     /// revision, so a host should answer every [`Outcome::Command`], a
@@ -878,7 +931,10 @@ impl DocumentController {
             self.held = None;
         } else if matches!(
             key,
-            DocumentKey::Activate | DocumentKey::Back | DocumentKey::Shortcut(_)
+            DocumentKey::Activate
+                | DocumentKey::Back
+                | DocumentKey::Shortcut(_)
+                | DocumentKey::Standard(_)
         ) {
             self.held = Some(key);
             return Ok(Outcome::Continue);
@@ -928,13 +984,18 @@ impl DocumentController {
         if key == DocumentKey::Menu {
             return Ok(self.open_menu(document));
         }
-        if let DocumentKey::Shortcut(shortcut) = &key {
+        if matches!(key, DocumentKey::Shortcut(_) | DocumentKey::Standard(_)) {
             // One shortcut outcome per revision (IA-15): crossterm reports
-            // each legacy key as pressed, a held key's repeats included.
+            // each legacy key as pressed, a held key's repeats included,
+            // and so does the kitty protocol's disambiguation mode.
             if self.given.is_some() {
                 return Ok(Outcome::Continue);
             }
-            let outcome = self.shortcut_outcome(document, *shortcut);
+            let outcome = match &key {
+                DocumentKey::Shortcut(shortcut) => self.shortcut_outcome(document, *shortcut),
+                DocumentKey::Standard(command) => self.standard_outcome(document, *command),
+                _ => Outcome::Continue,
+            };
             if outcome != Outcome::Continue {
                 self.given = Some(Given::on(document));
             }
@@ -1003,6 +1064,7 @@ impl DocumentController {
                 | DocumentKey::Back
                 | DocumentKey::Edit(_)
                 | DocumentKey::Shortcut(_)
+                | DocumentKey::Standard(_)
                 | DocumentKey::Menu => return Ok(Outcome::Continue),
             };
             let Zone::List(list) = &mut self.lists[zone] else {
@@ -1052,6 +1114,7 @@ impl DocumentController {
             | DocumentKey::Back
             | DocumentKey::Edit(_)
             | DocumentKey::Shortcut(_)
+            | DocumentKey::Standard(_)
             | DocumentKey::Menu => {}
         }
         Ok(Outcome::Continue)
@@ -1178,6 +1241,35 @@ impl DocumentController {
         }
     }
 
+    /// The renderer's own key of the standard command `command`, Alt+Left
+    /// or Alt+Right (SC-05): Back's or Forward's intent on the focused
+    /// tree, table or tiles that declares it, checked as the host's
+    /// shortcut for it would be; only on a drawn frame, on a screen where
+    /// keys act (MK-06), and never while a text entry has the focus, whose
+    /// keys these are (SC-09).
+    fn standard_outcome(&self, document: &Document, command: StandardCommand) -> Outcome {
+        if !self.drawn || !keys::keys_allowed(document) || self.entry_zone().is_some() {
+            return Outcome::Continue;
+        }
+        let Some(zone) = self.list_zone() else {
+            return Outcome::Continue;
+        };
+        let widget = self.lists[zone].widget();
+        let declared = document
+            .standard_commands(widget)
+            .iter()
+            .any(|declared| declared.command == command);
+        let action = match command {
+            StandardCommand::Back => ItemAction::Back,
+            StandardCommand::Forward => ItemAction::Forward,
+            _ => return Outcome::Continue,
+        };
+        if !declared {
+            return Outcome::Continue;
+        }
+        checked_action(document, widget, action)
+    }
+
     /// The command `command` of `widget` on its focused row or tile, once a
     /// frame has drawn that focus (IA-15, MUI-029): a shortcut never acts on
     /// a row the person has not seen focused. A focus not drawn yet is drawn
@@ -1240,6 +1332,7 @@ impl DocumentController {
             | DocumentKey::SortReverse
             | DocumentKey::Back
             | DocumentKey::Shortcut(_)
+            | DocumentKey::Standard(_)
             | DocumentKey::Menu => return Ok(Outcome::Continue),
         };
         let intent = EntryIntent {
@@ -1314,9 +1407,13 @@ impl DocumentController {
     /// Alt, or on a function key alone, does (IA-14, MK-17); every other
     /// key is the entry's. A screen that binds no shortcut decodes exactly
     /// as before (IA-13). A letter is the character typed, an upper-case one
-    /// Shift with it; Ctrl with I, M, H or J, which arrive as Tab, Enter,
-    /// Backspace and a line feed, is never a shortcut, nor is a modifier
-    /// that the terminal did not report (MK-12).
+    /// Shift with it; without the kitty protocol, Ctrl with I, M, H or J,
+    /// which arrive as Tab, Enter, Backspace and a line feed, is never a
+    /// shortcut, nor is a modifier that the terminal did not report
+    /// (MK-12). With it ([`KeyInput::Kitty`], MK-15), they are, and so is
+    /// Alt with a letter; Alt+Left and Alt+Right give
+    /// [`DocumentKey::Standard`] Back and Forward while a tree, table or
+    /// tiles that declares the command has the focus (SC-05).
     ///
     /// The row menu (MUI-068 CM-03, CM-09, CM-10): F10, Shift+F10 and the
     /// Menu key, pressed, give [`DocumentKey::Menu`] while a tree, table or
@@ -1325,6 +1422,12 @@ impl DocumentController {
     /// Enter, Escape, Tab and Shift+Tab are decoded, and Ctrl+C: a
     /// printable key, a shortcut, and a repeated Enter or Escape give
     /// nothing.
+    ///
+    /// After `KeyboardProtocol::enter`, key events must come through
+    /// `KeyboardProtocol::read_event`, or each first be given to
+    /// `KeyboardProtocol::is_late_answer`: an answer to its query that
+    /// arrives after the wait would otherwise be decoded as Escape and
+    /// printable keys (MK-15b).
     #[cfg(feature = "crossterm")]
     pub fn decode_key(&self, event: &ratatui::crossterm::event::KeyEvent) -> Option<DocumentKey> {
         use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
@@ -1340,6 +1443,9 @@ impl DocumentController {
         }
         if self.opens_menu(event) {
             return Some(DocumentKey::Menu);
+        }
+        if let Some(command) = self.standard_arrow(event) {
+            return Some(DocumentKey::Standard(command));
         }
         if let Some(shortcut) = self.bound_shortcut(event) {
             return Some(DocumentKey::Shortcut(shortcut));
@@ -1378,6 +1484,32 @@ impl DocumentController {
         let modifiers = (event.modifiers - KeyModifiers::SHIFT).is_empty();
         let pressed = event.kind == KeyEventKind::Press;
         key && modifiers && pressed && self.menus && self.list_zone().is_some()
+    }
+
+    /// The standard command `event` gives as the renderer's own key outside
+    /// the shortcut vocabulary (SC-05), as [`Self::decode_key`] gives it:
+    /// Alt+Left, Back, and Alt+Right, Forward, pressed, with the kitty
+    /// protocol only (MK-14, MK-15), while a tree, table or tiles that
+    /// declares it has the focus; never in a text entry (SC-09).
+    #[cfg(feature = "crossterm")]
+    fn standard_arrow(
+        &self,
+        event: &ratatui::crossterm::event::KeyEvent,
+    ) -> Option<StandardCommand> {
+        use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+        let command = match event.code {
+            KeyCode::Left => StandardCommand::Back,
+            KeyCode::Right => StandardCommand::Forward,
+            _ => return None,
+        };
+        let alt = event.modifiers == KeyModifiers::ALT && event.kind == KeyEventKind::Press;
+        if !alt || self.key_input != KeyInput::Kitty || self.entry_zone().is_some() {
+            return None;
+        }
+        let widget = self.lists[self.list_zone()?].widget();
+        let declares =
+            |(id, declared): &(String, StandardCommand)| id == widget && *declared == command;
+        self.arrows.iter().any(declares).then_some(command)
     }
 
     /// The shortcut `event` names when the screen followed binds it and

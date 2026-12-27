@@ -13,9 +13,17 @@ use ratatui::{backend::Backend, CompletedFrame, Frame, Terminal};
 /// console has no alternate screen, and a serial or remote terminal keeps its
 /// own scrollback of whatever was drawn. Memory that held the drawn cells is
 /// overwritten, not zeroized.
+///
+/// With the `crossterm` feature, it pops the kitty keyboard protocol's mode
+/// while it lives, if `KeyboardProtocol` pushed it, and pushes it again
+/// when dropped or finished (MUI-068 MK-15): a private view takes no
+/// shortcut (MK-04), and its keys arrive as legacy ones.
 pub struct PrivateTerminal<'a, B: Backend> {
     terminal: &'a mut Terminal<B>,
     cleared: bool,
+    /// Whether the kitty protocol's mode was popped for this view.
+    #[cfg(feature = "crossterm")]
+    keys_paused: bool,
 }
 
 impl<'a, B: Backend> PrivateTerminal<'a, B> {
@@ -23,6 +31,8 @@ impl<'a, B: Backend> PrivateTerminal<'a, B> {
         Self {
             terminal,
             cleared: false,
+            #[cfg(feature = "crossterm")]
+            keys_paused: crate::kitty::pause_for_private(),
         }
     }
 
@@ -48,6 +58,11 @@ impl<B: Backend> Drop for PrivateTerminal<'_, B> {
             // Nothing better can be done with an error while dropping.
             let _ = self.terminal.clear();
         }
+        // After the clear, so that the next screen has the mode again;
+        // never while unwinding, once the panic hook has restored the
+        // terminal.
+        #[cfg(feature = "crossterm")]
+        crate::kitty::resume_after_private(self.keys_paused && !std::thread::panicking());
     }
 }
 
