@@ -21,7 +21,7 @@
 //! and Undo, Ctrl+X, Ctrl+V, Ctrl+A and Ctrl+Z (SC-05), and every
 //! Ctrl+letter shortcut of a host, need it.
 use manyui_core::{
-    bare_shortcut_refused, Document, Shortcut, ShortcutKey, StandardCommand, Widget,
+    bare_shortcut_refused, commands_act, Document, Shortcut, ShortcutKey, StandardCommand,
 };
 
 /// What the terminal's keyboard input tells apart, which decides the
@@ -283,39 +283,6 @@ pub(crate) fn standard_key(command: StandardCommand) -> Option<Shortcut> {
     Some(Shortcut::new(ShortcutKey::Letter(letter)).with_primary())
 }
 
-/// Whether any shortcut may act on `document` (MUI-068 MK-06): never on a
-/// screen holding a secret entry, nor on a private view's, which holds a
-/// slot, whatever it declares. The core already refuses shortcuts and
-/// commands on both (MK-04, MK-05, MK-05a); this is defence in depth.
-pub(crate) fn keys_allowed(document: &Document) -> bool {
-    let private = holds(document, |widget| matches!(widget, Widget::Slot { .. }));
-    !document.has_secret_entry() && !private
-}
-
-/// Whether the body or the footer of `document` holds a widget for which
-/// `test` is true, at any depth.
-fn holds(document: &Document, test: impl Fn(&Widget) -> bool) -> bool {
-    let mut pending: Vec<&Widget> = vec![document.root()];
-    pending.extend(document.footer());
-    while let Some(widget) = pending.pop() {
-        if test(widget) {
-            return true;
-        }
-        if let Widget::Group { children, .. } = widget {
-            pending.extend(children);
-        }
-    }
-    false
-}
-
-/// Whether `shortcut` is a letter or digit alone, or with Shift (MUI-061
-/// IA-13), which the six conditions of IA-13 govern.
-pub(crate) fn bare(shortcut: &Shortcut) -> bool {
-    !shortcut.primary
-        && !shortcut.alt
-        && matches!(shortcut.key, ShortcutKey::Letter(_) | ShortcutKey::Digit(_))
-}
-
 /// The letter of `shortcut` when it is a letter alone or with Shift, without
 /// Primary or Alt: the keys whose Shift Caps Lock swaps (MK-12).
 fn plain_letter(shortcut: &Shortcut) -> Option<char> {
@@ -373,35 +340,33 @@ pub(crate) fn case_swapped(input: KeyInput, pairs: &[char], shortcut: &Shortcut)
     input.shift_from_case() && (scrolls || pairs.contains(&letter))
 }
 
-/// Whether the shortcut `shortcut`, declared by `document`, acts there with
-/// `input`, and so whether its hint is shown (MUI-068 MK-12, IA-16): never
-/// a letter that the screen also binds with the other case
-/// ([`case_pairs`]) where Caps Lock swaps them.
-pub(crate) fn acts(input: KeyInput, document: &Document, shortcut: &Shortcut) -> bool {
+/// Whether `input` receives the shortcut `shortcut`, declared by
+/// `document` (MUI-068 MK-12): [`KeyInput::receives`], and never a letter
+/// that the screen also binds with the other case ([`case_pairs`]) where
+/// Caps Lock swaps them. The renderer's part of [`acts`]; what the
+/// document allows is the core's ([`manyui_core::route_shortcut`]).
+pub(crate) fn received(input: KeyInput, document: &Document, shortcut: &Shortcut) -> bool {
     // The pairs are looked for only for a letter alone or with Shift.
     let swapped =
         plain_letter(shortcut).is_some() && case_swapped(input, &case_pairs(document), shortcut);
-    keys_allowed(document)
-        && input.receives(shortcut)
-        && !swapped
-        && !bare_shortcut_refused(document, shortcut)
+    input.receives(shortcut) && !swapped
 }
 
-/// Whether `shortcut` acts while a text entry has the focus (MUI-061
-/// IA-14, MUI-068 MK-17): one with Primary or Alt, or a function key alone.
-/// Delete, Insert, letters and digits alone, and every other key, are the
-/// entry's. `manyui-tui` sees no input method's composition, which the
-/// terminal does.
-pub(crate) fn acts_in_entry(shortcut: &Shortcut) -> bool {
-    shortcut.primary
-        || shortcut.alt
-        || (matches!(shortcut.key, ShortcutKey::F(_)) && !shortcut.shift)
+/// Whether the shortcut `shortcut`, declared by `document`, acts there with
+/// `input`, and so whether its hint is shown (MUI-068 MK-06, MK-12,
+/// IA-13, IA-16): on a screen where commands act ([`commands_act`]),
+/// [`received`], and not refused alone on literal or untrusted text
+/// ([`bare_shortcut_refused`]).
+pub(crate) fn acts(input: KeyInput, document: &Document, shortcut: &Shortcut) -> bool {
+    commands_act(document)
+        && received(input, document, shortcut)
+        && !bare_shortcut_refused(document, shortcut)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use manyui_core::Labels;
+    use manyui_core::{acts_in_entry, Labels};
 
     fn letter(letter: char) -> Shortcut {
         Shortcut::new(ShortcutKey::Letter(letter))
