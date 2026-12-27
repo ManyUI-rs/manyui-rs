@@ -735,7 +735,15 @@ impl DocumentController {
         drawn: &Drawn,
     ) -> Result<(), RenderError> {
         if let Some(open) = &mut self.menu {
-            menu::draw(frame, area, document, presentation, self.key_input, open, drawn)?;
+            menu::draw(
+                frame,
+                area,
+                document,
+                presentation,
+                self.key_input,
+                open,
+                drawn,
+            )?;
             // The focused entry is drawn: Enter may choose it (CM-10).
             open.drawn = open.focused;
         } else if self.menu_closed {

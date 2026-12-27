@@ -206,7 +206,9 @@ fn the_menu_lists_the_rows_commands_in_order() {
     let doc = files();
     let c = &mut opened(&doc);
     let text = draw(c, &doc);
-    let order = ["> Copy", "Paste", "RENAME", "OPEN", "SHARE", "TRASH", "PURGE"];
+    let order = [
+        "> Copy", "Paste", "RENAME", "OPEN", "SHARE", "TRASH", "PURGE",
+    ];
     let lines = order.map(|needle| line_of(&text, needle));
     assert!(lines.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
     // Back is no entry (SC-11).
@@ -405,9 +407,7 @@ fn without_revisions_another_document_drawn_re_arms_enter() {
     let repeated = key(&mut c, &doc, DocumentKey::Activate);
     assert_eq!(repeated, Outcome::Continue);
     let commands = vec![command_on("rename", Some(f(2)))];
-    let after = plain_files()
-        .with_item_commands("files", commands)
-        .unwrap();
+    let after = plain_files().with_item_commands("files", commands).unwrap();
     draw(&mut c, &after);
     let activated = key(&mut c, &after, DocumentKey::Activate);
     assert_eq!(activated, activates("a", None));
@@ -458,9 +458,7 @@ fn a_shift_scroll_letter_has_no_hint_in_the_menu() {
         command_on("back", Some(letter('b').with_shift())),
         command_on("refresh", Some(letter('r').with_shift())),
     ];
-    let doc = plain_files()
-        .with_item_commands("files", commands)
-        .unwrap();
+    let doc = plain_files().with_item_commands("files", commands).unwrap();
     for input in [KeyInput::Legacy, KeyInput::LegacyXterm] {
         let mut c = opened(&doc);
         c.set_key_input(input);
@@ -489,7 +487,11 @@ fn a_disabled_entry_is_never_chosen() {
     let mut c = opened(&doc);
     let text = draw(&mut c, &doc);
     assert!(text.contains("  SHARE [unavailable]"), "{text}");
-    for k in [DocumentKey::Next, DocumentKey::Bottom, DocumentKey::Activate] {
+    for k in [
+        DocumentKey::Next,
+        DocumentKey::Bottom,
+        DocumentKey::Activate,
+    ] {
         assert_eq!(key(&mut c, &doc, k), Outcome::Continue);
     }
     assert_eq!(c.menu_target(), Some(("files", "a")));
@@ -610,9 +612,7 @@ fn a_tall_menu_is_paged_and_a_small_area_is_safe() {
     let commands = (0..20)
         .map(|index| command_on(&format!("c{index:02}"), None))
         .collect();
-    let doc = plain_files()
-        .with_item_commands("files", commands)
-        .unwrap();
+    let doc = plain_files().with_item_commands("files", commands).unwrap();
     let mut c = opened(&doc);
     let text = draw_in(&mut c, &doc, 60, 12).unwrap();
     assert!(text.contains("> C00") && !text.contains("C19"), "{text}");
