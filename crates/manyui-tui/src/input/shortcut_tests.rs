@@ -962,16 +962,17 @@ fn the_receivable_table_by_mode() {
         (ctrl('a'), [true, false, true, true]),
         (ctrl('i'), kitty),
         (ctrl('m'), kitty),
-        (ctrl('r').with_shift(), kitty),
         (letter('r').with_alt(), kitty),
         (ctrl_shift_f5, kitty),
         (DELETE.with_shift(), [false, false, true, true]),
         (letter('r').with_shift(), [true; 4]),
-        // Never: Interrupt, XOFF, the emulator's tab key, the terminal's
-        // paste, and Shift+B, which Caps Lock sends for `b` (MK-12).
+        // Never: Interrupt, XOFF, Ctrl with Shift on a letter, which an
+        // emulator may keep (MK-15b), the terminal's paste, and Shift+B,
+        // which Caps Lock sends for `b` (MK-12).
         (ctrl('c'), [false; 4]),
         (ctrl('s'), [false; 4]),
         (ctrl('t').with_shift(), [false; 4]),
+        (ctrl('r').with_shift(), [false; 4]),
         (INSERT.with_shift(), [false; 4]),
         (letter('b').with_shift(), [false; 4]),
     ] {
@@ -1370,10 +1371,11 @@ mod decoding {
         }
     }
 
-    /// MK-12, MK-15: with the kitty protocol, Ctrl with I, M, H and J, Alt
-    /// with a letter and Ctrl with Shift decode as the shortcuts they are,
-    /// while Tab, Enter and Backspace stay those keys; never on a repeat or
-    /// a release, and never in a legacy mode.
+    /// MK-12, MK-15, MK-15b: with the kitty protocol, Ctrl with I, M, H and
+    /// J, Alt with a letter and Ctrl with Shift on a function key decode as
+    /// the shortcuts they are, while Tab, Enter and Backspace stay those
+    /// keys; Ctrl with Shift on a letter does not; never on a repeat or a
+    /// release, and never in a legacy mode.
     #[test]
     fn kitty_decodes_alt_letters_and_ctrl_i_m_h_j() {
         let commands = vec![
@@ -1382,6 +1384,7 @@ mod decoding {
             bound("hide", ctrl('h')),
             bound("jump", ctrl('j')),
             bound("redo", ctrl('r').with_shift()),
+            bound("refresh", f(5).with_primary().with_shift()),
         ];
         let doc = screen(vec![table("files", &["a"]), choice("next")])
             .with_item_commands("files", commands)
@@ -1403,8 +1406,9 @@ mod decoding {
         assert_eq!(backspace, Some(DocumentKey::Back));
         let alt_n = decode(&c, KeyCode::Char('n'), ALT);
         assert_eq!(alt_n, shortcut(letter('n').with_alt()));
-        let redo = decode(&c, KeyCode::Char('r'), CONTROL | SHIFT);
-        assert_eq!(redo, shortcut(ctrl('r').with_shift()));
+        let refresh = decode(&c, KeyCode::F(5), CONTROL | SHIFT);
+        assert_eq!(refresh, shortcut(f(5).with_primary().with_shift()));
+        assert_eq!(decode(&c, KeyCode::Char('r'), CONTROL | SHIFT), None);
         for kind in [KeyEventKind::Repeat, KeyEventKind::Release] {
             let mut event = KeyEvent::new(KeyCode::Char('n'), ALT);
             event.kind = kind;

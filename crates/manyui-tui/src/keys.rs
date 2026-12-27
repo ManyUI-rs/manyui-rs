@@ -52,13 +52,12 @@ pub enum KeyInput {
     LegacyXterm,
     /// The kitty keyboard protocol's disambiguation mode (MUI-068 MK-15),
     /// pushed once the terminal has answered its query
-    /// (`KeyboardProtocol::enter`, MK-15a), never from `TERM`: a
-    /// key with Ctrl or Alt, Escape, and the function keys, Delete and
-    /// Insert with any modifier arrive as escape codes of their own, so Alt
-    /// with a letter, Ctrl with I, M, H and J, Ctrl with Shift and Ctrl with
-    /// a digit are told apart. A key that types text, a letter alone or
-    /// with Shift, still arrives as that text (see
-    /// [`Self::shift_from_case`]).
+    /// (`KeyboardProtocol::enter`, MK-15a), never from `TERM`: a key with
+    /// Ctrl or Alt, Escape, and the function keys, Delete and Insert with
+    /// any modifier arrive as escape codes of their own, so Alt with a
+    /// letter, Ctrl with I, M, H and J and Ctrl with a digit are told apart.
+    /// A key that types text, a letter alone or with Shift, still arrives
+    /// as that text (see [`Self::shift_from_case`]).
     Kitty,
 }
 
@@ -111,10 +110,13 @@ impl KeyInput {
     ///
     /// - Ctrl+C, Interrupt (SC-07), and Ctrl+S and Ctrl+Q, never received by
     ///   `manyui-tui` (MK-12);
-    /// - Ctrl+Shift with T, N, W and F, which terminal emulators keep for
-    ///   their tabs, windows and search (MK-12);
+    /// - Ctrl with Shift on a letter or a digit (MK-15b): terminal emulators
+    ///   keep, or let the person bind, more of these keys than those MK-12
+    ///   names, such as T, N, W and F, and an unknowable set counts as not
+    ///   received; Ctrl with Shift on a function key, Delete or Insert is;
     /// - Shift with a digit, which types another character, sent as text;
-    /// - Shift+Insert, which the terminal takes for its own paste (MK-10a).
+    /// - Shift+Insert, and Alt+Shift+Insert, which the terminal takes for its
+    ///   own paste (MK-10a).
     ///
     /// This assumes raw mode, with `ISIG` and `IEXTEN` off, as crossterm's
     /// `enable_raw_mode` sets it: outside it Ctrl+C sends SIGINT, Ctrl+Z
@@ -200,17 +202,17 @@ fn kitty_receives(shortcut: &Shortcut) -> bool {
     } = *shortcut;
     match key {
         ShortcutKey::Letter(letter) if letter.is_ascii_lowercase() => {
-            // Interrupt, XOFF and XON (SC-07, MK-12), and the terminal
-            // emulator's own keys (MK-12).
-            let never = matches!(letter, 'c' | 's' | 'q');
-            let emulator = shift && matches!(letter, 't' | 'n' | 'w' | 'f');
-            !primary || !(never || emulator)
+            // Interrupt, XOFF and XON (SC-07, MK-12), and Ctrl with Shift,
+            // which terminal emulators keep or let the person bind (MK-15b).
+            !primary || !(shift || matches!(letter, 'c' | 's' | 'q'))
         }
-        // With Shift alone a digit types another character.
-        ShortcutKey::Digit(digit) => digit <= 9 && (!shift || primary || alt),
+        // With Shift alone a digit types another character, and Ctrl with
+        // Shift is the emulator's (MK-15b).
+        ShortcutKey::Digit(digit) => digit <= 9 && (!shift || (alt && !primary)),
         ShortcutKey::F(number) => (1..=12).contains(&number),
         ShortcutKey::Delete => true,
-        ShortcutKey::Insert => !shift,
+        // Shift+Insert is the terminal's paste (MK-10a).
+        ShortcutKey::Insert => !shift || primary,
         _ => false,
     }
 }
@@ -558,10 +560,11 @@ mod tests {
         assert!(!screen.receives(&f2));
     }
 
-    /// MK-15: with the kitty protocol, every shortcut of the vocabulary is
-    /// received, every legacy mode's included, but Ctrl+C, Ctrl+S and
-    /// Ctrl+Q, the emulator's Ctrl+Shift keys, Shift with a digit and
-    /// Shift+Insert; and Shift on a letter is still read from its case.
+    /// MK-15, MK-15b: with the kitty protocol, every shortcut of the
+    /// vocabulary is received, every legacy mode's included, but Ctrl+C,
+    /// Ctrl+S and Ctrl+Q, Ctrl with Shift on a letter or a digit, Shift with
+    /// a digit and Shift+Insert; and Shift on a letter is still read from
+    /// its case.
     #[test]
     fn the_kitty_table() {
         let f = |number| Shortcut::new(ShortcutKey::F(number));
@@ -575,15 +578,15 @@ mod tests {
             ctrl('m'),
             ctrl('h'),
             ctrl('j'),
-            ctrl('r').with_shift(),
-            ctrl('h').with_shift(),
             letter('r').with_alt(),
             letter('r').with_alt().with_shift(),
             digit(1).with_primary(),
-            digit(1).with_primary().with_shift(),
             digit(1).with_alt(),
+            digit(1).with_alt().with_shift(),
+            // Ctrl with Shift, on a function key, Delete or Insert (MK-15b).
             f(5).with_primary().with_shift(),
             delete.with_shift().with_primary(),
+            insert.with_shift().with_primary(),
         ];
         for shortcut in received {
             assert!(kitty.receives(&shortcut), "{shortcut:?}");
@@ -592,13 +595,15 @@ mod tests {
             ctrl('c'),
             ctrl('s'),
             ctrl('q'),
+            // Ctrl with Shift on a letter or a digit (MK-15b).
             ctrl('t').with_shift(),
             ctrl('n').with_shift(),
-            ctrl('w').with_shift(),
-            ctrl('f').with_shift(),
+            ctrl('r').with_shift(),
+            ctrl('h').with_shift(),
+            digit(1).with_primary().with_shift(),
             digit(1).with_shift(),
             insert.with_shift(),
-            insert.with_shift().with_primary(),
+            insert.with_shift().with_alt(),
             f(13),
             f(0),
         ];

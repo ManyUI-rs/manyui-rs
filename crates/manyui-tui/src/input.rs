@@ -492,8 +492,9 @@ impl DocumentController {
     /// Ctrl+A, GNU screen's prefix key, never with
     /// [`KeyInput::LegacyScreen`]. With the kitty keyboard protocol
     /// ([`KeyInput::Kitty`], MK-15), every shortcut of the vocabulary is
-    /// received but Ctrl with C, S or Q, Ctrl+Shift with T, N, W or F, Shift
-    /// with a digit and Shift+Insert ([`KeyInput::receives`]).
+    /// received but Ctrl with C, S or Q, Ctrl with Shift on a letter or a
+    /// digit (MK-15b), Shift with a digit and Shift+Insert
+    /// ([`KeyInput::receives`]).
     ///
     /// The answer also depends on the screen: in every mode, the kitty
     /// protocol's included, a letter alone or with Shift arrives as the
