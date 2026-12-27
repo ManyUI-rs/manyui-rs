@@ -1,0 +1,259 @@
+// SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+// SPDX-License-Identifier: MIT
+
+//! What a shortcut gives on the document shown (MUI-068 MK-02, MK-06,
+//! MK-17, SC-03 to SC-10, MUI-061 IA-10 to IA-14): the action, item
+//! command or standard command it names, looked for in one order and
+//! checked against that document. Every renderer that routes shortcuts
+//! takes it from here, so that two renderers cannot give different
+//! intents for one key on one screen.
+//!
+//! Nothing here decodes a key or knows of a frame. What stays a
+//! renderer's: which keys it receives (MK-12), Caps Lock's pairs where it
+//! reads Shift from a letter's case, and the keys it gives the standard
+//! commands on its platform (SC-05), passed as `standard_key`; Interrupt
+//! where SC-07 keeps Ctrl+C, checked before any shortcut; the frame
+//! presented, since a shortcut acts only once a frame of the revision
+//! followed is presented, and on a row or tile only once a frame drew it
+//! focused ([`ShortcutRoute::item`], IA-15, CM-05); one outcome per
+//! revision (IA-15); and holding a shortcut while edits are in flight
+//! (MK-03).
+use crate::command::bare;
+use crate::{
+    bare_shortcut_refused, commands_act, CommandIntent, CommandName, CommandTarget, Document,
+    Interaction, ItemAction, ItemIntent, Select, Shortcut, ShortcutKey, StandardCommand,
+};
+
+/// Where the focus is when a shortcut arrives, as the renderer has it
+/// ([`route_shortcut`]).
+///
+/// More places may come: match with a wildcard arm.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ShortcutFocus<'a> {
+    /// Neither a tree, table or tiles nor a text entry: a choice, a
+    /// button, or nothing. Only an action's shortcut acts.
+    Elsewhere,
+    /// A text entry: only an action's shortcut acts, and only one that
+    /// [`acts_in_entry`] (IA-14, MK-17).
+    Entry,
+    /// The tree, table or tiles `widget`, on its focused row or selected
+    /// tile `item`, `None` when it has none. An action's shortcut acts,
+    /// then the widget's item commands and standard commands.
+    Collection {
+        widget: &'a str,
+        item: Option<&'a str>,
+    },
+}
+
+/// What a shortcut gives ([`route_shortcut`]), checked against the
+/// document shown. A renderer gives it as its own outcome, under its
+/// guards; the application checks it again and decides.
+///
+/// More routes may come (MUI-069): match with a wildcard arm.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShortcutRoute {
+    /// The action whose shortcut it is (MUI-051): the selection of the
+    /// choice it names, `choice_id`, as activating that choice gives,
+    /// checked as a selection is: an enabled choice of the screen (MK-02).
+    /// It names the choice, never the focused one, so that a focus moved
+    /// since cannot change what it selects.
+    Activate(Select),
+    /// An item command, or Copy or Cut, on the focused row or tile, or
+    /// Paste or Undo on the widget (SC-03), checked with
+    /// [`Document::check_command_intent`]: declared, enabled, and for a
+    /// row one that the revision holds and the command applies to (IA-02).
+    Command(CommandIntent),
+    /// Back or Forward as [`ItemAction::Back`] or [`ItemAction::Forward`]
+    /// on the widget (SC-03), checked with [`Document::check_item_intent`].
+    Intent(ItemIntent),
+}
+
+impl ShortcutRoute {
+    /// The row or tile it acts on, `(widget, item)`: that of a command on
+    /// an item. A renderer gives such a route only once a frame it
+    /// presented drew that item focused (IA-15, MUI-029); otherwise it
+    /// shows the item, and the next press acts (CM-05), as for Enter.
+    pub fn item(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Command(CommandIntent {
+                widget,
+                target: CommandTarget::Item(item),
+                ..
+            }) => Some((widget.as_str(), item.as_str())),
+            _ => None,
+        }
+    }
+}
+
+/// What `shortcut` gives on `document`, the one shown, with the focus at
+/// `focus` (MUI-068 MK-02, SC-03 to SC-10, MUI-061 IA-10 to IA-14), looked
+/// for in this order:
+///
+/// 1. the action whose shortcut it is, wherever the focus is:
+///    [`ShortcutRoute::Activate`], when its choice is enabled;
+/// 2. on a tree, table or tiles, the item command of that widget whose
+///    shortcut it is: [`ShortcutRoute::Command`] on the focused row or
+///    tile;
+/// 3. then the standard command that widget declares with this key, its
+///    host's shortcut or the renderer's own, `standard_key` giving it by
+///    platform (SC-05): Copy and Cut on the focused row or tile, Paste and
+///    Undo on the widget, as [`ShortcutRoute::Command`], and Back and
+///    Forward as [`ShortcutRoute::Intent`].
+///
+/// Shortcuts are unique on a screen (IA-12), so at most one of these is
+/// bound; the first found decides, and a route it refuses, such as a
+/// disabled action or command, gives `None` rather than the next one.
+///
+/// `None` as well:
+///
+/// - on a screen where no command acts ([`commands_act`]): one holding a
+///   secret entry or a slot (MK-06);
+/// - for a letter or digit alone, or with Shift, that
+///   [`bare_shortcut_refused`] refuses on `document` (IA-13, condition 3);
+/// - in a text entry, for a key that does not [`acts_in_entry`] (IA-14,
+///   MK-17), and for anything but an action: an item or a standard command
+///   needs the focus on its widget;
+/// - for a letter or digit alone, or with Shift, bound to a standard
+///   command that the row menu does not list (IA-13, condition 4): it acts
+///   only beside its drawn hint, which the row menu draws for item
+///   commands, Copy, Cut and Paste (SC-11);
+/// - for a command on an item when `focus` has none, or names one that
+///   the widget does not hold, such as a stale focus;
+/// - for Select all, whose selection change MUI-069 brings (SC-01).
+///
+/// Every route is checked against `document`. Which keys arrive, and
+/// whether the frame presented allows one to act, are the renderer's: see
+/// the module's documentation, and [`ShortcutRoute::item`].
+pub fn route_shortcut(
+    document: &Document,
+    focus: ShortcutFocus<'_>,
+    shortcut: &Shortcut,
+    standard_key: impl Fn(StandardCommand) -> Option<Shortcut>,
+) -> Option<ShortcutRoute> {
+    if !commands_act(document) || bare_shortcut_refused(document, shortcut) {
+        return None;
+    }
+    if matches!(focus, ShortcutFocus::Entry) && !acts_in_entry(shortcut) {
+        return None;
+    }
+    let shortcut = *shortcut;
+    let action = document
+        .shortcuts()
+        .iter()
+        .find(|(_, bound)| *bound == shortcut);
+    if let Some((choice, _)) = action {
+        return activate(document, choice);
+    }
+    let ShortcutFocus::Collection { widget, item } = focus else {
+        return None;
+    };
+    let command = document
+        .item_commands(widget)
+        .iter()
+        .find(|command| command.shortcut == Some(shortcut));
+    if let Some(command) = command {
+        let name = CommandName::Host(command.id.clone());
+        return on_item(document, widget, item, name);
+    }
+    let declared = document
+        .standard_commands(widget)
+        .iter()
+        .find(|declared| {
+            declared.shortcut == Some(shortcut) || standard_key(declared.command) == Some(shortcut)
+        })
+        .map(|declared| declared.command);
+    // IA-13, condition 4: a letter or digit alone acts only beside its
+    // drawn hint. The row menu draws those of item commands, Copy, Cut
+    // and Paste (CM-15), not of the other standard commands.
+    if bare(&shortcut) && !declared.is_some_and(StandardCommand::in_row_menu) {
+        return None;
+    }
+    match declared? {
+        command @ (StandardCommand::Copy | StandardCommand::Cut) => {
+            on_item(document, widget, item, CommandName::Standard(command))
+        }
+        command @ (StandardCommand::Paste | StandardCommand::Undo) => {
+            let name = CommandName::Standard(command);
+            checked_command(document, widget, CommandTarget::Widget, name)
+        }
+        StandardCommand::Back => checked_action(document, widget, ItemAction::Back),
+        StandardCommand::Forward => checked_action(document, widget, ItemAction::Forward),
+        // Select all gives MUI-069's selection change, which does not
+        // exist yet; the core refuses to declare it until then (SC-01).
+        StandardCommand::SelectAll => None,
+    }
+}
+
+/// Whether `shortcut` acts while a text entry has the focus (MUI-061
+/// IA-14, MUI-068 MK-17): one with Primary or Alt, or a function key
+/// alone. Delete, Insert, letters and digits alone, a function key with
+/// Shift alone, and every other key, are the entry's. A renderer also
+/// gives none while an input method composes (MK-17), which only it
+/// knows.
+pub fn acts_in_entry(shortcut: &Shortcut) -> bool {
+    shortcut.primary
+        || shortcut.alt
+        || (matches!(shortcut.key, ShortcutKey::F(_)) && !shortcut.shift)
+}
+
+/// The selection of the action `choice` (MUI-051), as activating it gives,
+/// checked as a selection is: an enabled choice of `document` (MK-02).
+fn activate(document: &Document, choice: &str) -> Option<ShortcutRoute> {
+    let screen = document.choice_screen();
+    let event = Select {
+        screen_id: screen.id.clone(),
+        choice_id: choice.to_owned(),
+    };
+    let mut interaction = Interaction::new(screen).ok()?;
+    interaction.select(&event).ok()?;
+    Some(ShortcutRoute::Activate(event))
+}
+
+/// The command `command` of `widget` on the focused `item`, checked; `None`
+/// without one.
+fn on_item(
+    document: &Document,
+    widget: &str,
+    item: Option<&str>,
+    command: CommandName,
+) -> Option<ShortcutRoute> {
+    let target = CommandTarget::Item(item?.to_owned());
+    checked_command(document, widget, target, command)
+}
+
+/// The command intent `command` on `target` of `widget`, when `document`
+/// accepts it (MUI-061 IA-03).
+fn checked_command(
+    document: &Document,
+    widget: &str,
+    target: CommandTarget,
+    command: CommandName,
+) -> Option<ShortcutRoute> {
+    let intent = CommandIntent {
+        screen_id: document.screen_id().to_owned(),
+        revision: document.revision(),
+        widget: widget.to_owned(),
+        target,
+        command,
+    };
+    document.check_command_intent(&intent).ok()?;
+    Some(ShortcutRoute::Command(intent))
+}
+
+/// The item intent `action` of `widget`, when `document` accepts it: the
+/// standard commands Back and Forward (MUI-068 SC-03).
+fn checked_action(document: &Document, widget: &str, action: ItemAction) -> Option<ShortcutRoute> {
+    let intent = ItemIntent {
+        screen_id: document.screen_id().to_owned(),
+        revision: document.revision(),
+        widget: widget.to_owned(),
+        action,
+    };
+    document.check_item_intent(&intent).ok()?;
+    Some(ShortcutRoute::Intent(intent))
+}
+
+#[cfg(test)]
+mod tests;

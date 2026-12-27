@@ -86,6 +86,16 @@ impl Shortcut {
         self.alt = true;
         self
     }
+
+    /// Whether this is a letter or digit alone, or with Shift, without
+    /// Primary or Alt (MUI-061 IA-13): a key that acts only beside its
+    /// drawn hint (condition 4, [`crate::route_shortcut`]), never on a
+    /// screen holding literal or untrusted text
+    /// ([`crate::bare_shortcut_refused`]), and never on a destructive
+    /// command ([`ShortcutProblem::BareDestructive`]).
+    pub fn is_bare(&self) -> bool {
+        bare(self)
+    }
 }
 
 /// The key of a [`Shortcut`] (MUI-068 MK-07).
