@@ -315,8 +315,17 @@ pub(crate) fn private_view_closed() {
     private(|state| {
         // Never below zero: a wrapped count would come back to zero while
         // a view is shown.
+        // A compare-exchange loop rather than `fetch_update`, which newer
+        // toolchains deprecate and the minimum supported Rust lacks a
+        // replacement for.
         let views = &state.views;
-        let _ = views.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        let mut current = views.load(Ordering::SeqCst);
+        while let Some(next) = current.checked_sub(1) {
+            match views.compare_exchange(current, next, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => break,
+                Err(actual) => current = actual,
+            }
+        }
     });
 }
 
