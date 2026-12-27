@@ -130,6 +130,16 @@ pub enum StandardCommand {
     Forward,
 }
 
+impl StandardCommand {
+    /// Whether a row menu lists this command, with its hint: Copy, Cut and
+    /// Paste (MUI-068 SC-11). Select all, Undo, Back and Forward are not
+    /// row entries; a host that declares them also offers them as actions
+    /// or commands.
+    pub const fn in_row_menu(self) -> bool {
+        matches!(self, Self::Copy | Self::Cut | Self::Paste)
+    }
+}
+
 /// A standard command a widget supports (MUI-068 SC-01), declared with
 /// [`Document::with_standard_commands`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
