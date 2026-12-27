@@ -1422,6 +1422,12 @@ impl DocumentController {
     /// Enter, Escape, Tab and Shift+Tab are decoded, and Ctrl+C: a
     /// printable key, a shortcut, and a repeated Enter or Escape give
     /// nothing.
+    ///
+    /// After `KeyboardProtocol::enter`, key events must come through
+    /// `KeyboardProtocol::read_event`, or each first be given to
+    /// `KeyboardProtocol::is_late_answer`: an answer to its query that
+    /// arrives after the wait would otherwise be decoded as Escape and
+    /// printable keys (MK-15b).
     #[cfg(feature = "crossterm")]
     pub fn decode_key(&self, event: &ratatui::crossterm::event::KeyEvent) -> Option<DocumentKey> {
         use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};

@@ -16,10 +16,20 @@
 //! again, so that its rest never arrives as keys. An answer that arrives
 //! later still is read by crossterm, which parses it whole as a reply that
 //! its `read` and `poll` never return, except in two cases that
-//! [`KeyboardProtocol::is_late_answer`] recognises and drops (MK-15b). A
-//! terminal that answers neither query is not asked again, on resume or
-//! after a private view. A key pressed during the query, before any frame
-//! is drawn, is lost.
+//! [`KeyboardProtocol::is_late_answer`] recognises and drops (MK-15b), up
+//! to [`KITTY_LATE_WINDOW`] after the query. So, after
+//! [`KeyboardProtocol::enter`], key events must come through
+//! [`KeyboardProtocol::read_event`], or each be given to
+//! [`KeyboardProtocol::is_late_answer`] by a host with its own loop,
+//! before [`crate::DocumentController::decode_key`]. A terminal that
+//! answers neither query is not asked again, on resume or after a private
+//! view.
+//!
+//! The answers are read byte by byte, so a key typed ahead of the query,
+//! before any frame is drawn, is lost: its first byte is not an answer,
+//! and ends the reading as malformed, the bytes of an escape sequence up to
+//! where it stops looking like an answer with it; the rest arrives as keys,
+//! and the answers later, as late answers.
 //!
 //! Only the disambiguation mode is pushed (`DISAMBIGUATE_ESCAPE_CODES`),
 //! as MK-15 asks, not the mode that reports repeats and releases
@@ -34,7 +44,7 @@ use std::time::{Duration, Instant};
 
 use ratatui::crossterm::{
     event::{
-        KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
+        self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
         PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     ExecutableCommand,
@@ -55,13 +65,17 @@ const QUERY: &[u8] = b"\x1b[?u\x1b[c";
 #[cfg_attr(not(unix), allow(dead_code))]
 const MAX_ANSWERS: usize = 128;
 
-/// How long after the query an answer may still arrive and be dropped
-/// (MK-15b): ten times the wait, for a slow link.
-const LATE_WINDOW: Duration = Duration::from_secs(2);
+/// How long after [`KeyboardProtocol::enter`] an answer to its query is
+/// still recognised and dropped (MUI-068 MK-15b): ten times
+/// [`KITTY_QUERY_TIMEOUT`], for a slow link. This is the bound: an answer
+/// later still, on a very slow link, may arrive as keys.
+pub const KITTY_LATE_WINDOW: Duration = Duration::from_secs(2);
 
 /// How long an Escape waits for more input, to tell the start of an answer
 /// that crossterm cut after its Escape from the Escape key: the rest of an
-/// answer comes in the same burst, and a person never types that fast.
+/// answer comes in the same burst. During [`KITTY_LATE_WINDOW`], a real
+/// Escape followed by another key within this time is dropped, which is
+/// accepted: a person rarely types that fast.
 const LOOKAHEAD: Duration = Duration::from_millis(20);
 
 /// Whether the mode is pushed now, for the panic hook and private views.
@@ -98,8 +112,9 @@ static PUSHED: AtomicBool = AtomicBool::new(false);
 /// A terminal that answers neither query falls back once the wait is over,
 /// with nothing pushed, and is never asked again: [`Self::resume`] and
 /// [`crate::PrivateTerminal`] push the mode again only after a query that
-/// succeeded. Its answers may still arrive later: give each key event
-/// read from crossterm to [`Self::is_late_answer`] before decoding it.
+/// succeeded. Its answers may still arrive later: read events with
+/// [`Self::read_event`], or give each key event read from crossterm to
+/// [`Self::is_late_answer`] before decoding it.
 #[derive(Debug)]
 pub struct KeyboardProtocol {
     input: KeyInput,
@@ -131,10 +146,29 @@ impl KeyboardProtocol {
         }
     }
 
+    /// The next event from crossterm within `timeout`, or `None` once it is
+    /// over, without the keys of answers to the query that arrived after
+    /// the wait (MK-15b); other events, a resize or the mouse, pass. Use it
+    /// instead of crossterm's `poll` and `read`; see [`Self::is_late_answer`]
+    /// for what is dropped.
+    pub fn read_event(&mut self, timeout: Duration) -> io::Result<Option<Event>> {
+        let deadline = Instant::now() + timeout;
+        let source = |left: Duration| -> io::Result<Option<Event>> {
+            if event::poll(left)? {
+                event::read().map(Some)
+            } else {
+                Ok(None)
+            }
+        };
+        let more = || event::poll(LOOKAHEAD).unwrap_or(false);
+        next_event(&mut self.late, deadline, source, more)
+    }
+
     /// Whether `event`, a key event read from crossterm, belongs to an
     /// answer to the query that arrived after the wait, and is to be
     /// dropped before decoding (MK-15b), so that none of it is typed into a
-    /// text entry or acts as a shortcut.
+    /// text entry or acts as a shortcut: for a host that reads crossterm's
+    /// events itself, instead of [`Self::read_event`].
     ///
     /// Crossterm 0.28 parses a whole kitty answer, `CSI ? flags u`, and a
     /// whole device attributes answer, `CSI ? params c`, as replies that its
@@ -143,13 +177,15 @@ impl KeyboardProtocol {
     /// this recognises: an Escape that ends a read with nothing after it
     /// yet, which crossterm reads as the Escape key and the rest of the
     /// answer as printable keys; and the rest of an answer that the wait cut
-    /// after reading its start, which arrives without it. So, for two
-    /// seconds after the query, and only if an answer may still arrive: an
-    /// Escape followed within 20 ms by more input, then `[`, `?`, digits and
-    /// `;` up to `u` or `c`; and first, after a cut answer, its rest. An
-    /// Escape pressed alone is kept, since nothing follows it at once.
+    /// after reading its start, which arrives without it. So, for
+    /// [`KITTY_LATE_WINDOW`] after the query, and only if an answer may
+    /// still arrive: an Escape followed within 20 ms by more input, then
+    /// `[`, `?`, digits and `;` up to `u` or `c`; and first, after a cut
+    /// answer, its rest. An Escape pressed alone is kept, since nothing
+    /// follows it at once; one followed by another key within 20 ms is
+    /// dropped.
     pub fn is_late_answer(&mut self, event: &KeyEvent) -> bool {
-        let more = || ratatui::crossterm::event::poll(LOOKAHEAD).unwrap_or(false);
+        let more = || event::poll(LOOKAHEAD).unwrap_or(false);
         self.late.drops(event, Instant::now(), more)
     }
 
@@ -311,7 +347,9 @@ fn query(_timeout: Duration) -> io::Result<Answer> {
 /// Write the query to `output`, then read the answers from `input` for at
 /// most `timeout`: whether the kitty answer came before the device
 /// attributes answer, and what may still arrive. Nothing past the end of
-/// the device attributes answer is read.
+/// the device attributes answer is read. Bytes are read one at a time, so
+/// a key typed ahead ends the reading as malformed and is lost, and the
+/// answers then arrive late ([`Late::Whole`]).
 #[cfg(unix)]
 fn negotiate(
     input: std::os::fd::BorrowedFd<'_>,
@@ -482,7 +520,7 @@ impl LateAnswers {
     /// After a query that ended at `now`, leaving `late` to arrive.
     fn after(late: Late, now: Instant) -> Self {
         Self {
-            until: (late != Late::Nothing).then(|| now + LATE_WINDOW),
+            until: (late != Late::Nothing).then(|| now + KITTY_LATE_WINDOW),
             tail: late == Late::Tail,
             at: Within::Start,
         }
@@ -535,6 +573,29 @@ impl LateAnswers {
             self.until = None;
         }
         Within::Start
+    }
+}
+
+/// The next event of `source` before `deadline`, without the keys that
+/// `late` drops; `source` is given the time left, and gives `None` once it
+/// is over; `more` says whether more input follows at once.
+fn next_event(
+    late: &mut LateAnswers,
+    deadline: Instant,
+    mut source: impl FnMut(Duration) -> io::Result<Option<Event>>,
+    mut more: impl FnMut() -> bool,
+) -> io::Result<Option<Event>> {
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Some(event) = source(left)? else {
+            return Ok(None);
+        };
+        if let Event::Key(key) = &event {
+            if late.drops(key, Instant::now(), &mut more) {
+                continue;
+            }
+        }
+        return Ok(Some(event));
     }
 }
 
@@ -698,7 +759,7 @@ mod tests {
         let answer = keys(LATE);
         assert_eq!(passed(&mut late, &answer, now), answer);
         let mut late = LateAnswers::after(Late::Whole, now);
-        assert_eq!(passed(&mut late, &answer, now + LATE_WINDOW), answer);
+        assert_eq!(passed(&mut late, &answer, now + KITTY_LATE_WINDOW), answer);
         let mut late = LateAnswers::after(Late::Nothing, now);
         assert_eq!(passed(&mut late, &answer, now), answer);
         // A digit or `u` typed by the person, with no answer before it.
@@ -720,6 +781,33 @@ mod tests {
         let mut late = LateAnswers::after(Late::Tail, now);
         let typed = keys("j2c");
         assert_eq!(passed(&mut late, &typed, now), typed);
+    }
+
+    /// MK-15b: `read_event` gives the events of its source but the keys of
+    /// a late answer, then `None` once the source has nothing before the
+    /// deadline, as crossterm's `poll` does; a resize passes.
+    #[test]
+    fn read_event_skips_late_answers() {
+        use std::cell::RefCell;
+        use std::collections::VecDeque;
+        let key = Event::Key(keys("o")[0]);
+        let mut queued: VecDeque<Event> = keys(LATE).into_iter().map(Event::Key).collect();
+        queued.insert(2, Event::Resize(80, 24));
+        queued.push_back(key.clone());
+        let queued = RefCell::new(queued);
+        let timeout = Duration::from_millis(500);
+        let source = |left: Duration| -> io::Result<Option<Event>> {
+            assert!(left <= timeout);
+            Ok(queued.borrow_mut().pop_front())
+        };
+        let more = || !queued.borrow().is_empty();
+        let mut late = LateAnswers::after(Late::Whole, Instant::now());
+        let deadline = Instant::now() + timeout;
+        let mut read = Vec::new();
+        while let Some(event) = next_event(&mut late, deadline, source, more).unwrap() {
+            read.push(event);
+        }
+        assert_eq!(read, [Event::Resize(80, 24), key]);
     }
 
     /// MK-15b: a terminal that answers neither query is never asked again,

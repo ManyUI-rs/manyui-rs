@@ -42,8 +42,9 @@
 //! Forward ([`DocumentKey::Standard`]) are received ([`KeyInput::Kitty`]);
 //! it pops the mode on drop, on a panic, before a private view and on
 //! suspend. A terminal that does not answer keeps its legacy mode and is
-//! never asked again, and `KeyboardProtocol::is_late_answer` drops an
-//! answer that comes after the wait (MK-15b).
+//! never asked again. After `enter`, key events come through
+//! `KeyboardProtocol::read_event`, or `KeyboardProtocol::is_late_answer`,
+//! which drop an answer that comes after the wait (MK-15b).
 mod input;
 #[cfg(feature = "crossterm")]
 mod kitty;
@@ -59,7 +60,7 @@ pub use input::decode_key;
 pub use input::{DocumentController, DocumentKey, FocusError, Outcome};
 pub use keys::{shortcut_hint, KeyInput};
 #[cfg(feature = "crossterm")]
-pub use kitty::{KeyboardProtocol, KITTY_QUERY_TIMEOUT};
+pub use kitty::{KeyboardProtocol, KITTY_LATE_WINDOW, KITTY_QUERY_TIMEOUT};
 pub use paging::{
     render_document_complete, render_document_complete_with, render_document_paged,
     render_document_paged_focus, render_document_paged_with, render_private_view, tiles_size,

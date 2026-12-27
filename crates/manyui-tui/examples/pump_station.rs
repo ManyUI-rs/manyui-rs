@@ -16,7 +16,7 @@ use manyui_core::{
 };
 use manyui_tui::{DocumentController, KeyInput, KeyboardProtocol, Outcome};
 use ratatui::{
-    crossterm::event::{self, Event},
+    crossterm::event::Event,
     widgets::{Paragraph, Wrap},
 };
 use std::process::ExitCode;
@@ -288,32 +288,24 @@ fn main() -> ExitCode {
                 break code;
             }
         }
-        match event::poll(Duration::from_millis(500)) {
-            Ok(true) => match event::read() {
-                Ok(Event::Key(key)) => {
-                    // An answer to the query that came after the wait.
-                    if keys.is_late_answer(&key) {
-                        continue;
-                    }
-                    let Some(key) = controller.decode_key(&key) else {
-                        continue;
-                    };
-                    match controller.handle(&document, key) {
-                        Ok(outcome) => {
-                            if let Some(code) = act(&mut station, &document, outcome) {
-                                break code;
-                            }
+        // Late answers to the kitty query never reach the controller
+        // (MK-15b).
+        match keys.read_event(Duration::from_millis(500)) {
+            Ok(Some(Event::Key(key))) => {
+                let Some(key) = controller.decode_key(&key) else {
+                    continue;
+                };
+                match controller.handle(&document, key) {
+                    Ok(outcome) => {
+                        if let Some(code) = act(&mut station, &document, outcome) {
+                            break code;
                         }
-                        Err(stale) => unreachable!("one screen: {stale:?}"),
                     }
+                    Err(stale) => unreachable!("one screen: {stale:?}"),
                 }
-                Ok(_) => {}
-                Err(error) => {
-                    eprintln!("Terminal error: {error}");
-                    break ExitCode::FAILURE;
-                }
-            },
-            Ok(false) => station.advance(),
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => station.advance(),
             Err(error) => {
                 eprintln!("Terminal error: {error}");
                 break ExitCode::FAILURE;
