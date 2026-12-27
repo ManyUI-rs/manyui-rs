@@ -1763,7 +1763,7 @@ impl Document {
     }
 
     /// Whether `widget` is a tree, table or tiles of the body.
-    fn is_commandable(&self, widget: &str) -> bool {
+    pub(crate) fn is_commandable(&self, widget: &str) -> bool {
         self.entries()
             .into_iter()
             .any(|entry| commandable(entry.widget) && entry.widget.id() == widget)

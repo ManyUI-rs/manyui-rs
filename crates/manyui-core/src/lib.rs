@@ -64,7 +64,10 @@ pub use on_screen::{
     OnScreenError, PrivateView, QR_QUIET_ZONE,
 };
 pub use region::{RegionProblem, RegionRole, SplitHint, SplitIntent, SplitProblem};
-pub use shortcut::{acts_in_entry, route_shortcut, ShortcutFocus, ShortcutRoute};
+pub use shortcut::{
+    acts_in_entry, binds_shortcut, route_shortcut, route_standard, ShortcutBindings, ShortcutFocus,
+    ShortcutRoute, StandardSource,
+};
 pub use untrusted::{
     escape_controls, escape_untrusted, is_escaped_control, is_escaped_in_untrusted, whole_escapes,
     UNTRUSTED_UNICODE_VERSION,

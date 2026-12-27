@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
-use crate::{Align, Choice, Column, ItemCommand, StandardDecl, TableRow, Widget};
+use crate::{
+    Align, Choice, Column, DocumentError, ItemCommand, StandardDecl, StandardProblem, TableRow,
+    Widget,
+};
 
 fn choice(id: &str, enabled: bool) -> Widget {
     Widget::Choice(Choice {
@@ -13,8 +16,12 @@ fn choice(id: &str, enabled: bool) -> Widget {
 }
 
 fn table() -> Widget {
+    named_table("files")
+}
+
+fn named_table(id: &str) -> Widget {
     Widget::Table {
-        id: "files".into(),
+        id: id.into(),
         columns: vec![Column {
             header: "Name".into(),
             align: Align::Start,
@@ -546,4 +553,309 @@ fn bare_keys_are_letters_and_digits_without_primary_or_alt() {
     ] {
         assert!(!shortcut.is_bare(), "{shortcut:?}");
     }
+}
+
+const KEY: StandardSource = StandardSource::Key;
+const BUTTON: StandardSource = StandardSource::Button;
+const BACK: StandardCommand = StandardCommand::Back;
+const FORWARD: StandardCommand = StandardCommand::Forward;
+
+/// Back's or Forward's intent for `widget`.
+fn intent_on(document: &Document, widget: &str, action: ItemAction) -> Option<ShortcutRoute> {
+    Some(ShortcutRoute::Intent(ItemIntent {
+        screen_id: document.screen_id().into(),
+        revision: document.revision(),
+        widget: widget.into(),
+        action,
+    }))
+}
+
+/// The focus on the row `a` of the table `widget`.
+fn in_widget(widget: &str) -> ShortcutFocus<'_> {
+    ShortcutFocus::Collection {
+        widget,
+        item: Some("a"),
+    }
+}
+
+/// [`screen`] with a second table, `other`, and the standard commands
+/// `files` and `other` declare.
+fn two_tables(files: Vec<StandardDecl>, other: Vec<StandardDecl>) -> Document {
+    screen(vec![named_table("other")])
+        .with_standard_commands("files", files)
+        .unwrap()
+        .with_standard_commands("other", other)
+        .unwrap()
+}
+
+/// MUI-068 SC-03, SC-05, SC-09: Back and Forward act on the focused
+/// widget that declares them, from the renderer's key and the mouse's
+/// button alike, on the widget and never on a row; the key never in a
+/// text entry, nor away from that widget, and the button on the one
+/// widget that declares them, whatever has the focus (SC-09a).
+#[test]
+fn back_and_forward_act_on_the_widget_that_declares_them() {
+    let document = declared(Vec::new());
+    let no_row = ShortcutFocus::Collection {
+        widget: "files",
+        item: None,
+    };
+    for source in [KEY, BUTTON] {
+        for (command, action) in [(BACK, ItemAction::Back), (FORWARD, ItemAction::Forward)] {
+            for focus in [on("a"), on(".."), no_row] {
+                let routed = route_standard(&document, focus, command, source);
+                assert_eq!(routed, intent(&document, action), "{focus:?} {source:?}");
+                assert_eq!(routed.as_ref().and_then(ShortcutRoute::item), None);
+            }
+        }
+        // Only Back and Forward are routed here.
+        for command in [
+            StandardCommand::Copy,
+            StandardCommand::Cut,
+            StandardCommand::Paste,
+            StandardCommand::Undo,
+            StandardCommand::SelectAll,
+        ] {
+            let routed = route_standard(&document, on("a"), command, source);
+            assert_eq!(routed, None, "{command:?} {source:?}");
+        }
+    }
+    for focus in [ELSEWHERE, ENTRY] {
+        assert_eq!(route_standard(&document, focus, BACK, KEY), None);
+        let back = intent(&document, ItemAction::Back);
+        assert_eq!(route_standard(&document, focus, BACK, BUTTON), back);
+    }
+    // A revision's route is refused by the next one (MUI-027).
+    let shown = declared(Vec::new()).with_revision(2);
+    let Some(ShortcutRoute::Intent(given)) = route_standard(&shown, on("a"), BACK, KEY) else {
+        panic!("no route");
+    };
+    assert_eq!(shown.check_item_intent(&given), Ok(()));
+    let later = declared(Vec::new()).with_revision(3);
+    assert!(later.check_item_intent(&given).is_err());
+}
+
+/// MUI-027, SC-09a: a focus on a widget the document does not hold, such
+/// as one from an earlier screen, takes no key; the button then acts as
+/// with the focus elsewhere. A stale row changes nothing, since Back acts
+/// on the widget.
+#[test]
+fn a_stale_focus_takes_no_key_and_the_button_acts_as_elsewhere() {
+    let document = declared(Vec::new());
+    let gone = in_widget("gone");
+    assert_eq!(route_standard(&document, gone, BACK, KEY), None);
+    let back = intent(&document, ItemAction::Back);
+    assert_eq!(route_standard(&document, gone, BACK, BUTTON), back);
+    assert_eq!(route_standard(&document, on("z9"), BACK, KEY), back);
+    // Two widgets declare it: the stale focus names neither.
+    let enabled = || vec![standard(BACK, true, None)];
+    let two = two_tables(enabled(), enabled());
+    assert_eq!(route_standard(&two, gone, BACK, BUTTON), None);
+}
+
+/// MUI-068 CM-07, SC-03: a disabled Back gives nothing, and the
+/// declaration found decides: never the next widget that declares it.
+#[test]
+fn a_disabled_back_gives_nothing_and_never_falls_through() {
+    let document = two_tables(
+        vec![standard(BACK, false, None)],
+        vec![standard(BACK, true, None)],
+    );
+    for source in [KEY, BUTTON] {
+        let routed = route_standard(&document, on("a"), BACK, source);
+        assert_eq!(routed, None, "{source:?}");
+        let other = route_standard(&document, in_widget("other"), BACK, source);
+        assert_eq!(other, intent_on(&document, "other", ItemAction::Back));
+    }
+    // Two declare it, one disabled: the button takes neither.
+    for focus in [ELSEWHERE, ENTRY] {
+        assert_eq!(route_standard(&document, focus, BACK, BUTTON), None);
+    }
+    // The one widget that declares it, disabled: nothing.
+    let alone = screen(Vec::new())
+        .with_standard_commands("files", vec![standard(BACK, false, None)])
+        .unwrap();
+    for focus in [ELSEWHERE, ENTRY, on("a")] {
+        assert_eq!(route_standard(&alone, focus, BACK, BUTTON), None);
+    }
+}
+
+/// MUI-068 SC-09a: with two widgets of the body declaring Back, the
+/// button acts on the focused one only, and on neither from elsewhere;
+/// Forward, declared by one of them, still goes to that one.
+#[test]
+fn the_button_takes_no_widget_when_two_declare_the_command() {
+    let back = standard(BACK, true, None);
+    let forward = standard(FORWARD, true, None);
+    let document = two_tables(vec![back], vec![back, forward]);
+    for focus in [ELSEWHERE, ENTRY] {
+        assert_eq!(route_standard(&document, focus, BACK, BUTTON), None);
+        let forward = intent_on(&document, "other", ItemAction::Forward);
+        assert_eq!(route_standard(&document, focus, FORWARD, BUTTON), forward);
+    }
+    let files = intent_on(&document, "files", ItemAction::Back);
+    assert_eq!(route_standard(&document, on("a"), BACK, BUTTON), files);
+    let other = intent_on(&document, "other", ItemAction::Back);
+    let routed = route_standard(&document, in_widget("other"), BACK, BUTTON);
+    assert_eq!(routed, other);
+    // On `files`, which does not declare Forward: the button goes to
+    // `other`, the key nowhere.
+    let forward = intent_on(&document, "other", ItemAction::Forward);
+    let button = route_standard(&document, on("a"), FORWARD, BUTTON);
+    assert_eq!(button, forward);
+    assert_eq!(route_standard(&document, on("a"), FORWARD, KEY), None);
+}
+
+/// MUI-068 SC-01, SC-09a: a widget of the footer declares no standard
+/// command, so the button never acts there; with none in the body, it
+/// gives nothing wherever the focus is.
+#[test]
+fn the_button_never_takes_a_footer_widget() {
+    let hint = Widget::Text {
+        id: "hint".into(),
+        text: "Alt+Left: back".into(),
+    };
+    let document = screen(Vec::new()).with_footer(vec![hint]).unwrap();
+    let footer = document
+        .clone()
+        .with_standard_commands("hint", vec![standard(BACK, true, None)]);
+    let refused = DocumentError::InvalidStandard {
+        widget: "hint".into(),
+        problem: StandardProblem::Widget,
+    };
+    assert_eq!(footer, Err(refused));
+    let footer_focus = in_widget("hint");
+    for focus in [ELSEWHERE, ENTRY, on("a"), footer_focus] {
+        for source in [KEY, BUTTON] {
+            let routed = route_standard(&document, focus, BACK, source);
+            assert_eq!(routed, None, "{focus:?} {source:?}");
+        }
+    }
+}
+
+/// MUI-068 MK-06, SC-02: no Back or Forward on a screen holding a secret
+/// entry, which declares none, nor on one holding a slot, whatever it
+/// declares.
+#[test]
+fn no_back_or_forward_with_a_secret_entry_or_a_slot() {
+    let secret = Widget::SecretEntry {
+        id: "passphrase".into(),
+        label: "Passphrase".into(),
+        repeat: None,
+        length: 0,
+        cursor: true,
+    };
+    let secret = screen(vec![secret]);
+    let slot = Widget::Slot { id: "key".into() };
+    let private = declared(vec![slot]);
+    assert!(!private.standard_command_marks().is_empty());
+    for document in [&secret, &private] {
+        for focus in [ELSEWHERE, ENTRY, on("a")] {
+            for source in [KEY, BUTTON] {
+                for command in [BACK, FORWARD] {
+                    let routed = route_standard(document, focus, command, source);
+                    assert_eq!(routed, None, "{focus:?} {source:?} {command:?}");
+                }
+            }
+        }
+    }
+}
+
+/// MUI-061 IA-10, MUI-068 MK-16a, SC-05: the bindings are the keys
+/// [`route_shortcut`] looks for, of the screen and not of the focused
+/// widget, disabled ones included; a letter alone of a standard command
+/// the row menu does not list is not bound (IA-13, condition 4).
+#[test]
+fn the_bindings_are_the_keys_route_shortcut_looks_for() {
+    let document = declared(Vec::new());
+    let bindings = ShortcutBindings::new(&document, platform);
+    assert!(!bindings.is_empty());
+    let insert = key(ShortcutKey::Insert).with_primary();
+    let bound = [
+        // The actions, `close` disabled.
+        ctrl('r'),
+        letter('n'),
+        f(11),
+        // The item commands, `share` disabled, `open` beside its hint.
+        f(2),
+        key(ShortcutKey::Delete),
+        f(4),
+        letter('o'),
+        // The standard commands: the host's keys and the platform's.
+        insert,
+        letter('p'),
+        ctrl('v'),
+        f(7),
+        ctrl('z'),
+        f(8),
+    ];
+    // Cut is not declared; Forward's `u` never acts (IA-13, condition 4).
+    let unbound = [ctrl('x'), f(9), letter('u'), letter('q'), ctrl('c')];
+    let map = in_widget("map");
+    for focus in [ELSEWHERE, on("a"), map] {
+        for shortcut in bound {
+            assert!(bindings.binds(focus, &shortcut), "{focus:?} {shortcut:?}");
+            assert!(binds_shortcut(&document, focus, &shortcut, platform));
+        }
+        for shortcut in unbound {
+            assert!(!bindings.binds(focus, &shortcut), "{focus:?} {shortcut:?}");
+            assert!(!binds_shortcut(&document, focus, &shortcut, platform));
+        }
+    }
+    // Whatever routes is bound.
+    for focus in [ELSEWHERE, ENTRY, on("a"), on("b"), on("..")] {
+        for shortcut in bound.into_iter().chain(unbound) {
+            if route(&document, focus, shortcut).is_some() {
+                assert!(bindings.binds(focus, &shortcut), "{focus:?} {shortcut:?}");
+            }
+        }
+    }
+    // Bound beside literal text, where a letter alone gives nothing: it
+    // is still the screen's, and reaches no widget.
+    let literal = declared(Vec::new()).with_literal("files").unwrap();
+    let bindings = ShortcutBindings::new(&literal, platform);
+    assert!(bindings.binds(ELSEWHERE, &letter('n')));
+    assert_eq!(route(&literal, ELSEWHERE, letter('n')), None);
+}
+
+/// MUI-061 IA-14, MUI-068 MK-17: in a text entry, only an action's key
+/// that acts there is bound; every other key is the entry's.
+#[test]
+fn in_a_text_entry_only_an_actions_key_that_acts_there_is_bound() {
+    let document = declared(Vec::new());
+    let bindings = ShortcutBindings::new(&document, platform);
+    for shortcut in [ctrl('r'), f(11)] {
+        assert!(bindings.binds(ENTRY, &shortcut), "{shortcut:?}");
+    }
+    let insert = key(ShortcutKey::Insert).with_primary();
+    for shortcut in [letter('n'), f(2), letter('o'), insert, ctrl('v'), f(8)] {
+        assert!(!bindings.binds(ENTRY, &shortcut), "{shortcut:?}");
+        assert!(bindings.binds(ELSEWHERE, &shortcut), "{shortcut:?}");
+    }
+}
+
+/// MUI-068 MK-06: nothing is bound on a screen holding a secret entry or
+/// a slot, nor on one that declares nothing.
+#[test]
+fn nothing_is_bound_with_a_secret_entry_or_a_slot() {
+    let secret = Widget::SecretEntry {
+        id: "passphrase".into(),
+        label: "Passphrase".into(),
+        repeat: None,
+        length: 0,
+        cursor: true,
+    };
+    let slot = Widget::Slot { id: "key".into() };
+    let documents = [screen(vec![secret]), declared(vec![slot])];
+    for document in documents.into_iter().chain([screen(Vec::new())]) {
+        let bindings = ShortcutBindings::new(&document, platform);
+        assert!(bindings.is_empty());
+        for shortcut in [ctrl('r'), letter('n'), f(2), ctrl('v'), f(8)] {
+            assert!(!bindings.binds(on("a"), &shortcut), "{shortcut:?}");
+        }
+    }
+    assert_eq!(
+        ShortcutBindings::new(&screen(Vec::new()), platform),
+        ShortcutBindings::default()
+    );
 }

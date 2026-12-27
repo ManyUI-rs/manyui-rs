@@ -321,10 +321,11 @@ pub fn bare_shortcut_refused(document: &Document, shortcut: &Shortcut) -> bool {
 /// (MUI-068 MK-06, SC-02): never on a screen holding a secret entry, nor
 /// on a private view's, which holds a slot, whatever it declares. The core
 /// already refuses shortcuts and commands on both (MK-04, MK-05, MK-05a);
-/// this is defence in depth. [`menu_entries`], [`has_menus`] and
-/// [`crate::route_shortcut`] check it; a renderer checks it too for a key
-/// of its own outside the shortcut vocabulary, such as Alt+Left for Back,
-/// or a mouse's Back button (SC-05).
+/// this is defence in depth. [`menu_entries`], [`has_menus`],
+/// [`crate::route_shortcut`], [`crate::route_standard`], for a key of the
+/// renderer's own outside the shortcut vocabulary, such as Alt+Left for
+/// Back, or a mouse's Back button (SC-05), and
+/// [`crate::ShortcutBindings`] check it.
 pub fn commands_act(document: &Document) -> bool {
     let slot = holds(document, |widget| matches!(widget, Widget::Slot { .. }));
     !slot && !document.has_secret_entry()

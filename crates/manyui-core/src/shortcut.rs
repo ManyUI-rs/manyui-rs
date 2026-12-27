@@ -18,6 +18,11 @@
 //! focused ([`ShortcutRoute::item`], IA-15, CM-05); one outcome per
 //! revision (IA-15); and holding a shortcut while edits are in flight
 //! (MK-03).
+//!
+//! The same holds for Back and Forward from a renderer's own key or the
+//! mouse's buttons ([`route_standard`]), and for which keys a renderer
+//! decodes as shortcuts at all ([`ShortcutBindings`]), so that a key
+//! bound to nothing keeps its own meaning on every renderer alike.
 use crate::command::bare;
 use crate::{
     bare_shortcut_refused, commands_act, CommandIntent, CommandName, CommandTarget, Document,
@@ -188,6 +193,187 @@ pub fn route_shortcut(
         // exist yet; the core refuses to declare it until then (SC-01).
         StandardCommand::SelectAll => None,
     }
+}
+
+/// What gives Back or Forward outside the shortcut vocabulary
+/// ([`route_standard`], MUI-068 SC-05).
+///
+/// More sources may come: match with a wildcard arm.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StandardSource {
+    /// The renderer's own key of the command, by platform: Alt+Left and
+    /// Alt+Right, `Cmd+[` and `Cmd+]` on macOS (SC-05). It acts on the
+    /// focused tree, table or tiles only, and never while a text entry has
+    /// the focus, whose keys these are (SC-09).
+    Key,
+    /// The mouse's Back or Forward button (SC-05, SC-09, SC-09a): on the
+    /// focused tree, table or tiles when it declares the command, else on
+    /// the one widget of the body that declares it, if exactly one does,
+    /// whatever has the focus, a text entry included.
+    Button,
+}
+
+/// What the standard command Back or Forward gives on `document`, the one
+/// shown, from `source` with the focus at `focus` (MUI-068 SC-03, SC-05,
+/// SC-09, SC-09a): [`ShortcutRoute::Intent`] with [`ItemAction::Back`] or
+/// [`ItemAction::Forward`] for the widget it acts on, checked with
+/// [`Document::check_item_intent`]. The widget is:
+///
+/// 1. the focused tree, table or tiles, when it declares `command`;
+/// 2. otherwise, for [`StandardSource::Button`] only, the one tree, table
+///    or tiles of the body that declares it, if exactly one does: never
+///    when two or more do, never a widget of the footer (SC-09a).
+///
+/// A declaration found decides: a route its check refuses, such as a
+/// disabled Back on the focused widget, gives `None`, never the next
+/// widget. A tiles widget that does not declare Back keeps its own Back
+/// ([`crate::TileKey::Back`]), which this does not give.
+///
+/// `None` as well:
+///
+/// - for any command but Back and Forward;
+/// - on a screen where no command acts ([`commands_act`]): one holding a
+///   secret entry or a slot (MK-06, SC-02);
+/// - for [`StandardSource::Key`] while a text entry has the focus (SC-09),
+///   or when the focus is on no widget that declares `command`, a focus
+///   on a widget the document does not hold included.
+///
+/// Back and Forward act on the widget, never on a row, so the route names
+/// no item ([`ShortcutRoute::item`] gives `None`). The guards stay the
+/// renderer's, as for [`route_shortcut`]: the frame presented (SC-10,
+/// IA-15), one outcome per revision, holding while edits are in flight
+/// (MK-03), and nothing while an input method composes (SC-09).
+pub fn route_standard(
+    document: &Document,
+    focus: ShortcutFocus<'_>,
+    command: StandardCommand,
+    source: StandardSource,
+) -> Option<ShortcutRoute> {
+    if !commands_act(document) {
+        return None;
+    }
+    let action = match command {
+        StandardCommand::Back => ItemAction::Back,
+        StandardCommand::Forward => ItemAction::Forward,
+        _ => return None,
+    };
+    let declares = |widget: &str| document.standard_command(widget, command).is_some();
+    let focused = match focus {
+        ShortcutFocus::Collection { widget, .. } => Some(widget),
+        // The entry's own keys (SC-09); the mouse's buttons edit nothing.
+        ShortcutFocus::Entry if source == StandardSource::Key => return None,
+        _ => None,
+    };
+    if let Some(widget) = focused.filter(|&widget| declares(widget)) {
+        return checked_action(document, widget, action);
+    }
+    if source != StandardSource::Button {
+        return None;
+    }
+    // Only a tree, table or tiles of the body declares standard commands
+    // (`StandardProblem::Widget`); the body is checked again here, so that
+    // a footer can never take a button (SC-09a).
+    let mut declaring = document
+        .standard_command_marks()
+        .iter()
+        .map(|(widget, _)| widget.as_str())
+        .filter(|&widget| declares(widget) && document.is_commandable(widget));
+    match (declaring.next(), declaring.next()) {
+        (Some(widget), None) => checked_action(document, widget, action),
+        _ => None,
+    }
+}
+
+/// The shortcuts a document binds (MUI-061 IA-10, MUI-068 MK-16a, SC-05),
+/// as [`route_shortcut`] looks for them: what a renderer decodes as a
+/// shortcut, so that a key bound to nothing keeps its own meaning, such as
+/// a letter typed or a scroll key. Made once per revision by a renderer
+/// that keeps no document between keys; [`binds_shortcut`] asks once.
+///
+/// A key is bound by the screen, not by the focused widget: one that
+/// another widget binds is still taken as a shortcut, and gives nothing
+/// there, rather than reaching the focused widget with another meaning.
+/// Being bound does not mean that it acts: [`route_shortcut`] decides,
+/// and refuses a disabled command, a letter or digit alone beside literal
+/// or untrusted text ([`bare_shortcut_refused`]), a stale focus.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShortcutBindings {
+    /// The actions' shortcuts.
+    actions: Vec<Shortcut>,
+    /// The item commands' shortcuts, and the standard commands' keys.
+    widgets: Vec<Shortcut>,
+}
+
+impl ShortcutBindings {
+    /// The shortcuts `document` binds: its actions', its item commands',
+    /// and for each standard command it declares, the host's key and the
+    /// renderer's own, which `standard_key` gives by platform (SC-05), as
+    /// for [`route_shortcut`]. A letter or digit alone, or with Shift, of a
+    /// standard command that the row menu does not list is not bound, since
+    /// it never acts (IA-13, condition 4). Disabled actions and commands
+    /// bind their keys, which give nothing (CM-07). None on a screen where
+    /// no command acts ([`commands_act`], MK-06).
+    pub fn new(
+        document: &Document,
+        standard_key: impl Fn(StandardCommand) -> Option<Shortcut>,
+    ) -> Self {
+        if !commands_act(document) {
+            return Self::default();
+        }
+        let actions = document
+            .shortcuts()
+            .iter()
+            .map(|(_, shortcut)| *shortcut)
+            .collect();
+        let mut widgets: Vec<Shortcut> = document
+            .item_command_marks()
+            .iter()
+            .flat_map(|(_, commands)| commands.iter().filter_map(|command| command.shortcut))
+            .collect();
+        for (_, declarations) in document.standard_command_marks() {
+            for declared in declarations {
+                let keys = [declared.shortcut, standard_key(declared.command)];
+                let shown = declared.command.in_row_menu();
+                let bound = keys.into_iter().flatten();
+                widgets.extend(bound.filter(|key| shown || !bare(key)));
+            }
+        }
+        Self { actions, widgets }
+    }
+
+    /// Whether the screen binds `shortcut` with the focus at `focus`: in a
+    /// text entry, only an action's shortcut that [`acts_in_entry`]
+    /// (IA-14, MK-17), every other key being the entry's; elsewhere, any
+    /// shortcut of the screen, whichever widget has the focus.
+    pub fn binds(&self, focus: ShortcutFocus<'_>, shortcut: &Shortcut) -> bool {
+        let action = self.actions.contains(shortcut);
+        match focus {
+            ShortcutFocus::Entry => action && acts_in_entry(shortcut),
+            _ => action || self.widgets.contains(shortcut),
+        }
+    }
+
+    /// Whether the screen binds no shortcut at all, such as one where no
+    /// command acts: a renderer then decodes every key as before (IA-13).
+    pub fn is_empty(&self) -> bool {
+        self.actions.is_empty() && self.widgets.is_empty()
+    }
+}
+
+/// Whether `document`, the one shown, binds `shortcut` with the focus at
+/// `focus`, `standard_key` giving the renderer's own keys of the standard
+/// commands by platform (SC-05): [`ShortcutBindings::binds`], for a
+/// renderer that has the document at hand. A key it binds goes to
+/// [`route_shortcut`]; any other keeps its own meaning.
+pub fn binds_shortcut(
+    document: &Document,
+    focus: ShortcutFocus<'_>,
+    shortcut: &Shortcut,
+    standard_key: impl Fn(StandardCommand) -> Option<Shortcut>,
+) -> bool {
+    let bindings = ShortcutBindings::new(document, standard_key);
+    bindings.binds(focus, shortcut)
 }
 
 /// Whether `shortcut` acts while a text entry has the focus (MUI-061
