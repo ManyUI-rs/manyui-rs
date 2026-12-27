@@ -13,7 +13,7 @@
 use std::path::PathBuf;
 
 use manyui_core::{
-    CheckState, Choice, Document, FieldValue, Labels, SecretRepeat, StepState, Widget,
+    CheckState, Choice, Document, FieldValue, IconLabels, Labels, SecretRepeat, StepState, Widget,
 };
 use manyui_raster::{ControllerGate, Fonts, GraphicalRenderer, Style};
 
@@ -53,6 +53,28 @@ const FRENCH: Labels<'static> = Labels {
     menu_closed: "Menu fermé : l’écran a changé",
     regions: "Régions",
     status: "État",
+    icons: IconLabels {
+        folder: "dossier",
+        file: "fichier",
+        text: "texte",
+        document: "document",
+        image: "image",
+        audio: "audio",
+        video: "vidéo",
+        archive: "archive",
+        code: "code",
+        executable: "exécutable",
+        link: "lien",
+        home: "dossier personnel",
+        desktop: "bureau",
+        downloads: "téléchargements",
+        computer: "ordinateur",
+        drive: "disque",
+        removable: "disque amovible",
+        network: "réseau",
+        trash: "corbeille",
+        unknown: "inconnu",
+    },
 };
 
 /// French typography: a narrow no-break space before the colon (MUI-049).

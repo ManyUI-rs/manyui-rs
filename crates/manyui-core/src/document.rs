@@ -12,6 +12,7 @@ use crate::command::{
 };
 use crate::drawing::{check_drawing, DrawingProblem, Stroke};
 use crate::entry::{check_entry, EntryProblem};
+use crate::icon::{Icon, IconLabels, IconProblem};
 use crate::instrument::{
     check_instrument, InstrumentKind, InstrumentProblem, Parts, Range, Totals, TraitValue,
 };
@@ -118,6 +119,9 @@ pub struct Labels<'a> {
     /// `"Status"`. Graphical renderers name it; text renderers draw no
     /// title for the footer.
     pub status: &'a str,
+    /// The words of the row icons (MUI-071 GV-03), their text equivalents
+    /// for assistive technology: [`Labels::icon`].
+    pub icons: IconLabels<'a>,
 }
 
 impl<'a> Labels<'a> {
@@ -131,6 +135,13 @@ impl<'a> Labels<'a> {
             StandardCommand::Paste => Some(self.paste),
             _ => None,
         }
+    }
+
+    /// The word of `icon` (MUI-071 GV-03): `"folder"` in English, what
+    /// graphical renderers give assistive technology after a row's first
+    /// cell (GV-14).
+    pub const fn icon(&self, icon: Icon) -> &'a str {
+        self.icons.word(icon)
     }
 }
 
@@ -171,6 +182,7 @@ impl Labels<'static> {
             menu_closed: "Menu closed: the screen changed",
             regions: "Regions",
             status: "Status",
+            icons: IconLabels::english(),
         }
     }
 }
@@ -898,6 +910,13 @@ pub enum DocumentError {
         widget: String,
         problem: SplitProblem,
     },
+    /// An icon mark is invalid ([`Document::with_icon`], MUI-071 GV-01,
+    /// GV-39): the tree, table or tiles named, the item and the problem.
+    InvalidIcon {
+        widget: String,
+        item: String,
+        problem: IconProblem,
+    },
 }
 
 /// Host IDs in an error are public (MUI-018) but up to 8 KiB: `Debug`
@@ -1035,6 +1054,16 @@ impl std::fmt::Debug for DocumentError {
                 .field("widget", &ShortId(widget))
                 .field("problem", problem)
                 .finish(),
+            Self::InvalidIcon {
+                widget,
+                item,
+                problem,
+            } => f
+                .debug_struct("InvalidIcon")
+                .field("widget", &ShortId(widget))
+                .field("item", &ShortId(item))
+                .field("problem", problem)
+                .finish(),
         }
     }
 }
@@ -1087,6 +1116,9 @@ pub struct Document {
     regions: Vec<(String, RegionRole)>,
     /// Split hints (MUI-070): region group ID and hint, in the order given.
     splits: Vec<(String, SplitHint)>,
+    /// Row icons (MUI-071): tree, table or tiles ID and its items' icons,
+    /// each in the order given.
+    icons: Vec<(String, Vec<(String, Icon)>)>,
 }
 
 /// As derived, with the revision, the untrusted columns, the actions and
@@ -1147,6 +1179,9 @@ impl std::fmt::Debug for Document {
         if !self.splits.is_empty() {
             out.field("splits", &self.splits);
         }
+        if !self.icons.is_empty() {
+            out.field("icons", &self.icons);
+        }
         out.finish()
     }
 }
@@ -1186,6 +1221,7 @@ impl Document {
             item_command_sets: Vec::new(),
             regions: Vec::new(),
             splits: Vec::new(),
+            icons: Vec::new(),
         })
     }
 
@@ -1428,6 +1464,99 @@ impl Document {
     /// The split hints, region group ID and hint, in the order given.
     pub fn split_hints(&self) -> &[(String, SplitHint)] {
         &self.splits
+    }
+
+    /// Give the held row or tile `item` of the tree, table or tiles
+    /// `widget` of the body the icon `icon` (MUI-071 GV-01): what the entry
+    /// is, drawn before the text of its first column, never chosen by a
+    /// renderer (GV-05). A document mark, so that no row gains a field; the
+    /// icon belongs to the row as this revision holds it. Text renderers
+    /// draw its marker ([`Icon::text_marker`], GV-11), graphical ones its
+    /// drawing, and assistive technology hears its word
+    /// ([`Labels::icon`]). One call checks the widget's rows: a host marking
+    /// many rows gives them at once with [`Self::with_icons`].
+    ///
+    /// Refused ([`DocumentError::InvalidIcon`]) for a widget that is not a
+    /// tree, table or tiles of the body ([`IconProblem::Widget`]), an item
+    /// it does not hold (`Item`), and an item that already has an icon
+    /// (`Repeated`, GV-39). A private view refuses a document with icons
+    /// ([`crate::OnScreenError::IconInPrivateView`], GV-38).
+    pub fn with_icon(self, widget: &str, item: &str, icon: Icon) -> Result<Self, DocumentError> {
+        self.with_icons(widget, &[(item, icon)])
+    }
+
+    /// [`Self::with_icon`] for several items of `widget` at once, in the
+    /// order given, in time linear in the rows held and the icons: at most
+    /// one icon per held row or tile (GV-39). Nothing is marked when one is
+    /// refused; an empty list marks nothing.
+    pub fn with_icons(
+        mut self,
+        widget: &str,
+        icons: &[(&str, Icon)],
+    ) -> Result<Self, DocumentError> {
+        let invalid = |item: &str, problem| DocumentError::InvalidIcon {
+            widget: widget.to_owned(),
+            item: item.to_owned(),
+            problem,
+        };
+        let Some(&(first, _)) = icons.first() else {
+            return Ok(self);
+        };
+        let held: HashSet<&str> = match self
+            .entries()
+            .into_iter()
+            .find(|entry| commandable(entry.widget) && entry.widget.id() == widget)
+            .map(|entry| entry.widget)
+        {
+            Some(Widget::Tree { rows, .. }) => rows.iter().map(|row| row.id.as_str()).collect(),
+            Some(Widget::Table { rows, .. }) => rows.iter().map(|row| row.id.as_str()).collect(),
+            Some(Widget::Tiles { tiles, .. }) => {
+                tiles.iter().map(|tile| tile.id.as_str()).collect()
+            }
+            _ => return Err(invalid(first, IconProblem::Widget)),
+        };
+        let mut marked: HashSet<&str> = self
+            .icons(widget)
+            .iter()
+            .map(|(item, _)| item.as_str())
+            .collect();
+        for (item, _) in icons {
+            if !held.contains(item) {
+                return Err(invalid(item, IconProblem::Item));
+            }
+            if !marked.insert(item) {
+                return Err(invalid(item, IconProblem::Repeated));
+            }
+        }
+        let given = icons.iter().map(|(item, icon)| ((*item).to_owned(), *icon));
+        match self.icons.iter_mut().find(|(id, _)| id == widget) {
+            Some((_, marks)) => marks.extend(given),
+            None => self.icons.push((widget.to_owned(), given.collect())),
+        }
+        Ok(self)
+    }
+
+    /// The icon of the item `item` of `widget`, if the host gave one.
+    pub fn icon(&self, widget: &str, item: &str) -> Option<Icon> {
+        self.icons(widget)
+            .iter()
+            .find(|(id, _)| id == item)
+            .map(|(_, icon)| *icon)
+    }
+
+    /// The icons of the items of `widget`, item ID and icon, in the order
+    /// given; empty for a widget without icons. A renderer drawing many rows
+    /// indexes them once rather than asking [`Self::icon`] for each.
+    pub fn icons(&self, widget: &str) -> &[(String, Icon)] {
+        self.icons
+            .iter()
+            .find(|(id, _)| id == widget)
+            .map_or(&[], |(_, icons)| icons.as_slice())
+    }
+
+    /// Every widget's icons, in the order given.
+    pub fn icon_marks(&self) -> &[(String, Vec<(String, Icon)>)] {
+        &self.icons
     }
 
     /// Declare the commands of the items of the tree, table or tiles

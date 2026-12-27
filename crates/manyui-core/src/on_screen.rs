@@ -78,6 +78,10 @@ pub enum OnScreenError {
     /// start or the end (MUI-071 GV-38): `Center`, `Number` or `Decimal`
     /// are never in a private view. Names the widget's public ID.
     AlignInPrivateView { widget: String },
+    /// The document gives a row or tile an icon (MUI-071 GV-38), which is
+    /// never in a private view. Names the public ID of the first widget
+    /// with icons.
+    IconInPrivateView { widget: String },
 }
 
 impl OnScreen {
@@ -263,6 +267,11 @@ impl PrivateView {
         if let Some((group, _)) = document.regions().first() {
             return Err(OnScreenError::RegionInPrivateView {
                 widget: group.clone(),
+            });
+        }
+        if let Some((widget, _)) = document.icon_marks().first() {
+            return Err(OnScreenError::IconInPrivateView {
+                widget: widget.clone(),
             });
         }
         let aligned = document
