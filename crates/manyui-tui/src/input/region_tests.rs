@@ -1,12 +1,18 @@
 // SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
 // SPDX-License-Identifier: MIT
 
-//! Layout regions in the TUI before it arranges them (MUI-070, step 2):
-//! the regions are drawn stacked, as their groups always were (LR-14), and
-//! the first focus is `Main`'s (LR-17).
+//! Layout regions in the TUI (MUI-070): stacked below 80 columns, as their
+//! groups always were (LR-14), one at a time from 80 and side by side from
+//! 100 (§4), the region bar (LR-12), F6 and Tab between regions (LR-18 to
+//! LR-23), and the first focus in `Main` (LR-17).
 use super::*;
-use manyui_core::{Align, Choice, Column, RegionRole, TableRow};
-use ratatui::{backend::TestBackend, buffer::Buffer, Terminal};
+use manyui_core::{Align, Choice, Column, Direction, RegionRole, SplitHint, TableRow};
+use ratatui::{
+    backend::TestBackend,
+    buffer::{Buffer, Cell},
+    style::Modifier,
+    Terminal,
+};
 
 fn table(id: &str, rows: &[&str]) -> Widget {
     Widget::Table {
@@ -93,7 +99,17 @@ const ROLES: [(&str, RegionRole); 4] = [
 /// `doc` drawn by `c` at 80 × 24: what it gives and what the terminal
 /// shows.
 fn frame(c: &mut DocumentController, doc: &Document) -> (Result<PageInfo, RenderError>, Buffer) {
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    frame_at(c, doc, 80, 24)
+}
+
+/// `doc` drawn by `c` in a terminal of `width` × `height`.
+fn frame_at(
+    c: &mut DocumentController,
+    doc: &Document,
+    width: u16,
+    height: u16,
+) -> (Result<PageInfo, RenderError>, Buffer) {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     let mut result = Err(RenderError::AreaTooSmall);
     terminal
         .draw(|frame| {
@@ -108,8 +124,31 @@ fn shown(buffer: &Buffer) -> String {
     buffer.content.iter().map(|cell| cell.symbol()).collect()
 }
 
-/// LR-14: the regions are drawn stacked, in document order, each under its
-/// label, exactly as the same groups without marks.
+/// The row `y` of `buffer`, cell by cell.
+fn row(buffer: &Buffer, y: u16) -> String {
+    (0..buffer.area.width)
+        .map(|x| buffer[(x, y)].symbol())
+        .collect()
+}
+
+/// The cells of the row `y` drawn in reverse video.
+fn reversed(buffer: &Buffer, y: u16) -> String {
+    (0..buffer.area.width)
+        .map(|x| &buffer[(x, y)])
+        .filter(|cell| cell.modifier.contains(Modifier::REVERSED))
+        .map(|cell| cell.symbol())
+        .collect()
+}
+
+/// The first row of `buffer` that holds `text`.
+fn row_of(buffer: &Buffer, text: &str) -> Option<u16> {
+    (0..buffer.area.height).find(|&y| row(buffer, y).contains(text))
+}
+
+/// LR-14: below 80 columns, the regions are drawn stacked, in document
+/// order, each under its label, exactly as the same groups without marks,
+/// but the title of the region that holds the focus, between brackets in
+/// reverse video (LR-25).
 #[test]
 fn regions_are_drawn_stacked_as_their_groups() {
     let plain = browser();
@@ -122,9 +161,24 @@ fn regions_are_drawn_stacked_as_their_groups() {
     assert_eq!(after.focused_item(), Some(("file-list", "a1")));
     before.handle(&plain, DocumentKey::NextZone).unwrap();
     assert_eq!(before.focused_item(), after.focused_item());
-    let (drawn, buffer) = frame(&mut after, &marked);
+    let (drawn, buffer) = frame_at(&mut after, &marked, 79, 24);
     assert!(drawn.is_ok(), "{drawn:?}");
-    assert_eq!((drawn, buffer.clone()), frame(&mut before, &plain));
+    let (drawn_before, plain_buffer) = frame_at(&mut before, &plain, 79, 24);
+    assert_eq!(drawn, drawn_before);
+    let files = row_of(&buffer, "[Files]").unwrap();
+    for y in 0..24 {
+        if y == files {
+            let unmarked = row(&buffer, y).replacen("[Files]", "Files  ", 1);
+            assert_eq!(unmarked, row(&plain_buffer, y));
+            assert_eq!(reversed(&buffer, y), "[Files]");
+            assert_eq!(reversed(&plain_buffer, y), "");
+        } else {
+            let cells = |buffer: &Buffer| -> Vec<Cell> {
+                (0..79).map(|x| buffer[(x, y)].clone()).collect()
+            };
+            assert_eq!(cells(&buffer), cells(&plain_buffer), "row {y}");
+        }
+    }
     let text = shown(&buffer);
     let headings: Vec<usize> = ["Location", "Places", "Files", "Preview", "2 files"]
         .iter()
@@ -172,4 +226,326 @@ fn the_first_focus_is_in_main() {
     let marked = screen(entry("path"), vec![text]).with_regions(&roles);
     let controller = DocumentController::new(&marked.unwrap());
     assert_eq!(controller.focused_entry(), Some("path"));
+}
+
+/// The screen with its regions marked.
+fn marked() -> Document {
+    browser().with_regions(&ROLES).unwrap()
+}
+
+/// The text of the row `y` between the frame's borders, without the
+/// spaces that pad it.
+fn inside(buffer: &Buffer, y: u16) -> String {
+    let cells: Vec<&str> = (1..buffer.area.width - 1)
+        .map(|x| buffer[(x, y)].symbol())
+        .collect();
+    cells.concat().trim().to_owned()
+}
+
+/// §4, LR-12, LR-21, LR-25: from 80 columns, the region that holds the
+/// focus is drawn in full width under its title, marked, below the path
+/// bar; the regions not drawn are named in the region bar, above the
+/// footer. F6 alone reaches each region that has a focus zone, the footer
+/// last, wrapping around, and the frame then shows it (LR-18a).
+#[test]
+fn one_region_is_drawn_at_a_time_from_80_columns() {
+    let doc = marked();
+    let mut c = DocumentController::new(&doc);
+    let (drawn, buffer) = frame(&mut c, &doc);
+    assert!(drawn.is_ok(), "{drawn:?}");
+    let text = shown(&buffer);
+    assert_eq!(inside(&buffer, 1), "Location");
+    assert!(inside(&buffer, 2).contains("/home"), "{text}");
+    assert_eq!(inside(&buffer, 3), "[Files]");
+    assert_eq!(reversed(&buffer, 3), "[Files]");
+    assert!(inside(&buffer, 5).contains("a1"), "{text}");
+    assert_eq!(inside(&buffer, 21), "F6 Places | Preview");
+    assert_eq!(inside(&buffer, 22), "2 files");
+    // The regions not drawn are only named, once.
+    assert_eq!(text.matches("Places").count(), 1, "{text}");
+    assert_eq!(text.matches("home").count(), 1, "{text}");
+    assert!(!text.contains("4 KiB"), "{text}");
+    // F6 skips the preview and the footer, which hold no focus zone, to
+    // the path bar, drawn above `Main`.
+    assert_eq!(
+        c.handle(&doc, DocumentKey::NextRegion),
+        Ok(Outcome::Continue)
+    );
+    assert_eq!(c.focused_entry(), Some("path"));
+    let (drawn, buffer) = frame(&mut c, &doc);
+    assert!(drawn.is_ok(), "{drawn:?}");
+    assert_eq!(inside(&buffer, 1), "[Location]");
+    assert_eq!(reversed(&buffer, 1), "[Location]");
+    assert_eq!(inside(&buffer, 3), "Files");
+    assert_eq!(reversed(&buffer, 3), "");
+    assert_eq!(inside(&buffer, 21), "F6 Places | Preview");
+    // F6 again: the places, in full width; `Main` is named in the bar.
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    assert_eq!(c.focused_item(), Some(("place-list", "home")));
+    let (drawn, buffer) = frame(&mut c, &doc);
+    assert!(drawn.is_ok(), "{drawn:?}");
+    assert_eq!(inside(&buffer, 1), "Location");
+    assert_eq!(inside(&buffer, 3), "[Places]");
+    assert_eq!(inside(&buffer, 21), "F6 Files | Preview");
+    // F6 again: back to the row that had the focus in `Main` (LR-19).
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    assert_eq!(c.focused_item(), Some(("file-list", "a1")));
+    let (_, buffer) = frame(&mut c, &doc);
+    assert_eq!(inside(&buffer, 3), "[Files]");
+    // Shift+F6, where it is received, goes back.
+    c.handle(&doc, DocumentKey::PreviousRegion).unwrap();
+    assert_eq!(c.focused_item(), Some(("place-list", "home")));
+}
+
+/// LR-20, LR-22: F6 moves the focus only, and until a frame has shown
+/// the region it moved to, a key that would act there acts on nothing.
+#[test]
+fn a_region_is_shown_before_a_key_acts_in_it() {
+    let doc = marked();
+    let mut c = DocumentController::new(&doc);
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    assert_eq!(c.focused_item(), Some(("place-list", "home")));
+    // Not drawn yet: Enter gives nothing, the focus stays.
+    assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
+    assert_eq!(c.handle(&doc, DocumentKey::Next), Ok(Outcome::Continue));
+    assert_eq!(c.focused_item(), Some(("place-list", "home")));
+    // In the path bar, an edit waits for the frame too.
+    c.handle(&doc, DocumentKey::PreviousRegion).unwrap();
+    assert_eq!(c.focused_entry(), Some("path"));
+    let edit = DocumentKey::Edit(TextEdit::Insert("x".into()));
+    assert_eq!(c.handle(&doc, edit.clone()), Ok(Outcome::Continue));
+    frame(&mut c, &doc).0.unwrap();
+    assert!(matches!(c.handle(&doc, edit), Ok(Outcome::Entry(_))));
+}
+
+/// §4, LR-07, LR-09, LR-25: from 100 columns, `Navigation`, `Main` and
+/// `Aside` stand side by side, one column apart, under their titles, the
+/// path bar above them; nothing is collapsed, so there is no region bar.
+/// A right-to-left document mirrors the row.
+#[test]
+fn regions_stand_side_by_side_from_100_columns() {
+    let doc = marked();
+    let mut c = DocumentController::new(&doc);
+    let (drawn, buffer) = frame_at(&mut c, &doc, 120, 40);
+    assert!(drawn.is_ok(), "{drawn:?}");
+    let text = shown(&buffer);
+    assert_eq!(inside(&buffer, 1), "Location");
+    // Places, 24 columns; Files, the rest; Preview, 32 columns.
+    let cells: Vec<String> = (0..120)
+        .map(|x| buffer[(x, 3)].symbol().to_owned())
+        .collect();
+    assert_eq!(cells[1..7].concat(), "Places");
+    assert_eq!(cells[25], "│");
+    assert_eq!(cells[26..33].concat(), "[Files]");
+    assert_eq!(cells[86], "│");
+    assert_eq!(cells[87..94].concat(), "Preview");
+    assert_eq!(reversed(&buffer, 3), "[Files]");
+    for y in 3..38 {
+        assert_eq!(buffer[(25, y)].symbol(), "│", "row {y}");
+        assert_eq!(buffer[(86, y)].symbol(), "│", "row {y}");
+    }
+    assert!(text.contains("4 KiB"), "{text}");
+    assert!(!text.contains("F6 "), "{text}");
+    assert_eq!(inside(&buffer, 38), "2 files");
+    // Mirrored: the preview on the left, the places on the right.
+    let rtl = marked().with_dir(Direction::Rtl);
+    let mut c = DocumentController::new(&rtl);
+    let (drawn, buffer) = frame_at(&mut c, &rtl, 120, 40);
+    assert!(drawn.is_ok(), "{drawn:?}");
+    for y in 3..38 {
+        assert_eq!(buffer[(33, y)].symbol(), "│", "row {y}");
+        assert_eq!(buffer[(94, y)].symbol(), "│", "row {y}");
+    }
+    let title = row(&buffer, 3);
+    let preview = title.find("Preview").unwrap();
+    let files = title.find("[Files]").unwrap();
+    let places = title.find("Places").unwrap();
+    assert!(preview < files && files < places, "{title}");
+}
+
+/// LR-07, LR-11, LR-31, LR-32: a split hint's `cells` is clamped to what
+/// leaves `Main` 40 columns, `Aside` collapsing first where both sidebars
+/// do not fit, and to 12 columns at least; a region the hint collapses is
+/// named in the region bar, and F6 still reaches it.
+#[test]
+fn split_hints_are_clamped_and_collapse() {
+    let hint = |cells, collapsed| SplitHint {
+        pixels: None,
+        cells: Some(cells),
+        collapsed,
+    };
+    let wide = marked()
+        .with_split_hint("places", hint(200, false))
+        .unwrap();
+    let mut c = DocumentController::new(&wide);
+    let (drawn, buffer) = frame_at(&mut c, &wide, 120, 40);
+    assert!(drawn.is_ok(), "{drawn:?}");
+    // 118 inside, 40 for `Main`, one for the separator: 77 for places.
+    assert_eq!(buffer[(78, 3)].symbol(), "│");
+    assert_eq!(inside(&buffer, 37), "F6 Preview");
+    let narrow = marked().with_split_hint("places", hint(3, false)).unwrap();
+    let mut c = DocumentController::new(&narrow);
+    let (_, buffer) = frame_at(&mut c, &narrow, 120, 40);
+    assert_eq!(buffer[(13, 3)].symbol(), "│");
+    let collapsed = marked().with_split_hint("places", hint(24, true)).unwrap();
+    let mut c = DocumentController::new(&collapsed);
+    let (_, buffer) = frame_at(&mut c, &collapsed, 120, 40);
+    assert_eq!(inside(&buffer, 37), "F6 Places");
+    assert!(
+        row(&buffer, 3).starts_with("│[Files]"),
+        "{}",
+        row(&buffer, 3)
+    );
+    // F6 to the path bar, then to the places: drawn while they hold it.
+    c.handle(&collapsed, DocumentKey::NextRegion).unwrap();
+    frame_at(&mut c, &collapsed, 120, 40).0.unwrap();
+    c.handle(&collapsed, DocumentKey::NextRegion).unwrap();
+    let (_, buffer) = frame_at(&mut c, &collapsed, 120, 40);
+    assert!(
+        row(&buffer, 3).starts_with("│[Places]"),
+        "{}",
+        row(&buffer, 3)
+    );
+}
+
+/// LR-13: a region that holds a warning is never collapsed; where it
+/// cannot stand beside `Main`, below 100 columns, the regions are drawn
+/// stacked.
+#[test]
+fn a_region_holding_a_warning_is_never_collapsed() {
+    let warning = Widget::Warning {
+        id: "low".into(),
+        text: "Disk almost full".into(),
+    };
+    let root = group(
+        "root",
+        "",
+        vec![
+            group("bar", "Location", vec![entry("path")]),
+            group(
+                "places",
+                "Places",
+                vec![table("place-list", &["home"]), warning],
+            ),
+            group("files", "Files", vec![table("file-list", &["a1", "b7"])]),
+            group("preview", "Preview", vec![choice("open")]),
+        ],
+    );
+    let doc = Document::new("browser".into(), "Home".into(), root)
+        .unwrap()
+        .with_regions(&ROLES)
+        .unwrap();
+    let mut c = DocumentController::new(&doc);
+    let (drawn, buffer) = frame(&mut c, &doc);
+    assert!(drawn.is_ok(), "{drawn:?}");
+    let text = shown(&buffer);
+    assert!(text.contains("Disk almost full"), "{text}");
+    assert!(
+        text.contains("[Files]") && text.contains("Preview"),
+        "{text}"
+    );
+    assert!(!text.contains("F6 "), "{text}");
+    // At 120 columns, it stands beside `Main`.
+    let (drawn, buffer) = frame_at(&mut c, &doc, 120, 40);
+    assert!(drawn.is_ok(), "{drawn:?}");
+    assert_eq!(buffer[(25, 3)].symbol(), "│");
+    assert!(shown(&buffer).contains("Disk almost full"));
+}
+
+/// LR-23: Tab goes through every focus zone in document order, region by
+/// region, each region's zones in MUI-022's order (lists, entries, then
+/// choices), where without regions all lists come first.
+#[test]
+fn tab_follows_the_regions() {
+    let root = group(
+        "root",
+        "",
+        vec![
+            group("bar", "Location", vec![entry("path")]),
+            group("places", "Places", vec![table("place-list", &["home"])]),
+            group(
+                "files",
+                "Files",
+                vec![table("file-list", &["a1", "b7"]), choice("open")],
+            ),
+        ],
+    );
+    let plain = Document::new("browser".into(), "Home".into(), root).unwrap();
+    let roles = &ROLES[..3];
+    let doc = plain.clone().with_regions(roles).unwrap();
+    let mut before = DocumentController::new(&plain);
+    before.handle(&plain, DocumentKey::NextZone).unwrap();
+    assert_eq!(before.focused_item(), Some(("file-list", "a1")));
+    before.handle(&plain, DocumentKey::NextZone).unwrap();
+    assert_eq!(before.focused_entry(), Some("path"));
+    let mut c = DocumentController::new(&doc);
+    assert_eq!(c.focused_item(), Some(("file-list", "a1")));
+    c.handle(&doc, DocumentKey::NextZone).unwrap();
+    assert_eq!(c.focused_choice(), Some("open"));
+    // Into the next region, which the next frame shows.
+    c.handle(&doc, DocumentKey::NextZone).unwrap();
+    assert_eq!(c.focused_entry(), Some("path"));
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::NextZone).unwrap();
+    assert_eq!(c.focused_item(), Some(("place-list", "home")));
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::PreviousZone).unwrap();
+    assert_eq!(c.focused_entry(), Some("path"));
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::PreviousZone).unwrap();
+    assert_eq!(c.focused_choice(), Some("open"));
+}
+
+/// LR-18 to LR-18b, LR-22, LR-24: F6 gives the next region, in a text
+/// entry too; Shift+F6 the previous one where the terminal reports it,
+/// and F16 on the Linux console only; never on auto-repeat, and nothing
+/// on a screen without regions.
+#[cfg(feature = "crossterm")]
+#[test]
+fn f6_is_decoded_on_a_screen_with_regions() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    let key = |code, modifiers| KeyEvent::new(code, modifiers);
+    let f6 = key(KeyCode::F(6), KeyModifiers::NONE);
+    let shift_f6 = key(KeyCode::F(6), KeyModifiers::SHIFT);
+    let f16 = key(KeyCode::F(16), KeyModifiers::NONE);
+    let ctrl_f6 = key(KeyCode::F(6), KeyModifiers::CONTROL);
+    let repeated = KeyEvent::new_with_kind(KeyCode::F(6), KeyModifiers::NONE, KeyEventKind::Repeat);
+    let doc = marked();
+    let mut c = DocumentController::new(&doc);
+    assert_eq!(c.decode_key(&f6), Some(DocumentKey::NextRegion));
+    assert_eq!(c.decode_key(&shift_f6), Some(DocumentKey::PreviousRegion));
+    assert_eq!(c.decode_key(&f16), None);
+    assert_eq!(c.decode_key(&ctrl_f6), None);
+    assert_eq!(c.decode_key(&repeated), None);
+    c.set_linux_console(true);
+    assert_eq!(c.decode_key(&f16), Some(DocumentKey::PreviousRegion));
+    // In the path bar's entry.
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    assert_eq!(c.focused_entry(), Some("path"));
+    assert_eq!(c.decode_key(&f6), Some(DocumentKey::NextRegion));
+    // Without regions, as before.
+    let plain = browser();
+    let c = DocumentController::new(&plain).with_linux_console(true);
+    for event in [f6, shift_f6, f16] {
+        assert_eq!(c.decode_key(&event), decode_key(&event));
+        assert_ne!(c.decode_key(&event), Some(DocumentKey::NextRegion));
+    }
+}
+
+/// Without regions, F6 moves nothing and Tab does what it did.
+#[test]
+fn a_screen_without_regions_has_no_region_keys() {
+    let plain = browser();
+    let mut c = DocumentController::new(&plain);
+    let (_, before) = frame(&mut c, &plain);
+    assert_eq!(
+        c.handle(&plain, DocumentKey::NextRegion),
+        Ok(Outcome::Continue)
+    );
+    assert_eq!(c.focused_item(), Some(("place-list", "home")));
+    let (_, after) = frame(&mut c, &plain);
+    assert_eq!(before, after);
+    assert!(!shown(&after).contains("[Places]"));
 }

@@ -2,11 +2,12 @@
 use std::borrow::Cow;
 
 use crate::{
-    present::{self, drawn_width, Focus, Presentation, RowKind, Shown},
+    present::{self, drawn_width, Focus, Presentation, Row, RowKind, Shown},
+    regions::{self, Arrangement, Place, Plan, Region},
     KeyInput, RenderError,
 };
 use manyui_cli::bidi;
-use manyui_core::{Document, Labels, PrivateView};
+use manyui_core::{Document, Labels, PrivateView, RegionRole};
 use ratatui::{
     layout::{Alignment, Rect},
     style::{Modifier, Style},
@@ -268,17 +269,38 @@ fn qr_lines(width: usize, modules: &[bool], area_width: usize) -> Option<Zeroizi
     Some(lines)
 }
 
-/// Where a frame drew what a row menu is placed by (MUI-068 CM-15, CM-17):
-/// no document text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Where a frame drew what a row menu is placed by (MUI-068 CM-15, CM-17),
+/// and how it arranged the regions (MUI-070): no document text.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Drawn {
+    /// The page of the body, or, with regions drawn apart, of the region
+    /// scrolled: the one that holds the focus, else `Main`.
     pub page: PageInfo,
     /// The line of the frame's inner area that holds the focused row or
     /// choice, when one is drawn on a line of its own.
     pub focus_line: Option<usize>,
     /// The lines the footer takes at the bottom of the inner area, with the
-    /// focused row's whole text pinned with it.
+    /// focused row's whole text pinned with it, and the region bar.
     pub footer_lines: usize,
+    /// The arrangement drawn; `None` on a screen without regions.
+    pub arrangement: Option<Arrangement>,
+    /// With regions drawn apart, the region whose page `page` is, as an
+    /// index of [`regions::ordered`].
+    pub scrolled: Option<usize>,
+    /// With regions drawn apart, each region's offset as drawn, clamped,
+    /// for the regions of [`regions::ordered`]; `None` when unchanged.
+    pub offsets: Option<Vec<usize>>,
+}
+
+/// What a controller keeps of the regions between frames (MUI-070): the
+/// arrangement it drew last on the same revision and size, which the next
+/// frame keeps while it shows the focus (LR-16), and each region's offset
+/// (its scroll position), by index of [`regions::ordered`]. The free entry
+/// points keep nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RegionState<'a> {
+    pub previous: Option<&'a Arrangement>,
+    pub offsets: Option<&'a [usize]>,
 }
 
 /// [`render_document_paged_focus`] with the hints of the shortcuts `input`
@@ -286,6 +308,7 @@ pub(crate) struct Drawn {
 /// [`crate::DocumentController`] draws, since it decodes them, and where
 /// the focus and the footer were drawn, for its row menu. The public entry
 /// points draw no hint: they decode no shortcut.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_document_paged_hints(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -294,6 +317,7 @@ pub(crate) fn render_document_paged_hints(
     requested_offset: usize,
     presentation: &Presentation<'_>,
     input: KeyInput,
+    state: RegionState<'_>,
 ) -> Result<Drawn, RenderError> {
     render_layout(
         frame,
@@ -305,6 +329,7 @@ pub(crate) fn render_document_paged_hints(
         presentation,
         Mode::Paged,
         Some(input),
+        state,
     )
 }
 
@@ -332,6 +357,7 @@ fn render(
         presentation,
         mode,
         hints,
+        RegionState::default(),
     )?;
     Ok(drawn.page)
 }
@@ -353,6 +379,7 @@ fn render_layout(
     presentation: &Presentation<'_>,
     mode: Mode,
     hints: Option<KeyInput>,
+    state: RegionState<'_>,
 ) -> Result<Drawn, RenderError> {
     if view.is_some() {
         crate::copy::private_frame_drawn();
@@ -367,6 +394,7 @@ fn render_layout(
         presentation,
         mode,
         hints,
+        state,
     );
     if view.is_none() && drawn.is_ok() {
         crate::copy::public_frame_drawn();
@@ -375,6 +403,12 @@ fn render_layout(
 }
 
 /// [`render_layout`], without the clipboard's mark.
+///
+/// A screen with regions (MUI-070) is arranged by width in a page
+/// ([`regions::arrange`], [`draw_arranged`]); otherwise, and when the
+/// arrangement cannot be drawn, its regions are drawn stacked, as groups
+/// are (LR-14), the title of the region that holds the focus marked
+/// (LR-25). A screen without regions draws as before.
 #[allow(clippy::too_many_arguments)]
 fn draw_layout(
     frame: &mut Frame<'_>,
@@ -386,6 +420,7 @@ fn draw_layout(
     presentation: &Presentation<'_>,
     mode: Mode,
     hints: Option<KeyInput>,
+    state: RegionState<'_>,
 ) -> Result<Drawn, RenderError> {
     // A full-view document is drawn whole or refused from every entry
     // point, exactly as `render_document_complete` draws it (MUI-072,
@@ -416,18 +451,61 @@ fn draw_layout(
     if drawn_width(&title) > width {
         return Err(RenderError::ContentDoesNotFit);
     }
+    let ordered = regions::ordered(document);
+    let place = regions::focus_place(document, &ordered, focus);
+    // In a page, the regions are arranged by width (MUI-070 §4): kept as
+    // the last frame had them while it shows the focus (LR-16). A frame
+    // that cannot draw the arrangement draws them stacked (LR-14).
+    if !ordered.is_empty() && view.is_none() && !complete {
+        let arrangement = match state.previous {
+            Some(previous) if previous.shows(place) => previous.clone(),
+            _ => regions::arrange(document, &ordered, area.width, place),
+        };
+        if let Arrangement::Arranged(plan) = arrangement {
+            let arranged = draw_arranged(
+                frame,
+                area,
+                document,
+                &ordered,
+                plan,
+                place,
+                focus,
+                requested_offset,
+                state.offsets,
+                presentation,
+                &shown,
+                &title,
+            );
+            if let Ok(drawn) = arranged {
+                return Ok(drawn);
+            }
+        }
+    }
     let entries = document.display_entries();
     let footer_entries = document.footer_entries();
     let untrusted = document.untrusted_columns();
-    let rows = present::shown_rows(
-        &entries,
-        presentation,
-        focus,
-        view,
-        width,
-        untrusted,
-        &shown,
-    )?;
+    let rows = if ordered.is_empty() {
+        present::shown_rows(
+            &entries,
+            presentation,
+            focus,
+            view,
+            width,
+            untrusted,
+            &shown,
+        )?
+    } else {
+        regions::stacked_rows(
+            &entries,
+            &ordered,
+            place,
+            presentation,
+            focus,
+            width,
+            untrusted,
+            &shown,
+        )?
+    };
     let footer_rows = present::shown_rows(
         &footer_entries,
         presentation,
@@ -470,134 +548,29 @@ fn draw_layout(
             _ => None,
         })
         .collect();
-    let mut body = Vec::new();
-    // The focused row's full text when it was cut: pinned with the footer.
-    let mut detail = Vec::new();
-    let mut focused_line = None;
-    // Wrapped rows before the focused choice: its natural position.
-    let mut focus_position = 0;
-    // The focused tiles block: where it starts in the body and its height.
-    let mut tiles_focus = None;
-    // The focused text entry: the body line of its caret, or of its first
-    // line, and the line and column of its caret cell in the body or the
+    let block = tiles_size(area).map_or(height, |(_, rows)| usize::from(rows));
+    let Body {
+        lines: body,
+        detail,
+        focused_line,
+        focus_position,
+        tiles_focus,
+        entry_line,
+        caret: body_caret,
+    } = body_lines(
+        &rows,
+        &qr,
+        &shown,
+        presentation,
+        focus,
+        focus_index,
+        width,
+        height,
+        block,
+    )?;
+    // The line and column of the focused text entry's caret cell in the
     // footer.
-    let mut entry_line = None;
-    let mut body_caret = None;
     let mut footer_caret = None;
-    for (index, row) in rows.iter().enumerate() {
-        if let RowKind::Tiles {
-            widget,
-            tiles,
-            selected,
-        } = row.kind
-        {
-            let block = tiles_size(area).map_or(height, |(_, rows)| usize::from(rows));
-            let focused = matches!(focus, Some(Focus::Item { widget: w, .. }) if w == widget);
-            if focused {
-                tiles_focus = Some((body.len(), block));
-            }
-            // Labels as drawn: each a field, in visual order.
-            let literal = shown.literal(widget);
-            let field = |text: &str| shown.console(&shown.field(text, literal));
-            let label = |text: &str| {
-                let text = field(text);
-                shown.drawn(&text, 0..text.len()).into_owned()
-            };
-            let mut labelled = Vec::with_capacity(tiles.len());
-            for tile in tiles {
-                let tile = manyui_core::Tile {
-                    label: tile.label.as_deref().map(label),
-                    detail: tile.detail.as_deref().map(label),
-                    ..tile.clone()
-                };
-                for text in [&tile.label, &tile.detail].into_iter().flatten() {
-                    shown.check(text)?;
-                }
-                labelled.push(tile);
-            }
-            let drawn = crate::tiles::tile_lines(&labelled, selected, width, block, presentation);
-            body.extend(drawn.lines);
-            // The focused selection's label when it is not drawn whole in
-            // the tile: pinned with the footer, as a cut focused row is.
-            let chosen = selected.and_then(|id| tiles.iter().find(|tile| tile.id == id));
-            if let (true, false, Some(tile)) = (focused, drawn.selected_label_drawn, chosen) {
-                let text = [&tile.label, &tile.detail]
-                    .into_iter()
-                    .flatten()
-                    .map(|text| field(text))
-                    .collect::<Vec<_>>()
-                    .join("  ");
-                if !text.is_empty() {
-                    let style = row.style(presentation, false);
-                    let cap = 3.min(height / 3).max(1);
-                    let wrapped = drawn_lines(&shown, &text, width)?;
-                    if wrapped.len() > cap {
-                        for line in tail_from(&shown, "", &text, width, cap) {
-                            let line = shown.drawn(&line, 0..line.len()).into_owned();
-                            detail.push(aligned(&shown, Line::styled(line, style)));
-                        }
-                    } else {
-                        for line in wrapped {
-                            detail.push(aligned(&shown, Line::styled(line.into_owned(), style)));
-                        }
-                    }
-                }
-            }
-            continue;
-        }
-        if let RowKind::Entry { caret } = row.kind {
-            let (lines, cell) = entry_lines(&shown, &row.text, caret, width)?;
-            entry_line = Some(body.len() + cell.map_or(0, |(line, _)| line));
-            body_caret = cell.map(|(line, column)| (body.len() + line, column));
-            body.extend(lines);
-            continue;
-        }
-        let wrapped = drawn_lines(&shown, &row.text, width)?;
-        if matches!(row.kind, RowKind::Detail) {
-            let style = row.style(presentation, false);
-            // At most three lines, or a third of the height: beyond, the
-            // row number and the end of the text. Rows may still differ
-            // only in the middle: a destructive activation is confirmed by
-            // the host with the item's whole identity (MUI-031).
-            let cap = 3.min(height / 3).max(1);
-            if wrapped.len() > cap {
-                for line in tail_lines(&shown, &row.text, width, cap) {
-                    let line = shown.drawn(&line, 0..line.len()).into_owned();
-                    detail.push(aligned(&shown, Line::styled(line, style)));
-                }
-            } else {
-                detail.extend(
-                    wrapped
-                        .into_iter()
-                        .map(|line| aligned(&shown, Line::styled(line, style))),
-                );
-            }
-            continue;
-        }
-        let focused = Some(index) == focus_index;
-        if focused {
-            if wrapped.len() != 1 {
-                return Err(RenderError::FocusedChoiceTooWide);
-            }
-            focus_position = body.len();
-            focused_line = wrapped
-                .into_iter()
-                .next()
-                .map(|line| aligned(&shown, Line::styled(line, row.style(presentation, true))));
-        } else if let Some(lines) = &qr[index] {
-            body.extend(lines.iter().map(|line| Line::from(line.as_str())));
-        } else if matches!(row.kind, RowKind::Matrix { .. }) {
-            let dim = Style::default().add_modifier(Modifier::DIM);
-            body.extend(wrapped.into_iter().map(|line| Line::styled(line, dim)));
-        } else {
-            let style = row.style(presentation, false);
-            body.extend(
-                wrapped
-                    .into_iter()
-                    .map(|line| aligned(&shown, Line::styled(line, style))),
-            );
-        }
-    }
     let mut footer = detail;
     for row in &footer_rows {
         if let RowKind::Entry { caret } = row.kind {
@@ -725,6 +698,645 @@ fn draw_layout(
         page,
         focus_line,
         footer_lines,
+        arrangement: (!ordered.is_empty()).then_some(Arrangement::Stacked),
+        scrolled: None,
+        offsets: None,
+    })
+}
+
+/// Draw `plan`, the regions of `document` side by side or one at a time
+/// (MUI-070 §4), in `area` with the frame and `title` of every page: the
+/// root group's heading and `Toolbar` on top in full width, the regions of
+/// the row beside each other one column apart, mirrored in a right-to-left
+/// document (LR-09), then the focused row's whole text, the region bar
+/// naming each collapsed region and the key that reaches it (LR-12), and
+/// the footer, pinned.
+///
+/// Each region of the row is paged on its own, from its offset in
+/// `offsets`, or, without them, the region that holds the focus from
+/// `requested_offset` and the others from the top: the focus is kept in
+/// view as a page keeps it. `Toolbar` is drawn whole; it is collapsed into
+/// the region bar when it would take more than a third of the height,
+/// unless it holds the focus or what LR-13 keeps (LR-11).
+///
+/// Nothing is drawn on an error, such as a focused choice wider than its
+/// region or a bar wider than the frame, so that the caller draws the
+/// regions stacked instead (LR-14): a frame never hides what does not fit.
+#[allow(clippy::too_many_arguments)]
+fn draw_arranged(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    document: &Document,
+    ordered: &[Region<'_>],
+    mut plan: Plan,
+    place: Place,
+    focus: Option<Focus<'_>>,
+    requested_offset: usize,
+    offsets: Option<&[usize]>,
+    presentation: &Presentation<'_>,
+    shown: &Shown<'_>,
+    title: &str,
+) -> Result<Drawn, RenderError> {
+    let inner = Rect {
+        x: area.x + 1,
+        y: area.y + 1,
+        width: area.width - 2,
+        height: area.height - 2,
+    };
+    let width = usize::from(inner.width);
+    let height = usize::from(inner.height);
+    let block = tiles_size(area).map_or(height, |(_, rows)| usize::from(rows));
+    let entries = document.display_entries();
+    let footer_entries = document.footer_entries();
+    let untrusted = document.untrusted_columns();
+    let focus_in = |index: usize| focus.filter(|_| place == Place::Region(index));
+    // The rows of each part, built before the lines that borrow from them.
+    // Before the first region: the root group's heading, when it has one.
+    let first = entries
+        .iter()
+        .position(|entry| ordered.iter().any(|region| region.id == entry.widget.id()))
+        .unwrap_or(entries.len());
+    let top_rows = present::shown_rows(
+        &entries[..first],
+        presentation,
+        None,
+        None,
+        width,
+        untrusted,
+        shown,
+    )?;
+    // `Toolbar`, drawn whole: its title, then what it holds.
+    let mut toolbar_rows = Vec::new();
+    if let Some(index) = plan.toolbar {
+        let focused = place == Place::Region(index);
+        toolbar_rows.push(regions::title_row(shown, &ordered[index], 0, focused));
+        toolbar_rows.extend(regions::region_rows(
+            &entries,
+            &ordered[index],
+            focused,
+            presentation,
+            focus,
+            width,
+            untrusted,
+            shown,
+        )?);
+    }
+    // The regions of the row: each one's title, pinned above what it holds.
+    let titles: Vec<Row<'_>> = plan
+        .row
+        .iter()
+        .map(|&(index, _)| {
+            let focused = place == Place::Region(index);
+            regions::title_row(shown, &ordered[index], 0, focused)
+        })
+        .collect();
+    let mut pane_rows = Vec::with_capacity(plan.row.len());
+    for &(index, cells) in &plan.row {
+        pane_rows.push(regions::region_rows(
+            &entries,
+            &ordered[index],
+            place == Place::Region(index),
+            presentation,
+            focus,
+            usize::from(cells),
+            untrusted,
+            shown,
+        )?);
+    }
+    let footer_rows = present::shown_rows(
+        &footer_entries,
+        presentation,
+        focus.filter(|_| place == Place::Footer),
+        None,
+        width,
+        untrusted,
+        shown,
+    )?;
+    // Public text only: escaped already, so what remains is a bug, and
+    // every row is checked for the console font as a page checks it.
+    let all = || {
+        top_rows
+            .iter()
+            .chain(&toolbar_rows)
+            .chain(&titles)
+            .chain(pane_rows.iter().flatten())
+            .chain(&footer_rows)
+    };
+    if all().any(|row| row.text.chars().any(|ch| ch != '\n' && ch.is_control())) {
+        return Err(RenderError::UnsupportedControl);
+    }
+    for row in all() {
+        shown.check(&row.text)?;
+    }
+    // A focused text entry must be drawn, in a region drawn or the footer.
+    if matches!(focus, Some(Focus::Entry(_)))
+        && !all().any(|row| matches!(row.kind, RowKind::Entry { .. }))
+    {
+        return Err(RenderError::InvalidFocus);
+    }
+    // No QR code on a screen with regions: a private view has none (LR-35).
+    let longest = all().count();
+    let no_qr: Vec<Option<Zeroizing<Vec<String>>>> = (0..longest).map(|_| None).collect();
+    let top = body_lines(
+        &top_rows,
+        &no_qr,
+        shown,
+        presentation,
+        None,
+        None,
+        width,
+        height,
+        block,
+    )?;
+    let toolbar_focus = plan.toolbar.and_then(focus_in);
+    let toolbar_index = present::focus_index(&toolbar_rows, toolbar_focus)?;
+    let mut toolbar = body_lines(
+        &toolbar_rows,
+        &no_qr,
+        shown,
+        presentation,
+        toolbar_focus,
+        toolbar_index,
+        width,
+        height,
+        block,
+    )?;
+    // `Toolbar` collapses only when it would take more than a third of the
+    // height, and never while it holds the focus or what LR-13 keeps.
+    let toolbar_height = toolbar.lines.len() + usize::from(toolbar.focused_line.is_some());
+    if let Some(index) = plan.toolbar {
+        let kept = toolbar_focus.is_some() || regions::pinned(document, ordered[index].group);
+        if 3 * toolbar_height > height && !kept {
+            plan.toolbar = None;
+            plan.collapsed.push(index);
+            plan.collapsed.sort_unstable();
+            toolbar = Body::default();
+        }
+    }
+    let toolbar_height = toolbar.lines.len() + usize::from(toolbar.focused_line.is_some());
+    let mut heads = Vec::with_capacity(plan.row.len());
+    for (title, &(_, cells)) in titles.iter().zip(&plan.row) {
+        let style = title.style(presentation, false);
+        let lines: Vec<Line<'_>> = drawn_lines(shown, &title.text, usize::from(cells))?
+            .into_iter()
+            .map(|line| aligned(shown, Line::styled(line, style)))
+            .collect();
+        heads.push(lines);
+    }
+    let mut bodies = Vec::with_capacity(plan.row.len());
+    for (rows, &(index, cells)) in pane_rows.iter().zip(&plan.row) {
+        let pane_focus = focus_in(index);
+        let focus_index = present::focus_index(rows, pane_focus)?;
+        bodies.push(body_lines(
+            rows,
+            &no_qr,
+            shown,
+            presentation,
+            pane_focus,
+            focus_index,
+            usize::from(cells),
+            height,
+            block,
+        )?);
+    }
+    // The focused row's whole text, pinned with the footer, wherever it is.
+    let mut detail = std::mem::take(&mut toolbar.detail);
+    for body in &mut bodies {
+        detail.append(&mut body.detail);
+    }
+    let bar = if plan.collapsed.is_empty() {
+        None
+    } else {
+        let text = regions::bar_text(shown, &presentation.labels, ordered, &plan.collapsed);
+        if text.chars().any(char::is_control) {
+            return Err(RenderError::UnsupportedControl);
+        }
+        shown.check(&text)?;
+        let line = shown.drawn(&text, 0..text.len()).into_owned();
+        // One line, never cut: a collapsed region stays named (LR-12).
+        if drawn_width(&line) > width {
+            return Err(RenderError::ContentDoesNotFit);
+        }
+        Some(aligned(shown, Line::raw(line)))
+    };
+    let mut footer = Vec::new();
+    let mut footer_caret = None;
+    for row in &footer_rows {
+        if let RowKind::Entry { caret } = row.kind {
+            let (lines, cell) = entry_lines(shown, &row.text, caret, width)?;
+            footer_caret = cell.map(|(line, column)| (footer.len() + line, column));
+            footer.extend(lines);
+            continue;
+        }
+        let style = row.style(presentation, false);
+        footer.extend(
+            drawn_lines(shown, &row.text, width)?
+                .into_iter()
+                .map(|line| aligned(shown, Line::styled(line, style))),
+        );
+    }
+    let top_height = top.lines.len();
+    let above = top_height + toolbar_height;
+    let below = detail.len() + usize::from(bar.is_some()) + footer.len();
+    let row_height = height
+        .checked_sub(above + below)
+        .filter(|&rows| rows > 0)
+        .ok_or(RenderError::AreaTooSmall)?;
+    let toolbar = window(toolbar, toolbar_height, 0, toolbar_focus)?;
+    // The region scrolled: the one that holds the focus, else `Main`.
+    let scroll = plan
+        .row
+        .iter()
+        .position(|&(index, _)| place == Place::Region(index))
+        .or_else(|| {
+            plan.row
+                .iter()
+                .position(|&(index, _)| ordered[index].role == RegionRole::Main)
+        })
+        .unwrap_or(0);
+    let mut drawn_offsets = offsets.map_or_else(|| vec![0; ordered.len()], <[usize]>::to_vec);
+    let mut panes = Vec::with_capacity(bodies.len());
+    for (position, (body, &(index, _))) in bodies.into_iter().zip(&plan.row).enumerate() {
+        let requested = match offsets {
+            Some(offsets) => offsets.get(index).copied().unwrap_or(0),
+            None if position == scroll => requested_offset,
+            None => 0,
+        };
+        // Below its title.
+        let room = row_height
+            .checked_sub(heads[position].len())
+            .ok_or(RenderError::AreaTooSmall)?;
+        let pane = window(body, room, requested, focus_in(index))?;
+        if let Some(offset) = drawn_offsets.get_mut(index) {
+            *offset = pane.page.offset;
+        }
+        panes.push(pane);
+    }
+    // Everything fits: draw. The frame and title first, as a page has them.
+    let frame_block = Block::default()
+        .borders(Borders::ALL)
+        .border_set(presentation.border_set())
+        .border_style(presentation.theme.border);
+    frame.render_widget(
+        Paragraph::new(Vec::<Line<'_>>::new()).block(titled(shown, frame_block, title.to_owned())),
+        area,
+    );
+    let mut cursor = None;
+    let mut focus_line = None;
+    let row_y = inner.y + above as u16;
+    let mut lines = top.lines;
+    lines.extend(toolbar.lines);
+    frame.render_widget(
+        Paragraph::new(lines),
+        Rect {
+            height: above as u16,
+            ..inner
+        },
+    );
+    if let Some((line, column)) = toolbar.cursor {
+        cursor = Some((
+            inner.x + column as u16,
+            inner.y + (top_height + line) as u16,
+        ));
+    }
+    if let Some(line) = toolbar.focus_line {
+        focus_line = Some(top_height + line);
+    }
+    // From the start side, mirrored in a right-to-left document (LR-09).
+    let mut order: Vec<usize> = (0..panes.len()).collect();
+    if shown.rtl() {
+        order.reverse();
+    }
+    let separator = vec![Line::raw(presentation.border_set().vertical_left); row_height];
+    let mut x = inner.x;
+    for (drawn, &position) in order.iter().enumerate() {
+        if drawn > 0 {
+            frame.render_widget(
+                Paragraph::new(separator.clone()).style(presentation.theme.border),
+                Rect {
+                    x,
+                    y: row_y,
+                    width: 1,
+                    height: row_height as u16,
+                },
+            );
+            x += 1;
+        }
+        let cells = plan.row[position].1;
+        let pane = &mut panes[position];
+        let head = heads[position].len();
+        if let Some((line, column)) = pane.cursor {
+            cursor = Some((x + column as u16, row_y + (head + line) as u16));
+        }
+        if let Some(line) = pane.focus_line {
+            focus_line = Some(above + head + line);
+        }
+        let mut lines = std::mem::take(&mut heads[position]);
+        lines.append(&mut pane.lines);
+        frame.render_widget(
+            Paragraph::new(lines),
+            Rect {
+                x,
+                y: row_y,
+                width: cells,
+                height: row_height as u16,
+            },
+        );
+        x += cells;
+    }
+    let bottom_y = row_y + row_height as u16;
+    if let Some((line, column)) = footer_caret {
+        let before = detail.len() + usize::from(bar.is_some());
+        cursor = Some((inner.x + column as u16, bottom_y + (before + line) as u16));
+    }
+    let mut lines = detail;
+    lines.extend(bar);
+    lines.extend(footer);
+    frame.render_widget(
+        Paragraph::new(lines),
+        Rect {
+            y: bottom_y,
+            height: below as u16,
+            ..inner
+        },
+    );
+    if let Some(position) = cursor {
+        frame.set_cursor_position(position);
+    }
+    let scrolled = plan.row.get(scroll).map(|&(index, _)| index);
+    Ok(Drawn {
+        page: panes[scroll].page,
+        focus_line,
+        footer_lines: below,
+        arrangement: Some(Arrangement::Arranged(plan)),
+        scrolled,
+        offsets: Some(drawn_offsets),
+    })
+}
+
+/// One part of a frame with regions drawn apart: its lines, and the line of
+/// its focused row or choice and its caret cell, if it holds them.
+struct Pane<'t> {
+    lines: Vec<Line<'t>>,
+    focus_line: Option<usize>,
+    cursor: Option<(usize, usize)>,
+    page: PageInfo,
+}
+
+/// `body` paged in `height` lines from `requested_offset`, as
+/// [`draw_layout`] pages a body (MUI-070 LR-20): a focused row and a
+/// caret scrolled into view, focused tiles scrolled whole into view when
+/// they fit, a focused choice in reading order or pinned at the nearest
+/// edge.
+fn window<'t>(
+    body: Body<'t>,
+    height: usize,
+    requested_offset: usize,
+    focus: Option<Focus<'_>>,
+) -> Result<Pane<'t>, RenderError> {
+    let Body {
+        lines: body,
+        focused_line,
+        focus_position,
+        tiles_focus,
+        entry_line,
+        caret,
+        ..
+    } = body;
+    let body_height = height
+        .checked_sub(usize::from(focused_line.is_some()))
+        .ok_or(RenderError::AreaTooSmall)?;
+    if body_height == 0 && !body.is_empty() {
+        return Err(RenderError::AreaTooSmall);
+    }
+    let max_offset = body.len().saturating_sub(body_height);
+    let requested_offset = match focus {
+        Some(Focus::Item { .. }) if focused_line.is_some() => {
+            if focus_position < requested_offset {
+                focus_position
+            } else if focus_position > requested_offset + body_height {
+                focus_position - body_height
+            } else {
+                requested_offset
+            }
+        }
+        Some(Focus::Item { .. }) => match tiles_focus {
+            Some((start, block))
+                if start < requested_offset || start + block > requested_offset + body_height =>
+            {
+                start
+            }
+            _ => requested_offset,
+        },
+        Some(Focus::Entry(_)) => match entry_line {
+            Some(line) if line < requested_offset => line,
+            Some(line) if line >= requested_offset + body_height => line + 1 - body_height,
+            _ => requested_offset,
+        },
+        _ => requested_offset,
+    };
+    let offset = requested_offset.min(max_offset);
+    let cursor = caret
+        .filter(|(line, _)| (offset..offset + body_height).contains(line))
+        .map(|(line, column)| (line - offset, column));
+    let content_rows = body.len();
+    let visible_content_rows = content_rows.saturating_sub(offset).min(body_height);
+    let mut lines: Vec<Line<'t>> = body.into_iter().skip(offset).take(body_height).collect();
+    let mut focus_line = None;
+    if let Some(focus) = focused_line {
+        let at = if focus_position < offset {
+            0
+        } else if focus_position <= offset + lines.len() {
+            focus_position - offset
+        } else {
+            lines.len().max(body_height)
+        };
+        if at > lines.len() {
+            lines.resize(at, Line::default());
+        }
+        lines.insert(at, focus);
+        focus_line = Some(at);
+    }
+    Ok(Pane {
+        lines,
+        focus_line,
+        cursor,
+        page: PageInfo {
+            offset,
+            max_offset,
+            content_rows,
+            visible_content_rows,
+        },
+    })
+}
+
+/// A body's lines before it is paged ([`body_lines`]).
+#[derive(Default)]
+struct Body<'t> {
+    lines: Vec<Line<'t>>,
+    /// The focused row's full text when it was cut: pinned with the footer.
+    detail: Vec<Line<'t>>,
+    /// The focused row or choice, on a line of its own, and the wrapped
+    /// lines before it: its natural position.
+    focused_line: Option<Line<'t>>,
+    focus_position: usize,
+    /// The focused tiles block: where it starts in the body and its height.
+    tiles_focus: Option<(usize, usize)>,
+    /// The focused text entry: the body line of its caret, or of its first
+    /// line, and the line and column of its caret cell.
+    entry_line: Option<usize>,
+    caret: Option<(usize, usize)>,
+}
+
+/// The lines of a body's rows before it is paged, and where its focus is
+/// (see [`Body`]): built once for the whole body, and once for each region
+/// drawn apart (MUI-070). `tile_block` is the height of a tiles block.
+#[allow(clippy::too_many_arguments)]
+fn body_lines<'t>(
+    rows: &'t [Row<'_>],
+    qr: &'t [Option<Zeroizing<Vec<String>>>],
+    shown: &Shown<'_>,
+    presentation: &Presentation<'_>,
+    focus: Option<Focus<'_>>,
+    focus_index: Option<usize>,
+    width: usize,
+    height: usize,
+    tile_block: usize,
+) -> Result<Body<'t>, RenderError> {
+    let mut body = Vec::new();
+    // The focused row's full text when it was cut: pinned with the footer.
+    let mut detail = Vec::new();
+    let mut focused_line = None;
+    // Wrapped rows before the focused choice: its natural position.
+    let mut focus_position = 0;
+    // The focused tiles block: where it starts in the body and its height.
+    let mut tiles_focus = None;
+    // The focused text entry: the body line of its caret, or of its first
+    // line, and the line and column of its caret cell in the body.
+    let mut entry_line = None;
+    let mut body_caret = None;
+    for (index, row) in rows.iter().enumerate() {
+        if let RowKind::Tiles {
+            widget,
+            tiles,
+            selected,
+        } = row.kind
+        {
+            let block = tile_block;
+            let focused = matches!(focus, Some(Focus::Item { widget: w, .. }) if w == widget);
+            if focused {
+                tiles_focus = Some((body.len(), block));
+            }
+            // Labels as drawn: each a field, in visual order.
+            let literal = shown.literal(widget);
+            let field = |text: &str| shown.console(&shown.field(text, literal));
+            let label = |text: &str| {
+                let text = field(text);
+                shown.drawn(&text, 0..text.len()).into_owned()
+            };
+            let mut labelled = Vec::with_capacity(tiles.len());
+            for tile in tiles {
+                let tile = manyui_core::Tile {
+                    label: tile.label.as_deref().map(label),
+                    detail: tile.detail.as_deref().map(label),
+                    ..tile.clone()
+                };
+                for text in [&tile.label, &tile.detail].into_iter().flatten() {
+                    shown.check(text)?;
+                }
+                labelled.push(tile);
+            }
+            let drawn = crate::tiles::tile_lines(&labelled, selected, width, block, presentation);
+            body.extend(drawn.lines);
+            // The focused selection's label when it is not drawn whole in
+            // the tile: pinned with the footer, as a cut focused row is.
+            let chosen = selected.and_then(|id| tiles.iter().find(|tile| tile.id == id));
+            if let (true, false, Some(tile)) = (focused, drawn.selected_label_drawn, chosen) {
+                let text = [&tile.label, &tile.detail]
+                    .into_iter()
+                    .flatten()
+                    .map(|text| field(text))
+                    .collect::<Vec<_>>()
+                    .join("  ");
+                if !text.is_empty() {
+                    let style = row.style(presentation, false);
+                    let cap = 3.min(height / 3).max(1);
+                    let wrapped = drawn_lines(shown, &text, width)?;
+                    if wrapped.len() > cap {
+                        for line in tail_from(shown, "", &text, width, cap) {
+                            let line = shown.drawn(&line, 0..line.len()).into_owned();
+                            detail.push(aligned(shown, Line::styled(line, style)));
+                        }
+                    } else {
+                        for line in wrapped {
+                            detail.push(aligned(shown, Line::styled(line.into_owned(), style)));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if let RowKind::Entry { caret } = row.kind {
+            let (lines, cell) = entry_lines(shown, &row.text, caret, width)?;
+            entry_line = Some(body.len() + cell.map_or(0, |(line, _)| line));
+            body_caret = cell.map(|(line, column)| (body.len() + line, column));
+            body.extend(lines);
+            continue;
+        }
+        let wrapped = drawn_lines(shown, &row.text, width)?;
+        if matches!(row.kind, RowKind::Detail) {
+            let style = row.style(presentation, false);
+            // At most three lines, or a third of the height: beyond, the
+            // row number and the end of the text. Rows may still differ
+            // only in the middle: a destructive activation is confirmed by
+            // the host with the item's whole identity (MUI-031).
+            let cap = 3.min(height / 3).max(1);
+            if wrapped.len() > cap {
+                for line in tail_lines(shown, &row.text, width, cap) {
+                    let line = shown.drawn(&line, 0..line.len()).into_owned();
+                    detail.push(aligned(shown, Line::styled(line, style)));
+                }
+            } else {
+                detail.extend(
+                    wrapped
+                        .into_iter()
+                        .map(|line| aligned(shown, Line::styled(line, style))),
+                );
+            }
+            continue;
+        }
+        let focused = Some(index) == focus_index;
+        if focused {
+            if wrapped.len() != 1 {
+                return Err(RenderError::FocusedChoiceTooWide);
+            }
+            focus_position = body.len();
+            focused_line = wrapped
+                .into_iter()
+                .next()
+                .map(|line| aligned(shown, Line::styled(line, row.style(presentation, true))));
+        } else if let Some(lines) = &qr[index] {
+            body.extend(lines.iter().map(|line| Line::from(line.as_str())));
+        } else if matches!(row.kind, RowKind::Matrix { .. }) {
+            let dim = Style::default().add_modifier(Modifier::DIM);
+            body.extend(wrapped.into_iter().map(|line| Line::styled(line, dim)));
+        } else {
+            let style = row.style(presentation, false);
+            body.extend(
+                wrapped
+                    .into_iter()
+                    .map(|line| aligned(shown, Line::styled(line, style))),
+            );
+        }
+    }
+    Ok(Body {
+        lines: body,
+        detail,
+        focused_line,
+        focus_position,
+        tiles_focus,
+        entry_line,
+        caret: body_caret,
     })
 }
 

@@ -52,6 +52,24 @@
 //! [`OSC52_MAX_TEXT`] bytes, never while a private view is shown, and
 //! never where the terminal is not known to take it. `Ok` means sent,
 //! never copied: the terminal may ignore it.
+//!
+//! Layout regions (MUI-070, step 3): [`DocumentController`] draws a
+//! document with regions side by side from 100 columns (`Navigation`,
+//! `Main` at least 40 columns, `Aside`, mirrored in a right-to-left
+//! document), one region at a time from 80, the one that holds the focus,
+//! and stacked below, as groups are drawn. `Toolbar` stays on top and the
+//! footer below; the regions not drawn are named in a region bar
+//! (`F6 Places | Preview`), and the region that holds the focus has its
+//! title between brackets in reverse video. A region that holds the
+//! focus, a warning, a destructive command or literal text is never
+//! collapsed: where it cannot be drawn beside `Main`, the regions are
+//! stacked. F6 ([`DocumentKey::NextRegion`]) moves the focus to the next
+//! region, Shift+F6 where the terminal reports it, and F16 on the Linux
+//! console ([`DocumentController::set_linux_console`]), to the previous
+//! one ([`DocumentKey::PreviousRegion`]); Tab goes through every region.
+//! A key acts in a region only once a frame has shown it there. A split
+//! hint's `cells` gives a sidebar's width, clamped; splits are not resized
+//! in the TUI. A screen without regions draws as before.
 mod copy;
 mod input;
 mod keys;
@@ -61,6 +79,7 @@ mod menu;
 mod paging;
 mod present;
 mod private;
+mod regions;
 mod tiles;
 
 pub use copy::{CopyError, CopySent, TerminalClipboard, OSC52_MAX_TEXT};

@@ -2,14 +2,15 @@
 use crate::{
     keys,
     menu::{self, Menu},
-    paging::{render_document_paged_hints, Drawn},
+    paging::{render_document_paged_hints, Drawn, RegionState},
+    regions::{self, Arrangement, Place, Region},
     Focus, Key, KeyInput, Navigation, PageInfo, Presentation, RenderError, StaleScreen,
 };
 use manyui_core::{
     commands_act, has_menus, menu_entries, route_shortcut, CaretMove, CommandIntent, CommandName,
     CommandTarget, Document, EntryIntent, ItemAction, ItemIntent, Labels, ListFocus, ListKey,
-    Screen, ScrollAction, Select, Shortcut, ShortcutFocus, ShortcutRoute, StandardCommand,
-    TextEdit, TileFocus, TileKey, Widget,
+    RegionRole, Screen, ScrollAction, Select, Shortcut, ShortcutFocus, ShortcutRoute,
+    StandardCommand, TextEdit, TileFocus, TileKey, Widget,
 };
 use ratatui::{layout::Rect, Frame};
 
@@ -82,6 +83,16 @@ pub enum DocumentKey {
     /// [`Outcome::Intent`], held as a shortcut is; see
     /// [`DocumentController::handle`].
     Standard(StandardCommand),
+    /// Move the focus to the next layout region that has a focus zone, in
+    /// document order, the footer last, wrapping around (MUI-070 LR-18),
+    /// as `DocumentController::decode_key` gives F6 on a screen with
+    /// regions. A focus move only: it activates nothing (LR-22). Nothing
+    /// on a screen without regions.
+    NextRegion,
+    /// The previous region (LR-18), as `DocumentController::decode_key`
+    /// gives Shift+F6 where the terminal reports it, and F16 on the Linux
+    /// console (LR-18a, LR-18b).
+    PreviousRegion,
 }
 
 /// Result of one key. No outcome executes an intent.
@@ -206,6 +217,43 @@ pub struct DocumentController {
     /// A new revision closed the menu: the next frame says so, once
     /// (CM-13).
     menu_closed: bool,
+    /// Layout regions (MUI-070): the zone that last had the focus in each
+    /// region of the document, in document order, then in the footer, to
+    /// go back to it (LR-19). Empty on a screen without regions.
+    memory: Vec<Option<Remembered>>,
+    /// Each region's offset, its scroll position when drawn apart.
+    offsets: Vec<usize>,
+    /// The region whose offset is [`Self::offset`], as the last frame
+    /// drew it apart; `None` when the regions were stacked.
+    scrolled: Option<usize>,
+    /// The last arrangement drawn, with the size and revision it was drawn
+    /// for: the next frame of the same size and revision keeps it while it
+    /// shows the focus (LR-16).
+    arrangement: Option<(Arrangement, (u16, u16), Option<u64>)>,
+    /// The focus moved to another region and no frame has drawn it there
+    /// yet: until one does, only moves between regions and zones, Cancel
+    /// and Interrupt do anything (LR-20).
+    unrevealed: bool,
+    /// The terminal is the Linux virtual console: F16, which its default
+    /// keymap sends for Shift+F6, moves to the previous region (LR-18b).
+    linux_console: bool,
+}
+
+/// The zone that last had the focus in a region (MUI-070 LR-19): a tree,
+/// table, tiles or text entry by its index in the zones, or a choice by
+/// its ID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Remembered {
+    Zone(usize),
+    Choice(String),
+}
+
+/// A stop of Tab and F6 in a region: a tree, table, tiles or text entry by
+/// its index in the zones, or the region's choices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    Zone(usize),
+    Choices,
 }
 
 /// What lifts the guard against a held shortcut's repeats (MUI-061 IA-15):
@@ -410,6 +458,12 @@ impl DocumentController {
         }
         let (action_keys, widget_keys) = bound_keys(document);
         let menus = has_menus(document);
+        let regions = document.regions().len();
+        let memory = if regions == 0 {
+            Vec::new()
+        } else {
+            vec![None; regions + 1]
+        };
         Self {
             screen,
             navigation,
@@ -433,7 +487,29 @@ impl DocumentController {
             menus,
             menu: None,
             menu_closed: false,
+            memory,
+            offsets: vec![0; regions],
+            scrolled: None,
+            arrangement: None,
+            unrevealed: false,
+            linux_console: false,
         }
+    }
+
+    /// Say whether the terminal is the Linux virtual console (`TERM` is
+    /// `linux`), whose default keymap sends Shift+F1 to Shift+F10 as F11 to
+    /// F20 (MUI-070 LR-18b): there, `decode_key` gives F16 as
+    /// [`DocumentKey::PreviousRegion`], the Shift+F6 it stands for. Off
+    /// until set; F16 then gives nothing. F6 alone always cycles through
+    /// every region (LR-18a), and no hint names F16.
+    pub fn set_linux_console(&mut self, linux_console: bool) {
+        self.linux_console = linux_console;
+    }
+
+    /// [`Self::set_linux_console`], as a builder.
+    pub fn with_linux_console(mut self, linux_console: bool) -> Self {
+        self.linux_console = linux_console;
+        self
     }
 
     /// What the terminal's keyboard input tells apart (MUI-068 MK-12,
@@ -631,6 +707,9 @@ impl DocumentController {
             // The focus leaves the menu's row: the menu closes (CM-12).
             self.zone = None;
             self.menu = None;
+            // It may be in a region the frame does not show: shown first
+            // (MUI-070 LR-20).
+            self.unrevealed = self.has_regions();
         }
         Ok(())
     }
@@ -690,6 +769,11 @@ impl DocumentController {
             return Err(RenderError::StaleScreen);
         }
         self.follow(document);
+        // The offset of the region scrolled last is its own (MUI-070), and
+        // an arrangement is kept only on the same size and revision (LR-16).
+        if let Some(offset) = self.scrolled.and_then(|index| self.offsets.get_mut(index)) {
+            *offset = self.offset;
+        }
         // An entry this document no longer holds enabled is drawn unfocused.
         let shown = enabled_entries(document);
         let focus = match (self.focused_item(), self.focused_entry()) {
@@ -698,16 +782,44 @@ impl DocumentController {
             _ => self.focused_choice().map(Focus::Choice),
         };
         let (offset, input) = (self.offset, self.key_input);
-        let rendered =
-            render_document_paged_hints(frame, area, document, focus, offset, presentation, input);
+        let size = (area.width, area.height);
+        let previous = self
+            .arrangement
+            .as_ref()
+            .filter(|(_, drawn, revision)| *drawn == size && *revision == document.revision())
+            .map(|(arrangement, _, _)| arrangement);
+        let state = RegionState {
+            previous,
+            offsets: (!self.offsets.is_empty()).then_some(self.offsets.as_slice()),
+        };
+        let rendered = render_document_paged_hints(
+            frame,
+            area,
+            document,
+            focus,
+            offset,
+            presentation,
+            input,
+            state,
+        );
         let rendered = match rendered {
             Ok(drawn) => self
                 .draw_menu(frame, area, document, presentation, &drawn)
-                .map(|()| drawn.page),
+                .map(|()| drawn),
             Err(error) => Err(error),
         };
         match rendered {
-            Ok(page) => {
+            Ok(drawn) => {
+                let page = drawn.page;
+                self.arrangement = drawn
+                    .arrangement
+                    .map(|arrangement| (arrangement, size, document.revision()));
+                self.scrolled = drawn.scrolled;
+                if let Some(offsets) = drawn.offsets {
+                    self.offsets = offsets;
+                }
+                // The focus is shown where it moved (LR-20).
+                self.unrevealed = false;
                 self.offset = page.offset;
                 self.page = Some(page);
                 // The focused row is now drawn, in view: Enter may act on it.
@@ -956,6 +1068,24 @@ impl DocumentController {
         if self.menu.is_some() {
             return Ok(self.menu_key(document, key));
         }
+        // Moved to a region no frame has shown it in: a key that would act
+        // there acts on nothing until one has (MUI-070 LR-20).
+        let moves = matches!(
+            key,
+            DocumentKey::NextRegion
+                | DocumentKey::PreviousRegion
+                | DocumentKey::NextZone
+                | DocumentKey::PreviousZone
+                | DocumentKey::Cancel
+                | DocumentKey::Interrupt
+        );
+        if self.unrevealed && !moves {
+            return Ok(Outcome::Continue);
+        }
+        if matches!(key, DocumentKey::NextRegion | DocumentKey::PreviousRegion) {
+            self.next_region(document, key == DocumentKey::NextRegion);
+            return Ok(Outcome::Continue);
+        }
         if key == DocumentKey::Menu {
             return Ok(self.open_menu(document));
         }
@@ -980,6 +1110,11 @@ impl DocumentController {
         // until a new revision (CM-10): a held Enter's repeat.
         let repeat = self.chosen_in.is_some() && self.chosen_in == self.zone;
         if key == DocumentKey::Activate && repeat {
+            return Ok(Outcome::Continue);
+        }
+        if matches!(key, DocumentKey::NextZone | DocumentKey::PreviousZone)
+            && self.region_tab(document, key == DocumentKey::NextZone)
+        {
             return Ok(Outcome::Continue);
         }
         if matches!(key, DocumentKey::NextZone | DocumentKey::PreviousZone)
@@ -1036,6 +1171,8 @@ impl DocumentController {
                 DocumentKey::Interrupt => return Ok(Outcome::Interrupt),
                 DocumentKey::NextZone
                 | DocumentKey::PreviousZone
+                | DocumentKey::NextRegion
+                | DocumentKey::PreviousRegion
                 | DocumentKey::Back
                 | DocumentKey::Edit(_)
                 | DocumentKey::Shortcut(_)
@@ -1054,11 +1191,17 @@ impl DocumentController {
         // enabled one the first Up or Down focuses.
         let has_focus = self.navigation.focused().is_some() || self.has_enabled_choice();
         match key {
+            // On a screen with regions, within the focused choice's region
+            // (MUI-070): F6 and Tab go to the others.
             DocumentKey::Previous | DocumentKey::PreviousZone if has_focus => {
-                self.navigation.handle(&self.screen, Key::Previous)?;
+                if !self.step_choice(document, false) {
+                    self.navigation.handle(&self.screen, Key::Previous)?;
+                }
             }
             DocumentKey::Next | DocumentKey::NextZone if has_focus => {
-                self.navigation.handle(&self.screen, Key::Next)?;
+                if !self.step_choice(document, true) {
+                    self.navigation.handle(&self.screen, Key::Next)?;
+                }
             }
             DocumentKey::Previous | DocumentKey::PreviousZone | DocumentKey::LineUp => {
                 self.scroll_to(|o, _| o.saturating_sub(1))
@@ -1090,7 +1233,9 @@ impl DocumentController {
             | DocumentKey::Edit(_)
             | DocumentKey::Shortcut(_)
             | DocumentKey::Standard(_)
-            | DocumentKey::Menu => {}
+            | DocumentKey::Menu
+            | DocumentKey::NextRegion
+            | DocumentKey::PreviousRegion => {}
         }
         Ok(Outcome::Continue)
     }
@@ -1273,6 +1418,8 @@ impl DocumentController {
             | DocumentKey::Next
             | DocumentKey::NextZone
             | DocumentKey::PreviousZone
+            | DocumentKey::NextRegion
+            | DocumentKey::PreviousRegion
             | DocumentKey::SortNext
             | DocumentKey::SortReverse
             | DocumentKey::Back
@@ -1324,6 +1471,228 @@ impl DocumentController {
         if self.zone.is_none() && self.navigation.focused().is_none() {
             self.navigation = Navigation::new(&self.screen);
         }
+    }
+
+    /// Whether the document followed has layout regions (MUI-070).
+    fn has_regions(&self) -> bool {
+        !self.memory.is_empty()
+    }
+
+    /// The region `id` is in, as an index of `regions` ([`regions::ordered`]),
+    /// `regions.len()` for the footer, and `None` for neither.
+    fn region_of(document: &Document, regions: &[Region<'_>], id: &str) -> Option<usize> {
+        match regions::place_of(document, regions, id) {
+            Place::Region(index) => Some(index),
+            Place::Footer => Some(regions.len()),
+            Place::Nowhere => None,
+        }
+    }
+
+    /// The region that holds the focus, as [`Self::region_of`] gives it.
+    fn focus_region(&self, document: &Document, regions: &[Region<'_>]) -> Option<usize> {
+        let id = if let Some(zone) = self.list_zone() {
+            self.lists[zone].widget()
+        } else if let Some(index) = self.entry_zone() {
+            self.entries.get(index)?.as_str()
+        } else {
+            self.focused_choice()?
+        };
+        Self::region_of(document, regions, id)
+    }
+
+    /// The focus zones of the region `region` (`regions.len()` for the
+    /// footer) in Tab order, as MUI-022 orders the zones of a screen: its
+    /// trees, tables and tiles, its enabled text entries, then its choices
+    /// when one of them is enabled.
+    fn region_stops(
+        &self,
+        document: &Document,
+        regions: &[Region<'_>],
+        region: usize,
+    ) -> Vec<Stop> {
+        let here = |id: &str| Self::region_of(document, regions, id) == Some(region);
+        let lists = (0..self.lists.len()).filter(|&index| here(self.lists[index].widget()));
+        let entries = (0..self.entries.len())
+            .filter(|&index| here(self.entries[index].as_str()))
+            .map(|index| self.lists.len() + index);
+        let mut stops: Vec<Stop> = lists.chain(entries).map(Stop::Zone).collect();
+        let choices = self.screen.choices.iter();
+        if choices
+            .filter(|choice| choice.enabled)
+            .any(|choice| here(choice.id.as_str()))
+        {
+            stops.push(Stop::Choices);
+        }
+        stops
+    }
+
+    /// The stop that has the focus: a zone, or the choices once one is
+    /// focused.
+    fn current_stop(&self) -> Option<Stop> {
+        match self.zone {
+            Some(zone) => Some(Stop::Zone(zone)),
+            None => self.navigation.focused().map(|_| Stop::Choices),
+        }
+    }
+
+    /// Keep the zone that has the focus as the one to go back to in the
+    /// region `region` (LR-19).
+    fn remember(&mut self, region: usize) {
+        let remembered = match self.zone {
+            Some(zone) => Some(Remembered::Zone(zone)),
+            None => self
+                .focused_choice()
+                .map(|id| Remembered::Choice(id.to_owned())),
+        };
+        if let Some(slot) = self.memory.get_mut(region) {
+            *slot = remembered;
+        }
+    }
+
+    /// Focus `stop` of the region `region`. Its choices are entered on the
+    /// focused choice when it is one of them, else the one that last had
+    /// the focus there (LR-19), else the first enabled one.
+    fn enter(&mut self, document: &Document, regions: &[Region<'_>], region: usize, stop: Stop) {
+        if let Stop::Zone(zone) = stop {
+            self.zone = Some(zone);
+            return;
+        }
+        self.zone = None;
+        let choices = &self.screen.choices;
+        let here = |index: &usize| {
+            choices.get(*index).is_some_and(|choice| {
+                choice.enabled && Self::region_of(document, regions, &choice.id) == Some(region)
+            })
+        };
+        let remembered = match self.memory.get(region) {
+            Some(Some(Remembered::Choice(id))) => {
+                choices.iter().position(|choice| choice.id == *id)
+            }
+            _ => None,
+        };
+        let focused = self.navigation.focused().filter(here);
+        let first = (0..choices.len()).find(here);
+        self.navigation.focused = focused.or(remembered.filter(here)).or(first);
+    }
+
+    /// F6 and Shift+F6 (MUI-070 LR-18, LR-19, LR-22): the focus to the next
+    /// region, or the previous one, that has a focus zone, in document
+    /// order, the footer last, wrapping around; in that region, to the zone
+    /// that last had the focus there, else its first. Nothing on a screen
+    /// without regions, or when no other region has a zone. A focus move
+    /// only: the next frame shows the region before a key acts in it
+    /// (LR-20).
+    fn next_region(&mut self, document: &Document, forward: bool) {
+        let regions = regions::ordered(document);
+        if regions.is_empty() || !self.has_regions() {
+            return;
+        }
+        let count = regions.len() + 1;
+        let main = regions
+            .iter()
+            .position(|region| region.role == RegionRole::Main)
+            .unwrap_or(0);
+        let current = self.focus_region(document, &regions);
+        let from = current.unwrap_or(main);
+        for step in 1..count {
+            let region = if forward {
+                (from + step) % count
+            } else {
+                (from + count - step) % count
+            };
+            let stops = self.region_stops(document, &regions, region);
+            let Some(&first) = stops.first() else {
+                continue;
+            };
+            let stop = match self.memory.get(region) {
+                Some(Some(Remembered::Zone(zone))) if stops.contains(&Stop::Zone(*zone)) => {
+                    Stop::Zone(*zone)
+                }
+                Some(Some(Remembered::Choice(_))) if stops.contains(&Stop::Choices) => {
+                    Stop::Choices
+                }
+                _ => first,
+            };
+            if let Some(current) = current {
+                self.remember(current);
+            }
+            self.enter(document, &regions, region, stop);
+            self.unrevealed = true;
+            return;
+        }
+    }
+
+    /// Tab and Shift+Tab on a screen with regions (MUI-070 LR-23): through
+    /// every focus zone in document order, region by region, the footer
+    /// last, each region's zones in MUI-022's order; across regions, the
+    /// next frame shows the region before a key acts in it (LR-20). `false`
+    /// without regions, or with one stop only, where Tab does what it did.
+    fn region_tab(&mut self, document: &Document, forward: bool) -> bool {
+        if !self.has_regions() {
+            return false;
+        }
+        let regions = regions::ordered(document);
+        let stops: Vec<(usize, Stop)> = (0..=regions.len())
+            .flat_map(|region| {
+                let stops = self.region_stops(document, &regions, region);
+                stops.into_iter().map(move |stop| (region, stop))
+            })
+            .collect();
+        if stops.len() < 2 {
+            return false;
+        }
+        let region = self.focus_region(document, &regions);
+        let current = self.current_stop().and_then(|current| {
+            stops
+                .iter()
+                .position(|&stop| stop.1 == current && Some(stop.0) == region)
+        });
+        let count = stops.len();
+        let next = match current {
+            Some(at) if forward => (at + 1) % count,
+            Some(at) => (at + count - 1) % count,
+            None if forward => 0,
+            None => count - 1,
+        };
+        let (next_region, stop) = stops[next];
+        if region != Some(next_region) {
+            if let Some(region) = region {
+                self.remember(region);
+            }
+            self.unrevealed = true;
+        }
+        self.enter(document, &regions, next_region, stop);
+        true
+    }
+
+    /// Up and Down on a focused choice of a screen with regions: the
+    /// previous or next enabled choice of the same region, without wrapping
+    /// (MUI-070), so that they never move the focus into a region the frame
+    /// does not show. `false` without regions or a focused choice.
+    fn step_choice(&mut self, document: &Document, forward: bool) -> bool {
+        let Some(current) = self.navigation.focused().filter(|_| self.has_regions()) else {
+            return false;
+        };
+        let regions = regions::ordered(document);
+        let choices = &self.screen.choices;
+        let Some(choice) = choices.get(current) else {
+            return false;
+        };
+        let region = Self::region_of(document, &regions, &choice.id);
+        let here = |index: &usize| {
+            choices.get(*index).is_some_and(|choice| {
+                choice.enabled && Self::region_of(document, &regions, &choice.id) == region
+            })
+        };
+        let next = if forward {
+            (current + 1..choices.len()).find(here)
+        } else {
+            (0..current).rev().find(here)
+        };
+        if let Some(next) = next {
+            self.navigation.focused = Some(next);
+        }
+        true
     }
 
     fn scroll_to(&mut self, next: impl FnOnce(usize, PageInfo) -> usize) {
@@ -1386,6 +1755,9 @@ impl DocumentController {
         if self.menu.is_some() {
             return menu_decode(event);
         }
+        if let Some(key) = self.region_key(event) {
+            return Some(key);
+        }
         if self.opens_menu(event) {
             return Some(DocumentKey::Menu);
         }
@@ -1419,6 +1791,31 @@ impl DocumentController {
             _ => return decode_key(event),
         };
         Some(DocumentKey::Edit(edit))
+    }
+
+    /// The region key `event` names on a screen with regions, as
+    /// [`Self::decode_key`] gives it (MUI-070 LR-18 to LR-18b, LR-22): F6,
+    /// pressed, never repeated, gives [`DocumentKey::NextRegion`], in a
+    /// text entry too; Shift+F6, where the terminal reports it with xterm's
+    /// modifier parameters, and F16 on the Linux console
+    /// ([`Self::set_linux_console`]), give [`DocumentKey::PreviousRegion`].
+    /// Ctrl+F6 is the platform's (LR-24), and gives nothing here.
+    #[cfg(feature = "crossterm")]
+    fn region_key(&self, event: &ratatui::crossterm::event::KeyEvent) -> Option<DocumentKey> {
+        use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+        if !self.has_regions() || event.kind != KeyEventKind::Press {
+            return None;
+        }
+        match (event.code, event.modifiers) {
+            (KeyCode::F(6), modifiers) if modifiers.is_empty() => Some(DocumentKey::NextRegion),
+            (KeyCode::F(6), modifiers) if modifiers == KeyModifiers::SHIFT => {
+                Some(DocumentKey::PreviousRegion)
+            }
+            (KeyCode::F(16), modifiers) if modifiers.is_empty() && self.linux_console => {
+                Some(DocumentKey::PreviousRegion)
+            }
+            _ => None,
+        }
     }
 
     /// Whether `event` opens the row menu, as [`Self::decode_key`] gives it.

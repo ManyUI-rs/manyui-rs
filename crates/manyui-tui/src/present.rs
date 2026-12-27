@@ -539,6 +539,13 @@ pub(crate) enum RowKind<'a> {
     Entry {
         caret: usize,
     },
+    /// The title of a layout region (MUI-070): its group's label, drawn as
+    /// a group's heading; the region that holds the focus is marked by its
+    /// title between brackets, in reverse video, never by colour alone and
+    /// never with the choice marker `> ` (LR-25).
+    Region {
+        focused: bool,
+    },
 }
 
 /// What has focus on a screen: a choice, a row of a tree or table, or a
@@ -591,7 +598,9 @@ impl Row<'_> {
             | RowKind::Tiles { .. }
             | RowKind::Choice { enabled: true }
             | RowKind::Matrix { .. }
-            | RowKind::Entry { .. } => Style::default(),
+            | RowKind::Entry { .. }
+            | RowKind::Region { focused: false } => Style::default(),
+            RowKind::Region { focused: true } => Style::default().add_modifier(Modifier::REVERSED),
             RowKind::Warning => presentation.theme.warning,
             RowKind::OnScreen => Style::default().add_modifier(Modifier::BOLD),
             RowKind::Muted | RowKind::Choice { enabled: false } => {
