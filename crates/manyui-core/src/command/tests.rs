@@ -382,12 +382,16 @@ fn reserved_keys_are_refused() {
         keys.push(key(ShortcutKey::F(number)).with_alt());
         keys.push(key(ShortcutKey::F(number)).with_alt().with_shift());
     }
-    // F10 alone (MK-10) and with Shift (IA-11), Primary with Delete (MK-10).
+    // F10 alone (MK-10) and with Shift (IA-11), Primary with Delete (MK-10),
+    // and F6 alone and with Shift, which move between regions on any screen
+    // (MUI-070 LR-24).
     keys.extend([
         key(ShortcutKey::F(10)),
         key(ShortcutKey::F(10)).with_shift(),
         key(ShortcutKey::Delete).with_primary(),
         key(ShortcutKey::Delete).with_primary().with_shift(),
+        key(ShortcutKey::F(6)),
+        key(ShortcutKey::F(6)).with_shift(),
     ]);
     // The TUI's printable fallbacks for scrolling (IA-11).
     keys.extend([
@@ -467,11 +471,13 @@ fn the_keys_file_manager_asked_for_are_accepted() {
         letter('j').with_primary(),
         // Bare letters and keys (IA-13), Ctrl+F10, Insert, and Shift+Delete
         // for "delete permanently". Shift+Insert and Primary+Insert are the
-        // clipboard's (MK-10a).
+        // clipboard's (MK-10a). Ctrl+F6 is the platform's convention, which
+        // the gate never takes (MUI-070 LR-24).
         letter('r'),
         letter('b').with_shift(),
         letter('r').with_alt(),
         key(ShortcutKey::F(10)).with_primary(),
+        key(ShortcutKey::F(6)).with_primary(),
         key(ShortcutKey::Insert),
         key(ShortcutKey::Delete).with_shift(),
     ];
