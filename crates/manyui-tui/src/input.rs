@@ -6,9 +6,10 @@ use crate::{
     Focus, Key, KeyInput, Navigation, PageInfo, Presentation, RenderError, StaleScreen,
 };
 use manyui_core::{
-    CaretMove, CommandIntent, CommandName, CommandTarget, Document, EntryIntent, Interaction,
-    ItemAction, ItemIntent, Labels, ListFocus, ListKey, Screen, ScrollAction, Select, Shortcut,
-    StandardCommand, StandardDecl, TextEdit, TileFocus, TileKey, Widget,
+    has_menus, menu_entries, CaretMove, CommandIntent, CommandName, CommandTarget, Document,
+    EntryIntent, Interaction, ItemAction, ItemIntent, Labels, ListFocus, ListKey, Screen,
+    ScrollAction, Select, Shortcut, StandardCommand, StandardDecl, TextEdit, TileFocus, TileKey,
+    Widget,
 };
 use ratatui::{layout::Rect, Frame};
 
@@ -289,7 +290,7 @@ fn bound_keys(document: &Document) -> (Vec<Shortcut>, Vec<Shortcut>) {
         .collect();
     for (_, declarations) in document.standard_command_marks() {
         for declared in declarations {
-            let shown = in_menu(declared.command);
+            let shown = declared.command.in_row_menu();
             let host = declared.shortcut.filter(|key| shown || !keys::bare(key));
             widgets.extend(host);
             widgets.extend(keys::standard_key(declared.command));
@@ -316,31 +317,6 @@ fn standard_arrows(document: &Document) -> Vec<(String, StandardCommand)> {
         }
     }
     arrows
-}
-
-/// Whether the row menu lists the standard command `command`, with its
-/// hint: Copy, Cut and Paste (MUI-068 SC-11).
-fn in_menu(command: StandardCommand) -> bool {
-    matches!(
-        command,
-        StandardCommand::Copy | StandardCommand::Cut | StandardCommand::Paste
-    )
-}
-
-/// Whether a widget of `document` has a row menu (MUI-068 CM-01, CM-06):
-/// it declares item commands, or Copy, Cut or Paste, on a screen where
-/// commands act (MK-05a, MK-06).
-fn has_menus(document: &Document) -> bool {
-    let commands = document
-        .item_command_marks()
-        .iter()
-        .any(|(_, commands)| !commands.is_empty());
-    let standard = document
-        .standard_command_marks()
-        .iter()
-        .flat_map(|(_, declarations)| declarations)
-        .any(|declared| in_menu(declared.command));
-    keys::keys_allowed(document) && (commands || standard)
 }
 
 /// The selection of the action `choice` (MUI-051), as activating it gives,
@@ -579,7 +555,7 @@ impl DocumentController {
         let kept = self.menu.as_ref().map(|open| {
             let target = (open.widget.as_str(), open.item.as_str());
             self.focused_item() == Some(target)
-                && menu::entries(document, target.0, target.1) == open.entries
+                && menu_entries(document, target.0, target.1) == open.entries
         });
         match kept {
             Some(true) => {
@@ -1135,7 +1111,7 @@ impl DocumentController {
             .drawn_item
             .as_ref()
             .is_some_and(|(drawn, shown)| drawn == widget && shown == item);
-        let entries = menu::entries(document, widget, item);
+        let entries = menu_entries(document, widget, item);
         if drawn && !entries.is_empty() {
             self.menu = Some(Menu::new(widget, item, entries));
         }
@@ -1222,7 +1198,7 @@ impl DocumentController {
         // IA-13, condition 4: a letter or digit alone acts only beside its
         // drawn hint. The row menu draws those of item commands, Copy, Cut
         // and Paste (CM-15), not of the other standard commands.
-        if keys::bare(&shortcut) && !declared.is_some_and(in_menu) {
+        if keys::bare(&shortcut) && !declared.is_some_and(StandardCommand::in_row_menu) {
             return Outcome::Continue;
         }
         match declared {

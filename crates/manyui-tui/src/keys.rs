@@ -20,7 +20,7 @@
 //! the next key, and so on. The renderer's keys of Cut, Paste, Select all
 //! and Undo, Ctrl+X, Ctrl+V, Ctrl+A and Ctrl+Z (SC-05), and every
 //! Ctrl+letter shortcut of a host, need it.
-use manyui_core::{Document, Labels, Shortcut, ShortcutKey, StandardCommand, Widget};
+use manyui_core::{Document, Shortcut, ShortcutKey, StandardCommand, Widget};
 
 /// What the terminal's keyboard input tells apart, which decides the
 /// shortcuts `manyui-tui` receives (MUI-068 MK-12, MK-13) and the hints it
@@ -255,44 +255,10 @@ pub(crate) fn decode_shortcut(event: &ratatui::crossterm::event::KeyEvent) -> Op
     })
 }
 
-/// A shortcut's hint as `manyui-tui` writes it (MUI-068 MK-19), with the
-/// key names of `labels` joined by `+`: with [`Labels::english`], in
-/// ASCII, `Ctrl+R`, `Shift+F2`, `Del`, `Ins`, and a letter alone as typed,
-/// `r`; with French names, `Maj+F2` and `Suppr`. The modifiers come in the
-/// order Ctrl, Alt, Shift. `None` for a key this renderer cannot name,
-/// which it never receives either.
-pub fn shortcut_hint(shortcut: &Shortcut, labels: &Labels<'_>) -> Option<String> {
-    let modified = shortcut.primary || shortcut.alt || shortcut.shift;
-    let key = match shortcut.key {
-        ShortcutKey::Letter(letter) if letter.is_ascii_alphabetic() => {
-            if modified {
-                letter.to_ascii_uppercase().to_string()
-            } else {
-                letter.to_string()
-            }
-        }
-        ShortcutKey::Digit(digit) if digit <= 9 => digit.to_string(),
-        ShortcutKey::F(number) if (1..=12).contains(&number) => {
-            format!("{}{number}", labels.key_function)
-        }
-        ShortcutKey::Delete => labels.key_delete.to_owned(),
-        ShortcutKey::Insert => labels.key_insert.to_owned(),
-        _ => return None,
-    };
-    let mut hint = String::new();
-    for (on, name) in [
-        (shortcut.primary, labels.key_ctrl),
-        (shortcut.alt, labels.key_alt),
-        (shortcut.shift, labels.key_shift),
-    ] {
-        if on {
-            hint.push_str(name);
-            hint.push('+');
-        }
-    }
-    hint.push_str(&key);
-    Some(hint)
-}
+// A shortcut's hint as `manyui-tui` writes it (MUI-068 MK-19): the core's,
+// so that every renderer writes the same. With `Labels::english` it is
+// ASCII: `Ctrl+R`, `Shift+F2`, `Del`, `Ins`, and a letter alone as typed.
+pub use manyui_core::shortcut_hint;
 
 /// The key `manyui-tui` itself gives the standard command `command`
 /// without a keyboard protocol (MUI-068 SC-05), on a tree, table or tiles
@@ -450,6 +416,7 @@ pub(crate) fn acts_in_entry(shortcut: &Shortcut) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use manyui_core::Labels;
 
     fn letter(letter: char) -> Shortcut {
         Shortcut::new(ShortcutKey::Letter(letter))

@@ -480,7 +480,7 @@ fn no_menu_on_a_secret_screen_or_with_a_slot() {
         .with_item_commands("files", vec![command_on("rename", None)])
         .unwrap();
     assert!(!has_menus(&private));
-    assert!(menu::entries(&private, "files", "a").is_empty());
+    assert!(menu_entries(&private, "files", "a").is_empty());
     let mut c = DocumentController::new(&private);
     key(&mut c, &private, DocumentKey::Menu);
     assert_eq!(c.menu_target(), None);
