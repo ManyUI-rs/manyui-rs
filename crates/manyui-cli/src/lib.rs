@@ -968,6 +968,7 @@ fn lay_out<'v>(
                     untrusted: &untrusted,
                     untrusted_mark: &untrusted_mark,
                     direction: document.base_direction(),
+                    icons: document.icons(id),
                 };
                 let widget = shown.as_ref().unwrap_or(entry.widget);
                 for line in manyui_core::collection_lines(widget, &layout).expect("a tree or table")

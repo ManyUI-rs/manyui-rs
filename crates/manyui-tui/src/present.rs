@@ -1029,6 +1029,10 @@ pub(crate) fn shown_rows<'a>(
             untrusted: core_untrusted,
             untrusted_mark: labels.untrusted,
             direction: shown.base(),
+            // A private view holds no icons (MUI-071 GV-38).
+            icons: shown
+                .document
+                .map_or(&[], |document| document.icons(entry.widget.id())),
         };
         let laid_out = copy.as_ref().unwrap_or(entry.widget);
         if let Some(lines) = manyui_core::collection_lines(laid_out, &layout) {

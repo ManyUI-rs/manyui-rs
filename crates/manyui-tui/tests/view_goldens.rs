@@ -270,3 +270,152 @@ fn a_number_column_draws_as_an_end_aligned_one() {
     );
     assert_eq!(frames(&[("files", number)]), frames(&[("files", end)]));
 }
+
+/// The icons of the files and folders, by item ID (MUI-071 GV-01).
+const ICONS: [(&str, manyui_core::Icon); 10] = [
+    ("docs", manyui_core::Icon::Folder),
+    ("notes", manyui_core::Icon::Text),
+    ("photo", manyui_core::Icon::Image),
+    ("run", manyui_core::Icon::Executable),
+    ("latest", manyui_core::Icon::Link),
+    ("report", manyui_core::Icon::Executable),
+    ("home", manyui_core::Icon::Home),
+    ("Documents", manyui_core::Icon::Folder),
+    ("Music", manyui_core::Icon::Folder),
+    ("usb", manyui_core::Icon::Removable),
+];
+
+/// `document` with the icons of its widget `widget`'s rows: those of
+/// [`ICONS`] it holds.
+fn with_icons(document: Document, widget: &str) -> Document {
+    let held: Vec<(&str, manyui_core::Icon)> = ICONS
+        .iter()
+        .copied()
+        .filter(|(item, icon)| document.clone().with_icon(widget, item, *icon).is_ok())
+        .collect();
+    document.with_icons(widget, &held).unwrap()
+}
+
+/// MUI-071 GV-11: the files and folders with their icons.
+fn icon_documents() -> Vec<(&'static str, Document)> {
+    vec![
+        (
+            "files-icons",
+            with_icons(
+                screen(files_table(&FILES, Align::End, Some("run")), Direction::Ltr),
+                "files",
+            ),
+        ),
+        (
+            "files-icons-rtl",
+            with_icons(
+                screen(
+                    files_table(&HEBREW_FILES, Align::End, Some("run")),
+                    Direction::Rtl,
+                ),
+                "files",
+            ),
+        ),
+        (
+            "folders-icons",
+            with_icons(
+                screen(folders_tree(Some("Music")), Direction::Ltr),
+                "folders",
+            ),
+        ),
+    ]
+}
+
+/// GV-11: `/` before a folder, `@` before a link, a space otherwise,
+/// counted in the name's width and kept by its cut.
+#[test]
+fn icon_markers_match_their_goldens() {
+    check(frames(&icon_documents()));
+}
+
+/// GV-11a: rows carrying `Executable`, `Folder` and `Link` icons, focused
+/// or not, draw distinct lines, and the icon marker never shares a
+/// character or a column with the focus marker. Selected rows join this
+/// test with MUI-069's mark column (MS-32a), which no renderer draws yet.
+#[test]
+fn an_executable_row_is_unambiguous() {
+    use manyui_core::Icon;
+    let rows: [(&str, Icon); 3] = [
+        ("exe", Icon::Executable),
+        ("dir", Icon::Folder),
+        ("lnk", Icon::Link),
+    ];
+    let files: Vec<File> = rows
+        .iter()
+        .map(|(id, _)| (*id, "report", "1 KB", "program"))
+        .collect();
+    let mut frames = Vec::new();
+    for focused in rows.iter().map(|(id, _)| *id) {
+        let document = screen(
+            files_table(&files, Align::End, Some(focused)),
+            Direction::Ltr,
+        )
+        .with_icons("files", &rows)
+        .unwrap();
+        for console in [false, true] {
+            let text = golden(&document, 40, 8, console);
+            let lines: Vec<&str> = text.lines().collect();
+            // The three rows, after the licence header, the border and the
+            // column headers.
+            let drawn = &lines[4..7];
+            for (index, (id, icon)) in rows.iter().enumerate() {
+                let line = drawn[index];
+                let marker = if console { "> " } else { "" };
+                let blank = if console { "  " } else { "" };
+                let lead = if *id == focused { marker } else { blank };
+                let expected = format!("│{lead}{}) {} report", index + 1, icon.text_marker());
+                assert!(line.starts_with(&expected), "{line:?} {expected:?}");
+                assert!(!line.contains('*'), "{line:?}");
+            }
+            // The focus is drawn: by `> ` with the console profile, in
+            // reverse video otherwise, on the focused row only.
+            let reversed: Vec<&str> = text
+                .split("-- reversed --\n")
+                .nth(1)
+                .unwrap()
+                .lines()
+                .collect();
+            assert_eq!(reversed.len(), 1, "{text}");
+            let position = rows.iter().position(|(id, _)| *id == focused).unwrap() + 1;
+            assert!(reversed[0].contains(&format!("{position}) ")), "{text}");
+            // Without their numbers, the rows still differ: by their
+            // marker alone.
+            let unnumbered: std::collections::HashSet<String> = drawn
+                .iter()
+                .map(|line| line.split_once(") ").unwrap().1.to_owned())
+                .collect();
+            assert_eq!(unnumbered.len(), rows.len(), "{text}");
+            let profile = if console { "console" } else { "default" };
+            frames.push((format!("unambiguous-{focused}-{profile}-40x8.txt"), text));
+        }
+    }
+    check(frames);
+}
+
+/// GV-26, GV-40: a table presented as a grid is drawn as its table, its
+/// icon markers and every column kept, never refused.
+#[test]
+fn a_grid_is_drawn_as_its_table() {
+    for (name, document) in icon_documents()
+        .into_iter()
+        .chain(plain_documents())
+        .filter(|(name, _)| name.starts_with("files"))
+    {
+        for detail in [None, Some(2)] {
+            let grid = document
+                .clone()
+                .with_presentation("files", manyui_core::Presentation::Grid { detail })
+                .unwrap();
+            assert_eq!(
+                frames(&[(name, grid)]),
+                frames(&[(name, document.clone())]),
+                "{name}"
+            );
+        }
+    }
+}

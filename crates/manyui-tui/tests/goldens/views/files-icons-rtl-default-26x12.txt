@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+┌────────────────────Home┐
+│              2+ Name   │
+│             םיכמסמ / (1│
+│          txt.תורעה   (2│
+│          png.הנומת   (3│
+│           sh.הלעפה   (4│
+│              ןורחא @ (5│
+│        pdf.exe.חוד   (6│
+│                        │
+│      640 B  sh.הלעפה (4│
+│                  תינכות│
+└────────────────────────┘
+-- reversed --
+5: sh.הלעפה   (4

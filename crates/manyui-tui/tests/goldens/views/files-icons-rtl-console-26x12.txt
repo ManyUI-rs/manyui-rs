@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+┌────────────────── Home ┐
+│            2+ Name     │
+│      [Hebrew, 6] / (1  │
+│   ~t.[Hebrew, 5]   (2  │
+│   ~p.[Hebrew, 5]   (3  │
+│   sh.[Hebrew, 5]   (4 <│
+│      [Hebrew, 5] @ (5  │
+│   ~p.[Hebrew, 3]   (6  │
+│                        │
+│640 B  sh.[Hebrew, 5] (4│
+│             [Hebrew, 6]│
+└────────────────────────┘
+-- reversed --
+5: sh.[Hebrew, 5]   (4 <

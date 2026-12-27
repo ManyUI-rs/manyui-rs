@@ -16,7 +16,9 @@
 use std::path::PathBuf;
 
 use manyui_cli::{render_document_lines, LineOptions};
-use manyui_core::{Align, Column, Direction, Document, Labels, TableRow, TreeRow, Widget};
+use manyui_core::{
+    Align, Column, Direction, Document, Icon, Labels, Presentation, TableRow, TreeRow, Widget,
+};
 
 /// A file of the list: item ID, name, size and kind.
 type File = (&'static str, &'static str, &'static str, &'static str);
@@ -227,4 +229,131 @@ fn a_number_column_prints_as_an_end_aligned_one() {
         outputs(&[("files", number, "run")]),
         outputs(&[("files", end, "run")])
     );
+}
+
+/// The icons of the files and folders, by item ID (MUI-071 GV-01).
+const ICONS: [(&str, Icon); 10] = [
+    ("docs", Icon::Folder),
+    ("notes", Icon::Text),
+    ("photo", Icon::Image),
+    ("run", Icon::Executable),
+    ("latest", Icon::Link),
+    ("report", Icon::Executable),
+    ("home", Icon::Home),
+    ("Documents", Icon::Folder),
+    ("Music", Icon::Folder),
+    ("usb", Icon::Removable),
+];
+
+/// `document` with the icons of its widget `widget`'s rows: those of
+/// [`ICONS`] it holds.
+fn with_icons(document: Document, widget: &str) -> Document {
+    let held: Vec<(&str, Icon)> = ICONS
+        .iter()
+        .copied()
+        .filter(|(item, icon)| document.clone().with_icon(widget, item, *icon).is_ok())
+        .collect();
+    document.with_icons(widget, &held).unwrap()
+}
+
+/// MUI-071 GV-11: the files and folders with their icons.
+fn icon_documents() -> Vec<(&'static str, Document, &'static str)> {
+    vec![
+        (
+            "files-icons",
+            with_icons(
+                screen(files_table(&FILES, Align::End), Direction::Ltr),
+                "files",
+            ),
+            "run",
+        ),
+        (
+            "files-icons-rtl",
+            with_icons(
+                screen(files_table(&HEBREW_FILES, Align::End), Direction::Rtl),
+                "files",
+            ),
+            "run",
+        ),
+        (
+            "folders-icons",
+            with_icons(screen(folders_tree(), Direction::Ltr), "folders"),
+            "Music",
+        ),
+    ]
+}
+
+/// GV-11: `/` before a folder, `@` before a link, a space otherwise.
+#[test]
+fn icon_markers_match_their_goldens() {
+    check(outputs(&icon_documents()));
+}
+
+/// GV-11a: rows carrying `Executable`, `Folder` and `Link` icons, focused
+/// or not, print distinct lines, and the icon marker never shares a
+/// character or a column with the focus marker. Selected rows join this
+/// test with MUI-069's `*` after the row's number (MS-33), which line mode
+/// does not print yet.
+#[test]
+fn an_executable_row_is_unambiguous() {
+    let rows: [(&str, Icon); 3] = [
+        ("exe", Icon::Executable),
+        ("dir", Icon::Folder),
+        ("lnk", Icon::Link),
+    ];
+    let files: Vec<File> = rows
+        .iter()
+        .map(|(id, _)| (*id, "report", "1 KB", "program"))
+        .collect();
+    let document = screen(files_table(&files, Align::End), Direction::Ltr)
+        .with_icons("files", &rows)
+        .unwrap();
+    let mut outputs = Vec::new();
+    for focused in rows.iter().map(|(id, _)| *id) {
+        let text = golden(&document, focused);
+        let numbered: Vec<&str> = text
+            .split("-- numbered --\n")
+            .nth(1)
+            .unwrap()
+            .lines()
+            .collect();
+        // The three rows, after the title and the column headers.
+        let drawn = &numbered[2..5];
+        for (index, (id, icon)) in rows.iter().enumerate() {
+            let lead = if *id == focused { "> " } else { "  " };
+            let expected = format!("{lead}{}) {} report", index + 1, icon.text_marker());
+            assert!(drawn[index].starts_with(&expected), "{text}");
+            assert!(!drawn[index].contains('*'), "{text}");
+        }
+        let unnumbered: std::collections::HashSet<&str> = drawn
+            .iter()
+            .map(|line| line.split_once(") ").unwrap().1)
+            .collect();
+        assert_eq!(unnumbered.len(), rows.len(), "{text}");
+        outputs.push((format!("unambiguous-{focused}.txt"), text));
+    }
+    check(outputs);
+}
+
+/// GV-26, GV-40: a table presented as a grid is printed as its table, its
+/// icon markers and every column kept, never refused.
+#[test]
+fn a_grid_is_printed_as_its_table() {
+    for (name, document, focused) in icon_documents()
+        .into_iter()
+        .chain(plain_documents())
+        .filter(|(name, _, _)| name.starts_with("files"))
+    {
+        for detail in [None, Some(2)] {
+            let grid = document
+                .clone()
+                .with_presentation("files", Presentation::Grid { detail })
+                .unwrap();
+            assert_eq!(
+                outputs(&[(name, grid, focused)]),
+                outputs(&[(name, document.clone(), focused)]),
+                "{name}"
+            );
+        }
+    }
 }

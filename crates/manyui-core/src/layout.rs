@@ -2,7 +2,9 @@
 //! TUI so that both show the same rows (MUI-026, MUI-031). Nothing here
 //! checks text for control characters: each renderer checks the lines it
 //! prints.
-use crate::{Align, Column, Direction, Sort, SortDirection, Widget, Window};
+use std::collections::HashMap;
+
+use crate::{Align, Column, Direction, Icon, Sort, SortDirection, Widget, Window};
 
 /// Tree levels indented; deeper rows show their depth instead, so that no
 /// depth makes lines of unbounded length (MUI-031).
@@ -50,6 +52,13 @@ pub struct CollectionLayout<'a> {
     /// and the start side of the rest, so that numbers, which are drawn
     /// left to right, line up on their point once the line is mirrored.
     pub direction: Direction,
+    /// The icons of the widget's rows, `Document::icons` (MUI-071): when
+    /// any is given, each row's first cell starts with its icon's marker
+    /// and a space ([`Icon::text_marker`], two spaces for a row without
+    /// one), after a tree's indentation and `[+]`, counted in widths and
+    /// never removed by a cut (GV-11). Empty for none, and the rows are
+    /// laid out as before (GV-12).
+    pub icons: &'a [(String, Icon)],
 }
 
 /// How rows are fitted in a width, so that no row is refused for being
@@ -87,6 +96,19 @@ pub fn collection_lines<'a>(
     layout: &CollectionLayout<'_>,
 ) -> Option<Vec<CollectionLine<'a>>> {
     let mut lines = Vec::new();
+    // Each row's icon marker, indexed once (GV-11); none without icons.
+    let icons: HashMap<&str, Icon> = layout
+        .icons
+        .iter()
+        .map(|(item, icon)| (item.as_str(), *icon))
+        .collect();
+    let icon_marker = |id: &str| -> String {
+        if layout.icons.is_empty() {
+            return String::new();
+        }
+        let marker = icons.get(id).map_or(' ', |icon| icon.text_marker());
+        format!("{marker} ")
+    };
     let (columns, sort, window, rows): (_, _, _, Vec<(&str, String, &[String])>) = match widget {
         Widget::Tree {
             columns,
@@ -116,7 +138,8 @@ pub fn collection_lines<'a>(
                     } else {
                         "  ".repeat(row.depth)
                     };
-                    (row.id.as_str(), lead + marker, &row.cells[..])
+                    let icon = icon_marker(&row.id);
+                    (row.id.as_str(), lead + marker + &icon, &row.cells[..])
                 })
                 .collect();
             (columns, None, *window, rows)
@@ -130,7 +153,7 @@ pub fn collection_lines<'a>(
         } => {
             let rows = rows
                 .iter()
-                .map(|row| (row.id.as_str(), String::new(), &row.cells[..]))
+                .map(|row| (row.id.as_str(), icon_marker(&row.id), &row.cells[..]))
                 .collect();
             (columns, *sort, *window, rows)
         }
@@ -266,7 +289,13 @@ fn rows_lines<'a>(
             // ...the name shrinks further only if it still does not fit, and
             // gets back any room the dropped columns freed.
             let excess = (total(&widths, shown) + hidden(shown)).saturating_sub(fit.columns);
-            widths[name] = widths[name].saturating_sub(excess).max(CUT_MARKER.len());
+            // A first column keeps its icon markers whole (GV-11), and the
+            // lead before them.
+            let keep = match name == 0 && !layout.icons.is_empty() {
+                true => lead_max + CUT_MARKER.len(),
+                false => CUT_MARKER.len(),
+            };
+            widths[name] = widths[name].saturating_sub(excess).max(keep);
             let room = fit
                 .columns
                 .saturating_sub(total(&widths, shown) + hidden(shown));
@@ -436,6 +465,7 @@ mod tests {
             untrusted: &[],
             untrusted_mark: "",
             direction: Direction::Ltr,
+            icons: &[],
         };
         collection_lines(&table(), &layout)
             .unwrap()
@@ -466,6 +496,7 @@ mod tests {
             untrusted: &[],
             untrusted_mark: "",
             direction: Direction::Ltr,
+            icons: &[],
         };
         let widget = table();
         let lines = collection_lines(&widget, &layout).unwrap();
@@ -548,6 +579,7 @@ mod tests {
             untrusted: &[],
             untrusted_mark: "",
             direction: Direction::Ltr,
+            icons: &[],
         };
         let lines: Vec<String> = collection_lines(&tree, &layout)
             .unwrap()
@@ -601,6 +633,7 @@ mod tests {
             untrusted: &[],
             untrusted_mark: "",
             direction: Direction::Ltr,
+            icons: &[],
         };
         collection_lines(&widget, &layout)
             .unwrap()
@@ -738,6 +771,7 @@ mod tests {
             untrusted: &[],
             untrusted_mark: "",
             direction: Direction::Rtl,
+            icons: &[],
         };
         let lines: Vec<String> = collection_lines(&widget, &layout)
             .unwrap()
@@ -766,5 +800,149 @@ mod tests {
                 "2) b          12.75 MB",
             ]
         );
+    }
+
+    fn marked(
+        widget: &Widget,
+        icons: &[(String, Icon)],
+        fit: Option<usize>,
+        focused: Option<&str>,
+    ) -> Vec<String> {
+        let layout = CollectionLayout {
+            marker: true,
+            focused,
+            width: |text| text.chars().count(),
+            fit: fit.map(|columns| Fit {
+                columns,
+                cut: |text, room| text.chars().take(room).collect(),
+            }),
+            untrusted: &[],
+            untrusted_mark: "",
+            direction: Direction::Ltr,
+            icons,
+        };
+        collection_lines(widget, &layout)
+            .unwrap()
+            .into_iter()
+            .map(|line| line.text)
+            .collect()
+    }
+
+    fn files() -> Widget {
+        Widget::Table {
+            id: "files".into(),
+            columns: vec![column("Name", Align::Start), column("Size", Align::End)],
+            sort: None,
+            rows: [
+                ("docs", "Documents", ""),
+                ("run", "run.sh", "640 B"),
+                ("latest", "latest", "1 GB"),
+                ("notes", "notes.txt", "4 KB"),
+            ]
+            .iter()
+            .map(|(id, name, size)| TableRow {
+                id: (*id).into(),
+                cells: vec![(*name).into(), (*size).into()],
+            })
+            .collect(),
+            window: None,
+            focused: None,
+        }
+    }
+
+    fn file_icons() -> Vec<(String, Icon)> {
+        [
+            ("docs", Icon::Folder),
+            ("run", Icon::Executable),
+            ("latest", Icon::Link),
+        ]
+        .iter()
+        .map(|(item, icon)| ((*item).to_owned(), *icon))
+        .collect()
+    }
+
+    /// GV-11: `/` and `@` and a space before the first cell, two spaces
+    /// for an executable and for a row without an icon, counted in the
+    /// column's width; no icons, no marker column (GV-12).
+    #[test]
+    fn icon_markers_stand_before_the_first_cell() {
+        assert_eq!(
+            marked(&files(), &file_icons(), None, Some("run")),
+            [
+                "     Name          Size",
+                "  1) / Documents",
+                "> 2)   run.sh     640 B",
+                "  3) @ latest      1 GB",
+                "  4)   notes.txt   4 KB",
+            ]
+        );
+        assert_eq!(
+            marked(&files(), &[], None, Some("run")),
+            [
+                "     Name        Size",
+                "  1) Documents",
+                "> 2) run.sh     640 B",
+                "  3) latest      1 GB",
+                "  4) notes.txt   4 KB",
+            ]
+        );
+    }
+
+    /// GV-11: a tree's marker after its indentation and `[+]`, before the
+    /// name.
+    #[test]
+    fn a_tree_row_marker_follows_its_expansion_mark() {
+        let row = |id: &str, depth, expandable| crate::TreeRow {
+            id: id.into(),
+            depth,
+            expandable,
+            expanded: expandable,
+            cells: vec![id.into()],
+        };
+        let tree = Widget::Tree {
+            id: "places".into(),
+            columns: vec![column("Name", Align::Start)],
+            rows: vec![
+                row("home", 0, true),
+                row("Music", 1, false),
+                row("usb", 0, false),
+            ],
+            window: None,
+            ancestors: Vec::new(),
+            focused: None,
+        };
+        let icons = vec![
+            ("home".to_owned(), Icon::Home),
+            ("Music".to_owned(), Icon::Folder),
+            ("usb".to_owned(), Icon::Removable),
+        ];
+        assert_eq!(
+            marked(&tree, &icons, None, None),
+            [
+                "     Name",
+                "  1) [-]   home",
+                "  2)       / Music",
+                "  3)       usb",
+            ]
+            .map(|line| line.trim_end())
+        );
+    }
+
+    /// GV-11: a cut keeps the marker, down to the cut marker alone after
+    /// it; then columns are dropped.
+    #[test]
+    fn a_cut_never_removes_an_icon_marker() {
+        for (columns, name) in [
+            (18, "  1) / Documen~"),
+            (13, "  1) / Do~"),
+            (11, "  1) / ~"),
+        ] {
+            let lines = marked(&files(), &file_icons(), Some(columns), None);
+            assert_eq!(lines[1], name, "{lines:#?}");
+            assert!(lines.iter().all(|line| line.chars().count() <= columns));
+            assert!(lines[3].starts_with("  3) @ "), "{lines:#?}");
+        }
+        let lines = marked(&files(), &file_icons(), Some(10), None);
+        assert_eq!(lines[1], "  1) ~", "{lines:#?}");
     }
 }

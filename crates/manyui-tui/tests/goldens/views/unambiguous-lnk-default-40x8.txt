@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+┌Home──────────────────────────────────┐
+│   Name      Size  Kind               │
+│1)   report  1 KB  program            │
+│2) / report  1 KB  program            │
+│3) @ report  1 KB  program            │
+│                                      │
+│                                      │
+└──────────────────────────────────────┘
+-- reversed --
+4: 3) @ report  1 KB  program
