@@ -19,9 +19,10 @@
 use manyui_core::{
     Align, CheckState, Choice, Column, CommandProblem, CommandSetProblem, ControlProblem,
     Direction, Document, DocumentError, DrawingProblem, EntryProblem, FieldValue, FilterOption,
-    InstrumentKind, InstrumentProblem, LinkTarget, NonFinite, Range, RangeRole, SecretRepeat,
-    Shading, ShortcutProblem, Sort, SortDirection, StandardProblem, StatusTone, StepState, Stroke,
-    StrokePoint, TableRow, Tile, Tone, TraitValue, TreeRow, Widget, Window,
+    InstrumentKind, InstrumentProblem, LinkTarget, NonFinite, Range, RangeRole, RegionProblem,
+    RegionRole, SecretRepeat, Shading, ShortcutProblem, Sort, SortDirection, SplitProblem,
+    StandardProblem, StatusTone, StepState, Stroke, StrokePoint, TableRow, Tile, Tone, TraitValue,
+    TreeRow, Widget, Window,
 };
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +30,7 @@ use command::{
     command_from, command_to, shortcut_from, shortcut_to, standard_decl_from, standard_decl_to,
     ItemCommandJson, Keyed, ShortcutJson, StandardDeclJson,
 };
+use region::{region_from, region_to, split_from, split_to, RegionJson, SplitJson};
 
 /// The format's version, the value of its `version` member.
 pub const VERSION: &str = "manyui-document/1";
@@ -193,6 +195,28 @@ impl From<DocumentError> for JsonError {
             }
             DocumentError::ShortcutWithSecretEntry => Self::new("shortcut.secret-entry"),
             DocumentError::CommandWithSecretEntry => Self::new("command.secret-entry"),
+            DocumentError::InvalidRegion { widget, problem } => Self::widget(
+                match problem {
+                    RegionProblem::Place => "region.place",
+                    RegionProblem::Main => "region.main",
+                    RegionProblem::Duplicate => "region.duplicate",
+                    RegionProblem::Label => "region.label",
+                    RegionProblem::Repeated => "region.repeated",
+                    RegionProblem::FullView => "region.full-view",
+                    RegionProblem::Secret => "region.secret",
+                    _ => "region.invalid",
+                },
+                &widget,
+            ),
+            DocumentError::InvalidSplit { widget, problem } => Self::widget(
+                match problem {
+                    SplitProblem::Region => "split.region",
+                    SplitProblem::Extent => "split.extent",
+                    SplitProblem::Repeated => "split.repeated",
+                    _ => "split.invalid",
+                },
+                &widget,
+            ),
             DocumentError::DrawingInFooter => Self::new("drawing-in-footer"),
             DocumentError::InvalidDrawing { widget, problem } => Self::widget(
                 match problem {
@@ -406,6 +430,21 @@ pub fn decode(json: &str) -> Result<Document, JsonError> {
             built = built.with_item_command_set(&widget, &item, &commands)?;
         }
     }
+    // Every region at once, since together they cover the root group's
+    // children (MUI-070 LR-05); a repeated member is kept for the core to
+    // refuse it by name (`region.repeated`).
+    let regions: Vec<(String, RegionRole)> = present(document.regions, |_| false)?
+        .into_iter()
+        .map(|(group, region)| (group, region_from(region)))
+        .collect();
+    let marks: Vec<(&str, RegionRole)> = regions
+        .iter()
+        .map(|(group, role)| (group.as_str(), *role))
+        .collect();
+    built = built.with_regions(&marks)?;
+    for (group, hint) in present(document.splits, |_| false)? {
+        built = built.with_split_hint(&group, split_from(hint))?;
+    }
     Ok(built)
 }
 
@@ -501,6 +540,8 @@ pub fn encode(document: &Document) -> Result<String, JsonError> {
                 .collect();
             Ok(Keyed(sets))
         })?,
+        regions: keyed(document.regions(), |role, group| region_to(*role, group))?,
+        splits: keyed(document.split_hints(), |hint, _| Ok(split_to(hint)))?,
     };
     serde_json::to_string(&json).map_err(json_error)
 }
@@ -584,6 +625,14 @@ struct DocumentJson {
     /// written: no command applies to that item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     item_command_sets: Option<Keyed<Keyed<Vec<String>>>>,
+    /// Layout regions by group ID (MUI-070 LR-08), absent when there are
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    regions: Option<Keyed<RegionJson>>,
+    /// Split hints by region group ID (MUI-070 LR-08), absent when there
+    /// are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    splits: Option<Keyed<SplitJson>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1863,6 +1912,7 @@ fn window_to(window: &Window, widget: &str) -> Result<WindowJson, JsonError> {
 
 mod command;
 mod intent;
+mod region;
 pub use intent::{decode_event, encode_event, Event, INTENT_SCHEMA, INTENT_VERSION};
 
 #[cfg(test)]

@@ -1,13 +1,14 @@
 //! `manyui-intent/1`: what a browser adapter gives its host's callback, a
-//! choice made, an action on an item, an edit of a text entry or a
-//! command, as JSON (MUI-032, MUI-033, MUI-048, MUI-061). Nothing here
-//! executes anything: the host checks each event against the document it
-//! showed (`Interaction::select`, `Document::check_item_intent`,
-//! `Document::check_entry_intent`, `Document::check_command_intent`) and
+//! choice made, an action on an item, an edit of a text entry, a command
+//! or a split moved, as JSON (MUI-032, MUI-033, MUI-048, MUI-061,
+//! MUI-070). Nothing here executes anything: the host checks each event
+//! against the document it showed (`Interaction::select`,
+//! `Document::check_item_intent`, `Document::check_entry_intent`,
+//! `Document::check_command_intent`, `Document::check_split_intent`) and
 //! decides.
 use manyui_core::{
     CaretMove, CommandIntent, CommandName, CommandTarget, EntryIntent, ItemAction, ItemIntent,
-    PageStep, Select, SortDirection, TextEdit,
+    PageStep, Select, SortDirection, SplitIntent, TextEdit,
 };
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +36,9 @@ pub enum Event {
     Entry(EntryIntent),
     /// A command chosen on an item or a widget (MUI-061, MUI-068).
     Command(CommandIntent),
+    /// The width the person gave a region (MUI-070 LR-27): never held,
+    /// and never refused for an older revision of the same screen.
+    Split(SplitIntent),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -69,6 +73,15 @@ enum EventJson {
         widget: String,
         target: TargetJson,
         command: CommandJson,
+    },
+    Split {
+        version: String,
+        screen_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<u64>,
+        region: String,
+        pixels: u16,
+        collapsed: bool,
     },
 }
 
@@ -229,6 +242,17 @@ pub fn encode_event(event: &Event) -> Result<String, JsonError> {
                 }),
             },
         },
+        Event::Split(intent) => EventJson::Split {
+            version,
+            screen_id: intent.screen_id.clone(),
+            revision: intent
+                .revision
+                .map(|r| safe(r, Some(intent.region.as_str())))
+                .transpose()?,
+            region: intent.region.clone(),
+            pixels: intent.pixels,
+            collapsed: intent.collapsed,
+        },
     };
     serde_json::to_string(&event).map_err(json_error)
 }
@@ -367,6 +391,25 @@ pub fn decode_event(json: &str) -> Result<Event, JsonError> {
                         CommandName::Standard(standard_from(name.standard))
                     }
                 },
+            })
+        }
+        EventJson::Split {
+            screen_id,
+            revision,
+            region,
+            pixels,
+            collapsed,
+            ..
+        } => {
+            if let Some(revision) = revision {
+                safe(revision, Some(&region))?;
+            }
+            Event::Split(SplitIntent {
+                screen_id,
+                revision,
+                region,
+                pixels,
+                collapsed,
             })
         }
     })

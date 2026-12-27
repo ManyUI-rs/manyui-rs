@@ -2481,3 +2481,322 @@ mod commands {
         }
     }
 }
+
+mod regions {
+    use super::*;
+    use manyui_core::{IntentError, RegionRole, SplitHint, SplitIntent};
+
+    fn schema_errors(value: &Value) -> Vec<String> {
+        validator()
+            .iter_errors(value)
+            .map(|error| error.to_string())
+            .collect()
+    }
+
+    fn group(id: &str, label: &str, children: Vec<Widget>) -> Widget {
+        Widget::Group {
+            id: id.into(),
+            label: label.into(),
+            children,
+        }
+    }
+
+    fn text(id: &str) -> Widget {
+        Widget::Text {
+            id: id.into(),
+            text: id.into(),
+        }
+    }
+
+    /// FileManager's screen without marks: a path bar, places, files and a
+    /// preview.
+    fn browser() -> Document {
+        let path = Widget::TextEntry {
+            id: "path".into(),
+            label: "Path".into(),
+            value: "/home".into(),
+            caret: 5,
+            max_length: 1024,
+            enabled: true,
+            error: None,
+        };
+        let files = Widget::Table {
+            id: "file-list".into(),
+            columns: vec![Column {
+                header: "Name".into(),
+                align: Align::Start,
+            }],
+            sort: None,
+            rows: vec![TableRow {
+                id: "a1".into(),
+                cells: vec!["a1".into()],
+            }],
+            window: None,
+            focused: None,
+        };
+        let root = group(
+            "root",
+            "",
+            vec![
+                group("bar", "Location", vec![path]),
+                group("places", "Places", vec![text("home")]),
+                group("files", "Files", vec![files]),
+                group("preview", "Preview", vec![text("details")]),
+            ],
+        );
+        Document::new("browser".into(), "Home".into(), root)
+            .unwrap()
+            .with_revision(3)
+    }
+
+    const ROLES: [(&str, RegionRole); 4] = [
+        ("bar", RegionRole::Toolbar),
+        ("places", RegionRole::Navigation),
+        ("files", RegionRole::Main),
+        ("preview", RegionRole::Aside),
+    ];
+
+    fn marked() -> Document {
+        let places = SplitHint {
+            pixels: Some(220),
+            cells: Some(24),
+            collapsed: false,
+        };
+        let preview = SplitHint {
+            collapsed: true,
+            ..SplitHint::default()
+        };
+        browser()
+            .with_regions(&ROLES)
+            .unwrap()
+            .with_split_hint("places", places)
+            .unwrap()
+            .with_split_hint("preview", preview)
+            .unwrap()
+    }
+
+    fn marked_value() -> Value {
+        serde_json::from_str(&encode(&marked()).unwrap()).unwrap()
+    }
+
+    /// MUI-070 LR-08: two top-level objects at the end, in the order marked.
+    #[test]
+    fn regions_and_splits_round_trip_and_match_the_schema() {
+        let document = marked();
+        let json = encode(&document).unwrap();
+        let regions = r#","regions":{"bar":{"role":"toolbar"},"places":{"role":"navigation"},"#;
+        let main = r#""files":{"role":"main"},"preview":{"role":"aside"}},"#;
+        let splits = r#""splits":{"places":{"pixels":220,"cells":24,"collapsed":false},"#;
+        let end = r#""preview":{"collapsed":true}}}"#;
+        let wire = format!("{regions}{main}{splits}{end}");
+        assert!(json.ends_with(&wire), "{json}");
+        assert_eq!(decode(&json).unwrap(), document);
+        assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert!(schema_errors(&value).is_empty(), "{json}");
+        // Regions without hints.
+        let json = encode(&browser().with_regions(&ROLES).unwrap()).unwrap();
+        assert!(!json.contains("splits"), "{json}");
+        assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+    }
+
+    /// LR-02: a document without regions encodes byte-identically.
+    #[test]
+    fn a_document_without_regions_has_no_new_member() {
+        for document in [browser(), everything(), console(), secret_screen()] {
+            let json = encode(&document).unwrap();
+            assert!(!json.contains("\"regions\""), "{json}");
+            assert!(!json.contains("\"splits\""), "{json}");
+        }
+    }
+
+    #[test]
+    fn empty_or_malformed_marks_are_refused_by_shape() {
+        let plain: Value = serde_json::from_str(&encode(&browser()).unwrap()).unwrap();
+        let cases = [
+            ("regions", json!({})),
+            ("splits", json!({})),
+            ("regions", json!({"files": "main"})),
+            ("regions", json!({"files": {"role": "sidebar"}})),
+            ("regions", json!({"files": {"role": "main", "width": 1}})),
+            ("splits", json!({"places": {"pixels": 220}})),
+            ("splits", json!({"places": {"pixels": 65536, "collapsed": false}})),
+            ("splits", json!({"places": {"cells": -1, "collapsed": false}})),
+            ("splits", json!({"places": {"collapsed": false, "percent": 20}})),
+        ];
+        for (member, mark) in cases {
+            let mut value = plain.clone();
+            value[member] = mark;
+            assert_eq!(refused(&value).code(), "json.shape", "{value}");
+            assert!(!schema_errors(&value).is_empty(), "{value}");
+        }
+    }
+
+    #[test]
+    fn invalid_marks_are_refused_with_their_code() {
+        let mut cases: Vec<(Value, &str, &str)> = Vec::new();
+        let mut value = marked_value();
+        value["regions"]["path"] = json!({"role": "aside"});
+        cases.push((value, "region.place", "path"));
+        let mut value = marked_value();
+        value["regions"].as_object_mut().unwrap().remove("preview");
+        cases.push((value, "region.main", "preview"));
+        let mut value = marked_value();
+        value["regions"]["preview"]["role"] = json!("navigation");
+        cases.push((value, "region.duplicate", "preview"));
+        let mut value = marked_value();
+        value["root"]["children"][3]["label"] = json!("");
+        cases.push((value, "region.label", "preview"));
+        let mut value = marked_value();
+        value["requires_full_view"] = json!(true);
+        cases.push((value, "region.full-view", "bar"));
+        let secret = json!({"type": "secret_entry", "id": "passphrase", "label": "Passphrase",
+                            "length": 0, "cursor": true});
+        let mut value = marked_value();
+        value["root"]["children"][1]["children"] = json!([secret]);
+        cases.push((value, "region.secret", "places"));
+        let mut value = marked_value();
+        value["splits"]["files"] = json!({"collapsed": false});
+        cases.push((value, "split.region", "files"));
+        for unit in ["pixels", "cells"] {
+            let mut value = marked_value();
+            value["splits"]["places"][unit] = json!(0);
+            cases.push((value, "split.extent", "places"));
+        }
+        for (value, code, widget) in cases {
+            let error = refused(&value);
+            assert_eq!(
+                (error.code(), error.widget_id()),
+                (code, Some(widget)),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repeated_member_is_refused_not_dropped() {
+        let json = encode(&marked()).unwrap();
+        for (member, extra, code, widget) in [
+            (
+                r#""regions":{"#,
+                r#""files":{"role":"main"},"#,
+                "region.repeated",
+                "files",
+            ),
+            (
+                r#""splits":{"#,
+                r#""places":{"collapsed":true},"#,
+                "split.repeated",
+                "places",
+            ),
+        ] {
+            assert!(json.contains(member), "{json}");
+            let repeated = json.replacen(member, &format!("{member}{extra}"), 1);
+            let error = decode(&repeated).unwrap_err();
+            assert_eq!(
+                (error.code(), error.widget_id()),
+                (code, Some(widget)),
+                "{repeated}"
+            );
+        }
+    }
+
+    /// MUI-070 LR-24: F6 and Shift+F6 move between regions on every
+    /// screen; Ctrl+F6 stays the platform's.
+    #[test]
+    fn f6_is_reserved_on_every_screen() {
+        let quit = json!({"type": "choice", "id": "quit", "label": "Quit", "enabled": true});
+        let root = json!({"type": "group", "id": "g", "label": "", "children": [quit]});
+        let mut value = document_with(root);
+        value["actions"] = json!(["quit"]);
+        for (shortcut, code) in [
+            (json!({"key": "f6"}), Some("shortcut.reserved")),
+            (json!({"key": "f6", "shift": true}), Some("shortcut.reserved")),
+            (json!({"key": "f6", "primary": true}), None),
+        ] {
+            value["shortcuts"] = json!({"quit": shortcut});
+            let decoded = decode(&value.to_string());
+            assert_eq!(decoded.err().map(|error| error.code()), code, "{value}");
+        }
+    }
+
+    fn split(revision: Option<u64>, region: &str, pixels: u16) -> Event {
+        Event::Split(SplitIntent {
+            screen_id: "browser".into(),
+            revision,
+            region: region.into(),
+            pixels,
+            collapsed: false,
+        })
+    }
+
+    #[test]
+    fn split_events_round_trip_and_match_the_schema() {
+        let schema: Value = serde_json::from_str(INTENT_SCHEMA).unwrap();
+        let validator = jsonschema::draft202012::new(&schema).unwrap();
+        let collapsed = Event::Split(SplitIntent {
+            screen_id: "browser".into(),
+            revision: None,
+            region: "preview".into(),
+            pixels: 1,
+            collapsed: true,
+        });
+        for event in [split(Some(3), "places", 220), collapsed] {
+            let json = encode_event(&event).unwrap();
+            assert_eq!(decode_event(&json).unwrap(), event, "{json}");
+            let value: Value = serde_json::from_str(&json).unwrap();
+            let errors: Vec<String> = validator
+                .iter_errors(&value)
+                .map(|e| e.to_string())
+                .collect();
+            assert!(errors.is_empty(), "{json}: {errors:#?}");
+        }
+        assert_eq!(
+            encode_event(&split(Some(3), "places", 220)).unwrap(),
+            r#"{"type":"split","version":"manyui-intent/1","screen_id":"browser","revision":3,"region":"places","pixels":220,"collapsed":false}"#
+        );
+    }
+
+    #[test]
+    fn malformed_split_events_are_refused() {
+        let event = |rest: &str| {
+            format!(
+                r#"{{"type":"split","version":"manyui-intent/1","screen_id":"s",{rest}}}"#
+            )
+        };
+        for rest in [
+            r#""region":"places","pixels":220"#,
+            r#""region":"places","pixels":65536,"collapsed":false"#,
+            r#""region":"places","pixels":-1,"collapsed":false"#,
+            r#""region":"places","pixels":220,"collapsed":false,"cells":24"#,
+            r#""pixels":220,"collapsed":false"#,
+        ] {
+            let json = event(rest);
+            let code = decode_event(&json).unwrap_err().code();
+            assert_eq!(code, "json.shape", "{json}");
+        }
+        let rest = r#""revision":9007199254740992,"region":"p","pixels":1,"collapsed":true"#;
+        let code = decode_event(&event(rest)).unwrap_err().code();
+        assert_eq!(code, "unsafe-integer");
+    }
+
+    /// LR-27: checked by the core against the document shown, never stale
+    /// for an older revision of the same screen.
+    #[test]
+    fn a_decoded_split_is_checked_against_the_document_shown() {
+        let document = decode(&encode(&marked()).unwrap()).unwrap();
+        let check = |event: Event| {
+            let json = encode_event(&event).unwrap();
+            match decode_event(&json).unwrap() {
+                Event::Split(intent) => document.check_split_intent(&intent),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(check(split(Some(3), "places", 220)), Ok(()));
+        assert_eq!(check(split(Some(1), "preview", 220)), Ok(()));
+        let main = check(split(Some(3), "files", 220));
+        assert_eq!(main, Err(IntentError::UnsupportedAction));
+        let zero = check(split(Some(3), "places", 0));
+        assert_eq!(zero, Err(IntentError::InvalidWidth));
+    }
+}
