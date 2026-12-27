@@ -5,7 +5,8 @@
 //! opens, what its keys do, what it draws, and what a revision does to it.
 use super::*;
 use manyui_core::{
-    Align, Choice, Column, DocumentError, ItemCommand, ShortcutKey, ShortcutProblem, TableRow,
+    Align, Choice, Column, DocumentError, ItemCommand, ShortcutKey, ShortcutProblem, StandardDecl,
+    TableRow,
 };
 use ratatui::{backend::TestBackend, Terminal};
 

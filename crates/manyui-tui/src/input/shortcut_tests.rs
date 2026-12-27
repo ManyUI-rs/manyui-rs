@@ -6,7 +6,7 @@
 use super::*;
 use manyui_core::{
     Align, Choice, Column, DocumentError, ItemCommand, OnScreenError, PrivateView, ShortcutKey,
-    TableRow,
+    StandardDecl, TableRow,
 };
 use ratatui::{backend::TestBackend, Terminal};
 
@@ -589,7 +589,7 @@ fn no_shortcut_on_a_secret_screen_or_in_a_private_view() {
             .with_item_commands("files", vec![bound("rename", f(2))]),
         Err(DocumentError::CommandWithSecretEntry)
     );
-    assert!(!keys::keys_allowed(&secret));
+    assert!(!commands_act(&secret));
     let mut c = DocumentController::new(&secret).with_key_input(KeyInput::LegacyXterm);
     assert!(c.action_keys.is_empty() && c.widget_keys.is_empty());
     draw(&mut c, &secret);
@@ -607,7 +607,7 @@ fn no_shortcut_on_a_secret_screen_or_in_a_private_view() {
         PrivateView::new(private.clone(), Vec::new()),
         Err(OnScreenError::ShortcutInPrivateView { .. })
     ));
-    assert!(!keys::keys_allowed(&private));
+    assert!(!commands_act(&private));
     let c = DocumentController::new(&private);
     assert!(c.action_keys.is_empty() && c.widget_keys.is_empty());
 }

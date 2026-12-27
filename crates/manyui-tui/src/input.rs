@@ -6,10 +6,10 @@ use crate::{
     Focus, Key, KeyInput, Navigation, PageInfo, Presentation, RenderError, StaleScreen,
 };
 use manyui_core::{
-    has_menus, menu_entries, CaretMove, CommandIntent, CommandName, CommandTarget, Document,
-    EntryIntent, Interaction, ItemAction, ItemIntent, Labels, ListFocus, ListKey, Screen,
-    ScrollAction, Select, Shortcut, StandardCommand, StandardDecl, TextEdit, TileFocus, TileKey,
-    Widget,
+    commands_act, has_menus, menu_entries, route_shortcut, CaretMove, CommandIntent, CommandName,
+    CommandTarget, Document, EntryIntent, ItemAction, ItemIntent, Labels, ListFocus, ListKey,
+    Screen, ScrollAction, Select, Shortcut, ShortcutFocus, ShortcutRoute, StandardCommand,
+    TextEdit, TileFocus, TileKey, Widget,
 };
 use ratatui::{layout::Rect, Frame};
 
@@ -275,7 +275,7 @@ impl Zone {
 /// condition 4, see [`DocumentController::handle`]). None on a screen
 /// where no shortcut acts (MK-06).
 fn bound_keys(document: &Document) -> (Vec<Shortcut>, Vec<Shortcut>) {
-    if !keys::keys_allowed(document) {
+    if !commands_act(document) {
         return (Vec::new(), Vec::new());
     }
     let actions = document
@@ -291,7 +291,7 @@ fn bound_keys(document: &Document) -> (Vec<Shortcut>, Vec<Shortcut>) {
     for (_, declarations) in document.standard_command_marks() {
         for declared in declarations {
             let shown = declared.command.in_row_menu();
-            let host = declared.shortcut.filter(|key| shown || !keys::bare(key));
+            let host = declared.shortcut.filter(|key| shown || !key.is_bare());
             widgets.extend(host);
             widgets.extend(keys::standard_key(declared.command));
         }
@@ -302,7 +302,7 @@ fn bound_keys(document: &Document) -> (Vec<Shortcut>, Vec<Shortcut>) {
 /// The trees, tables and tiles of `document` that declare Back or Forward,
 /// with the command, on a screen where keys act (MUI-068 MK-06, SC-05).
 fn standard_arrows(document: &Document) -> Vec<(String, StandardCommand)> {
-    if !keys::keys_allowed(document) {
+    if !commands_act(document) {
         return Vec::new();
     }
     let mut arrows = Vec::new();
@@ -317,23 +317,6 @@ fn standard_arrows(document: &Document) -> Vec<(String, StandardCommand)> {
         }
     }
     arrows
-}
-
-/// The selection of the action `choice` (MUI-051), as activating it gives,
-/// checked as a selection is: an enabled choice of `document` (MK-02).
-fn select_action(document: &Document, choice: &str) -> Outcome {
-    let screen = document.choice_screen();
-    let event = Select {
-        screen_id: screen.id.clone(),
-        choice_id: choice.to_owned(),
-    };
-    let Ok(mut interaction) = Interaction::new(screen) else {
-        return Outcome::Continue;
-    };
-    match interaction.select(&event) {
-        Ok(_) => Outcome::Select(event),
-        Err(_) => Outcome::Continue,
-    }
 }
 
 /// The command intent `command` on `target` of `widget`, when `document`
@@ -1156,63 +1139,39 @@ impl DocumentController {
     }
 
     /// What `shortcut` gives on `document`, the one shown; see
-    /// [`Self::handle`].
+    /// [`Self::handle`]. The core routes it ([`route_shortcut`]): the
+    /// action, then the focused widget's item command, then its standard
+    /// command, each checked; nothing on a secret screen or a private
+    /// view's, no letter or digit alone on literal or untrusted text, and in
+    /// a text entry only an action's key with Primary or Alt, or a function
+    /// key alone (IA-13, IA-14, MK-06, MK-17).
     fn shortcut_outcome(&self, document: &Document, shortcut: Shortcut) -> Outcome {
-        // Only on a drawn frame, only a key this input tells apart, never on
-        // a secret screen or a private view's, and no letter or digit alone
-        // on literal or untrusted text (IA-13, IA-15, MK-06, MK-12).
-        if !self.drawn || !keys::acts(self.key_input, document, &shortcut) {
+        // Only on a drawn frame, and only a key this input tells apart
+        // (IA-15, MK-12).
+        if !self.drawn || !keys::received(self.key_input, document, &shortcut) {
             return Outcome::Continue;
         }
-        // In a text entry, only Primary, Alt and a function key alone act
-        // (IA-14, MK-17), and only on an action: an item or a standard
-        // command needs the focus on its widget.
-        if self.entry_zone().is_some() && !keys::acts_in_entry(&shortcut) {
-            return Outcome::Continue;
-        }
-        let action = document
-            .shortcuts()
-            .iter()
-            .find(|(_, bound)| *bound == shortcut);
-        if let Some((choice, _)) = action {
-            return select_action(document, choice);
-        }
-        let Some(zone) = self.list_zone() else {
+        let focus = if self.entry_zone().is_some() {
+            ShortcutFocus::Entry
+        } else if let Some(zone) = self.list_zone() {
+            let zone = &self.lists[zone];
+            ShortcutFocus::Collection {
+                widget: zone.widget(),
+                item: zone.item(),
+            }
+        } else {
+            ShortcutFocus::Elsewhere
+        };
+        let Some(route) = route_shortcut(document, focus, &shortcut, keys::standard_key) else {
             return Outcome::Continue;
         };
-        let widget = self.lists[zone].widget();
-        let command = document
-            .item_commands(widget)
-            .iter()
-            .find(|command| command.shortcut == Some(shortcut));
-        if let Some(command) = command {
-            let name = CommandName::Host(command.id.clone());
-            return self.on_focused_item(document, widget, name);
-        }
-        let binds = |declared: &&StandardDecl| {
-            declared.shortcut == Some(shortcut)
-                || keys::standard_key(declared.command) == Some(shortcut)
-        };
-        let declared = document.standard_commands(widget).iter().find(binds);
-        let declared = declared.map(|declared| declared.command);
-        // IA-13, condition 4: a letter or digit alone acts only beside its
-        // drawn hint. The row menu draws those of item commands, Copy, Cut
-        // and Paste (CM-15), not of the other standard commands.
-        if keys::bare(&shortcut) && !declared.is_some_and(StandardCommand::in_row_menu) {
+        if !self.drawn_focus(&route) {
             return Outcome::Continue;
         }
-        match declared {
-            Some(command @ (StandardCommand::Copy | StandardCommand::Cut)) => {
-                self.on_focused_item(document, widget, CommandName::Standard(command))
-            }
-            Some(command @ (StandardCommand::Paste | StandardCommand::Undo)) => {
-                let name = CommandName::Standard(command);
-                checked_command(document, widget, CommandTarget::Widget, name)
-            }
-            Some(StandardCommand::Back) => checked_action(document, widget, ItemAction::Back),
-            Some(StandardCommand::Forward) => checked_action(document, widget, ItemAction::Forward),
-            // Select all gives MUI-069's selection change, which does not
-            // exist yet; the core refuses to declare it until then (SC-01).
+        match route {
+            ShortcutRoute::Activate(event) => Outcome::Select(event),
+            ShortcutRoute::Command(intent) => Outcome::Command(intent),
+            ShortcutRoute::Intent(intent) => Outcome::Intent(intent),
             _ => Outcome::Continue,
         }
     }
@@ -1224,7 +1183,7 @@ impl DocumentController {
     /// keys act (MK-06), and never while a text entry has the focus, whose
     /// keys these are (SC-09).
     fn standard_outcome(&self, document: &Document, command: StandardCommand) -> Outcome {
-        if !self.drawn || !keys::keys_allowed(document) || self.entry_zone().is_some() {
+        if !self.drawn || !commands_act(document) || self.entry_zone().is_some() {
             return Outcome::Continue;
         }
         let Some(zone) = self.list_zone() else {
@@ -1246,24 +1205,18 @@ impl DocumentController {
         checked_action(document, widget, action)
     }
 
-    /// The command `command` of `widget` on its focused row or tile, once a
-    /// frame has drawn that focus (IA-15, MUI-029): a shortcut never acts on
-    /// a row the person has not seen focused. A focus not drawn yet is drawn
+    /// Whether a frame has drawn focused the row or tile that `route` acts
+    /// on, when it acts on one (IA-15, MUI-029): a shortcut never acts on a
+    /// row the person has not seen focused. A focus not drawn yet is drawn
     /// by the next frame, in view, and the next press acts (CM-05), as for
     /// Enter.
-    fn on_focused_item(&self, document: &Document, widget: &str, command: CommandName) -> Outcome {
-        let Some((_, item)) = self.focused_item() else {
-            return Outcome::Continue;
+    fn drawn_focus(&self, route: &ShortcutRoute) -> bool {
+        let Some((widget, item)) = route.item() else {
+            return true;
         };
-        let drawn = self
-            .drawn_item
+        self.drawn_item
             .as_ref()
-            .is_some_and(|(drawn, shown)| drawn == widget && shown == item);
-        if !drawn {
-            return Outcome::Continue;
-        }
-        let target = CommandTarget::Item(item.to_owned());
-        checked_command(document, widget, target, command)
+            .is_some_and(|(drawn, shown)| drawn == widget && shown == item)
     }
 
     /// A key while the text entry `index` has the focus (MUI-048): edits and
@@ -1499,7 +1452,7 @@ impl DocumentController {
         }
         let shortcut = keys::decode_shortcut(event)?;
         let bound = if self.entry_zone().is_some() {
-            keys::acts_in_entry(&shortcut) && self.action_keys.contains(&shortcut)
+            manyui_core::acts_in_entry(&shortcut) && self.action_keys.contains(&shortcut)
         } else {
             self.action_keys.contains(&shortcut) || self.widget_keys.contains(&shortcut)
         };
