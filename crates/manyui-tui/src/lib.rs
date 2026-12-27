@@ -261,6 +261,8 @@ pub fn render_focused(
         ),
         area,
     );
+    // A public frame replaces any private one (MUI-068 TC-06).
+    copy::public_frame_drawn();
     Ok(())
 }
 
@@ -365,6 +367,8 @@ pub fn render_document_with_labels(
         Paragraph::new(lines).block(paging::titled(&shown, block, title)),
         area,
     );
+    // A public frame replaces any private one (MUI-068 TC-06).
+    copy::public_frame_drawn();
     Ok(())
 }
 

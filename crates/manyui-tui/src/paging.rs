@@ -200,6 +200,10 @@ pub fn render_document_complete_with(
 /// text without copying it, wrapped lines borrow from that row, and QR rows
 /// are built at their exact capacity in `Zeroizing`. Ratatui's buffers and
 /// the terminal's cells receive copies that are overwritten, not zeroized.
+///
+/// From the moment it is called, even when the view is refused, until a
+/// public frame is drawn without error through any other entry point,
+/// [`crate::TerminalClipboard`] sends nothing (MUI-068 TC-06).
 pub fn render_private_view(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -333,8 +337,46 @@ fn render(
 }
 
 /// [`render`], and where the focus and the footer were drawn.
+///
+/// Every paged, complete and private draw comes here, so that the
+/// terminal's clipboard knows whether the last frame was private (MUI-068
+/// TC-06): a private view marks it before anything is drawn, whether or not
+/// it fits, and only a public frame drawn without error clears it.
 #[allow(clippy::too_many_arguments)]
 fn render_layout(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    document: &Document,
+    view: Option<&PrivateView>,
+    focus: Option<Focus<'_>>,
+    requested_offset: usize,
+    presentation: &Presentation<'_>,
+    mode: Mode,
+    hints: Option<KeyInput>,
+) -> Result<Drawn, RenderError> {
+    if view.is_some() {
+        crate::copy::private_frame_drawn();
+    }
+    let drawn = draw_layout(
+        frame,
+        area,
+        document,
+        view,
+        focus,
+        requested_offset,
+        presentation,
+        mode,
+        hints,
+    );
+    if view.is_none() && drawn.is_ok() {
+        crate::copy::public_frame_drawn();
+    }
+    drawn
+}
+
+/// [`render_layout`], without the clipboard's mark.
+#[allow(clippy::too_many_arguments)]
+fn draw_layout(
     frame: &mut Frame<'_>,
     area: Rect,
     document: &Document,

@@ -5,7 +5,7 @@
 //! TC-01 to TC-10): the TUI's counterpart of `manyui-desktop`'s
 //! `Surface::copy_text`. See [`TerminalClipboard`].
 use std::io::{self, IsTerminal, Write};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use manyui_core::is_public_text;
 
@@ -59,7 +59,10 @@ pub enum CopyError {
     /// profile ([`Presentation::console`]), or a `TERM` of `linux`, `dumb`,
     /// `screen*` outside tmux, none, or one not known.
     Unsupported,
-    /// A private view is shown: a [`crate::PrivateTerminal`] lives (TC-06).
+    /// A private view is shown (TC-06): a [`crate::PrivateTerminal`] lives,
+    /// or the last frame drawn was a private view
+    /// ([`crate::render_private_view`], whichever entry point drew it), and
+    /// no public frame has been drawn since.
     PrivateView,
     /// Writing to the terminal failed; part of the sequence may have been
     /// written.
@@ -175,6 +178,11 @@ impl TerminalClipboard {
     /// output, as the person asked (a path, an ID). Public text only
     /// (MUI-018), and only on the person's request, never on a timer.
     ///
+    /// The host passes only text the person sees as public: the check
+    /// ([`manyui_core::is_public_text`]) is of form, not of secrecy, and a
+    /// secret of plain characters passes it. Never a masked field's value,
+    /// a secret entry's, or on-screen-only content (TC-09).
+    ///
     /// `Ok` means sent: the terminal may ignore it, ask the person first,
     /// or, inside tmux without `set-clipboard on`, never get it (TC-03,
     /// TC-07).
@@ -254,62 +262,108 @@ fn base64(bytes: &[u8], output: &mut Vec<u8>) {
     }
 }
 
-/// How many private views are shown: [`crate::PrivateTerminal`]s alive.
-/// One count for the process, since the terminal is; in this crate's unit
+/// Whether a private view is shown (TC-06): how many
+/// [`crate::PrivateTerminal`]s are alive, and whether the last frame drawn
+/// was a private view, whichever entry point drew it.
+struct Private {
+    /// [`crate::PrivateTerminal`]s alive.
+    views: AtomicUsize,
+    /// A private view was drawn ([`crate::render_private_view`]) and no
+    /// public frame since.
+    frame: AtomicBool,
+}
+
+impl Private {
+    const fn new() -> Self {
+        Self {
+            views: AtomicUsize::new(0),
+            frame: AtomicBool::new(false),
+        }
+    }
+}
+
+/// One state for the process, since the terminal is; in this crate's unit
 /// tests, one per thread, so that tests running side by side do not see
 /// each other's views.
 #[cfg(not(test))]
-static PRIVATE_VIEWS: AtomicUsize = AtomicUsize::new(0);
+static PRIVATE: Private = Private::new();
 
 #[cfg(test)]
 thread_local! {
-    static PRIVATE_VIEWS: AtomicUsize = const { AtomicUsize::new(0) };
+    static PRIVATE: Private = const { Private::new() };
 }
 
-/// Run `f` on the count of private views shown.
-fn private_views<T>(f: impl FnOnce(&AtomicUsize) -> T) -> T {
+/// Run `f` on whether a private view is shown.
+fn private<T>(f: impl FnOnce(&Private) -> T) -> T {
     #[cfg(not(test))]
     {
-        f(&PRIVATE_VIEWS)
+        f(&PRIVATE)
     }
     #[cfg(test)]
     {
-        PRIVATE_VIEWS.with(f)
+        PRIVATE.with(f)
     }
 }
 
-/// A private view is shown, until [`private_view_closed`] (TC-06).
+/// A [`crate::PrivateTerminal`] lives, until [`private_view_closed`].
 pub(crate) fn private_view_opened() {
-    private_views(|views| views.fetch_add(1, Ordering::SeqCst));
+    private(|state| state.views.fetch_add(1, Ordering::SeqCst));
 }
 
-/// A private view shown with [`private_view_opened`] is gone.
+/// A [`crate::PrivateTerminal`] counted by [`private_view_opened`] is gone.
 pub(crate) fn private_view_closed() {
-    private_views(|views| {
+    private(|state| {
         // Never below zero: a wrapped count would come back to zero while
         // a view is shown.
+        let views = &state.views;
         let _ = views.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
     });
 }
 
-/// Whether a private view is shown.
+/// A private view is being drawn, before anything of it is: marked even
+/// when the frame is then refused, since the terminal may still show an
+/// earlier one.
+pub(crate) fn private_frame_drawn() {
+    private(|state| state.frame.store(true, Ordering::SeqCst));
+}
+
+/// A public frame was drawn without error: no private view is on screen,
+/// unless a [`crate::PrivateTerminal`] still lives.
+pub(crate) fn public_frame_drawn() {
+    private(|state| state.frame.store(false, Ordering::SeqCst));
+}
+
+/// Whether a private view is shown: a [`crate::PrivateTerminal`] lives, or
+/// the last frame drawn was a private view.
 fn private_view_shown() -> bool {
-    private_views(|views| views.load(Ordering::SeqCst) > 0)
+    private(|state| {
+        let views = state.views.load(Ordering::SeqCst);
+        views > 0 || state.frame.load(Ordering::SeqCst)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PrivateTerminal, Theme};
-    use manyui_core::Labels;
-    use ratatui::{backend::TestBackend, Terminal};
+    use crate::{
+        render_document, render_document_complete, render_document_paged, render_private_view,
+        DocumentController, PrivateTerminal, RenderError, Theme,
+    };
+    use manyui_core::{Choice, Document, Labels, OnScreen, PrivateView, Widget};
+    use ratatui::{backend::TestBackend, layout::Rect, Frame, Terminal};
 
     /// What copying gives, and the bytes written.
     type Copied = (Result<CopySent, CopyError>, Vec<u8>);
 
     /// A terminal named `term`, outside tmux, with the default profile.
     fn named(term: &str) -> TerminalClipboard {
+        fresh();
         TerminalClipboard::new(term, false, true, &Presentation::new(Labels::english()))
+    }
+
+    /// No private frame left by a test that ran before on this thread.
+    fn fresh() {
+        public_frame_drawn();
     }
 
     fn copy(clipboard: &mut TerminalClipboard, text: &str) -> Copied {
@@ -422,6 +476,7 @@ mod tests {
 
     #[test]
     fn known_terminals_and_screen_inside_tmux_are_sent() {
+        fresh();
         let default = Presentation::new(Labels::english());
         for term in [
             "xterm",
@@ -444,6 +499,7 @@ mod tests {
 
     #[test]
     fn the_console_profile_is_refused() {
+        fresh();
         let console = Presentation::console(Labels::english(), Theme::plain());
         for term in ["linux", "xterm-256color"] {
             let mut clipboard = TerminalClipboard::new(term, false, true, &console);
@@ -455,6 +511,7 @@ mod tests {
 
     #[test]
     fn standard_output_that_is_not_a_terminal_is_refused() {
+        fresh();
         let default = Presentation::new(Labels::english());
         for term in ["xterm-256color", "linux"] {
             let mut clipboard = TerminalClipboard::new(term, false, false, &default);
@@ -501,5 +558,136 @@ mod tests {
         let mut clipboard = named("xterm-256color");
         let sent = clipboard.copy_text_to(&mut Closed, "/home/me");
         assert_eq!(sent, Err(CopyError::Failed));
+    }
+
+    /// A screen whose body holds `first`, then a list of one choice.
+    fn document(id: &str, first: Widget) -> Document {
+        let list = Widget::Group {
+            id: "list".into(),
+            label: String::new(),
+            children: vec![Widget::Choice(Choice {
+                id: "ack".into(),
+                label: "Done".into(),
+                enabled: true,
+            })],
+        };
+        let body = Widget::Group {
+            id: "body".into(),
+            label: String::new(),
+            children: vec![first, list],
+        };
+        Document::new(id.into(), "Title".into(), body).unwrap()
+    }
+
+    fn public() -> Document {
+        let text = Widget::Text {
+            id: "path".into(),
+            text: "/home/me".into(),
+        };
+        document("files", text)
+    }
+
+    fn private_view() -> PrivateView {
+        let document = document("notice", Widget::Slot { id: "key".into() });
+        let key = OnScreen::text("ABCD-1234".into());
+        PrivateView::new(document, vec![("key".into(), key)]).unwrap()
+    }
+
+    /// Draw a private view with `render_private_view`, without a
+    /// `PrivateTerminal`, as Installer does.
+    fn draw_private(terminal: &mut Terminal<TestBackend>) {
+        let (view, presentation) = (private_view(), Presentation::new(Labels::english()));
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let drawn = render_private_view(frame, area, &view, None, &presentation);
+                drawn.unwrap();
+            })
+            .unwrap();
+    }
+
+    /// After a private view drawn directly, copies are refused until `draw`
+    /// draws a public frame (TC-06).
+    fn cleared_by(draw: impl FnOnce(&mut Frame<'_>, Rect, &Document)) {
+        let mut clipboard = named("xterm-256color");
+        let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        draw_private(&mut terminal);
+        assert_eq!(clipboard.available(), Err(CopyError::PrivateView));
+        let copied = copy(&mut clipboard, "/home/me");
+        assert_eq!(copied, refused(CopyError::PrivateView));
+        let document = public();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                draw(frame, area, &document);
+            })
+            .unwrap();
+        assert_eq!(clipboard.available(), Ok(()));
+        assert_eq!(copy(&mut clipboard, "/home/me").0, Ok(CopySent));
+    }
+
+    #[test]
+    fn render_document_clears_the_private_frame() {
+        cleared_by(|frame, area, document| {
+            render_document(frame, area, document, None).unwrap();
+        });
+    }
+
+    #[test]
+    fn render_clears_the_private_frame() {
+        cleared_by(|frame, area, document| {
+            let screen = document.choice_screen();
+            crate::render(frame, area, &screen).unwrap();
+        });
+    }
+
+    #[test]
+    fn render_document_paged_clears_the_private_frame() {
+        cleared_by(|frame, area, document| {
+            let labels = Labels::english();
+            let drawn = render_document_paged(frame, area, document, None, 0, &labels);
+            drawn.unwrap();
+        });
+    }
+
+    #[test]
+    fn render_document_complete_clears_the_private_frame() {
+        cleared_by(|frame, area, document| {
+            let labels = Labels::english();
+            let drawn = render_document_complete(frame, area, document, None, &labels);
+            drawn.unwrap();
+        });
+    }
+
+    #[test]
+    fn the_controller_clears_the_private_frame() {
+        cleared_by(|frame, area, document| {
+            let mut controller = DocumentController::new(document);
+            let drawn = controller.render(frame, area, document, &Labels::english());
+            drawn.unwrap();
+        });
+    }
+
+    #[test]
+    fn a_refused_private_frame_counts_and_a_refused_public_frame_clears_nothing() {
+        let mut clipboard = named("xterm-256color");
+        let mut terminal = Terminal::new(TestBackend::new(2, 2)).unwrap();
+        let (view, document) = (private_view(), public());
+        let labels = Labels::english();
+        let presentation = Presentation::new(labels);
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let drawn = render_private_view(frame, area, &view, None, &presentation);
+                assert_eq!(drawn.err(), Some(RenderError::AreaTooSmall));
+                let drawn = render_document_paged(frame, area, &document, None, 0, &labels);
+                assert_eq!(drawn.err(), Some(RenderError::AreaTooSmall));
+                let drawn = render_document(frame, area, &document, None);
+                assert_eq!(drawn.err(), Some(RenderError::AreaTooSmall));
+            })
+            .unwrap();
+        assert_eq!(clipboard.available(), Err(CopyError::PrivateView));
+        let copied = copy(&mut clipboard, "/home/me");
+        assert_eq!(copied, refused(CopyError::PrivateView));
     }
 }
