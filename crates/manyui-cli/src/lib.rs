@@ -96,6 +96,10 @@ pub enum DocumentRenderError {
 }
 
 /// How a document is laid out as lines.
+///
+/// Fields may be added, as `active_region` was (MUI-070): write a literal
+/// with `..LineOptions::default()`, which numbers nothing and leaves every
+/// other option off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LineOptions<'a> {
     /// Number choices `1)`, `2)`… in document order, disabled ones included so
@@ -3199,5 +3203,46 @@ mod region_tests {
             render_document_lines(&document, &Labels::english(), &numbered).unwrap(),
             "Home\nPlaces\n  /home\nFiles\n       Name\n    1) a1\n"
         );
+    }
+
+    /// MUI-057, LR-06: a region's label is host text, printed in the list
+    /// of regions as in its heading: a control escaped, an override
+    /// (U+202E) reordering its own label only, never the list's numbers,
+    /// and neither written.
+    #[test]
+    fn region_labels_are_printed_as_host_text() {
+        let places = group(
+            "places",
+            "Pla\u{202E}ces\u{7}",
+            vec![table("place-list", &["home"], None)],
+        );
+        let files = group("files", "Files", vec![table("file-list", &["a1"], None)]);
+        let root = group("root", "", vec![places, files]);
+        let roles = [
+            ("places", RegionRole::Navigation),
+            ("files", RegionRole::Main),
+        ];
+        let document = Document::new("browser".into(), "Home".into(), root)
+            .unwrap()
+            .with_regions(&roles)
+            .unwrap();
+        let numbered = LineOptions {
+            numbered: true,
+            ..LineOptions::default()
+        };
+        let labels = Labels::english();
+        for printed in [
+            render_region_list(&document, &labels, &numbered).unwrap(),
+            render_document_lines(&document, &labels, &numbered).unwrap(),
+        ] {
+            assert!(!printed.contains(['\u{202E}', '\u{7}']), "{printed:?}");
+            assert!(printed.contains("<U+0007>"), "{printed:?}");
+        }
+        let list = render_region_list(&document, &labels, &numbered).unwrap();
+        let lines: Vec<&str> = list.lines().collect();
+        assert_eq!(lines.len(), 4, "{list:?}");
+        assert_eq!(lines[0], "Regions");
+        assert!(lines[1].starts_with("  1) Pla"), "{list:?}");
+        assert_eq!(&lines[2..], ["> 2) Files", "  0) Back"]);
     }
 }

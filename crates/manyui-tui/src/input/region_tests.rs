@@ -417,7 +417,8 @@ fn split_hints_are_clamped_and_collapse() {
 fn a_region_holding_a_warning_is_never_collapsed() {
     let warning = Widget::Warning {
         id: "low".into(),
-        text: "Disk almost full".into(),
+        // Short enough for a 24-column sidebar: "Warning: Disk full".
+        text: "Disk full".into(),
     };
     let root = group(
         "root",
@@ -441,7 +442,7 @@ fn a_region_holding_a_warning_is_never_collapsed() {
     let (drawn, buffer) = frame(&mut c, &doc);
     assert!(drawn.is_ok(), "{drawn:?}");
     let text = shown(&buffer);
-    assert!(text.contains("Disk almost full"), "{text}");
+    assert!(text.contains("Disk full"), "{text}");
     assert!(
         text.contains("[Files]") && text.contains("Preview"),
         "{text}"
@@ -451,7 +452,16 @@ fn a_region_holding_a_warning_is_never_collapsed() {
     let (drawn, buffer) = frame_at(&mut c, &doc, 120, 40);
     assert!(drawn.is_ok(), "{drawn:?}");
     assert_eq!(buffer[(25, 3)].symbol(), "│");
-    assert!(shown(&buffer).contains("Disk almost full"));
+    // Drawn in the places' 24 columns, left of the separator.
+    let y = row_of(&buffer, "Disk full").unwrap();
+    let at = |x: u16| {
+        (x..x + 4)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect::<String>()
+    };
+    let x = (0..116).find(|&x| at(x) == "Disk").unwrap();
+    assert!(x < 25, "{}", row(&buffer, y));
+    assert_eq!(buffer[(25, y)].symbol(), "│");
 }
 
 /// LR-23: Tab goes through every focus zone in document order, region by
@@ -548,4 +558,114 @@ fn a_screen_without_regions_has_no_region_keys() {
     let (_, after) = frame(&mut c, &plain);
     assert_eq!(before, after);
     assert!(!shown(&after).contains("[Places]"));
+}
+
+/// LR-20, LR-21: one region at a time, once F6 has moved the focus to a
+/// sidebar, no key reaches `Main`, which is no longer drawn: Enter
+/// activates the sidebar's choice, never `Main`'s, and moves stay in the
+/// sidebar. F6 back finds `Main`'s choice where it was (LR-19).
+#[test]
+fn no_key_reaches_a_main_that_is_not_drawn() {
+    let root = group(
+        "root",
+        "",
+        vec![
+            group("places", "Places", vec![choice("home"), choice("usb")]),
+            group("files", "Files", vec![choice("open"), choice("delete")]),
+        ],
+    );
+    let roles = [
+        ("places", RegionRole::Navigation),
+        ("files", RegionRole::Main),
+    ];
+    let doc = Document::new("browser".into(), "Home".into(), root)
+        .unwrap()
+        .with_regions(&roles)
+        .unwrap();
+    let mut c = DocumentController::new(&doc);
+    assert_eq!(c.focused_choice(), Some("open"));
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    assert_eq!(c.focused_choice(), Some("home"));
+    // Not drawn yet: Enter gives nothing.
+    assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
+    let (drawn, buffer) = frame(&mut c, &doc);
+    assert!(drawn.is_ok(), "{drawn:?}");
+    let text = shown(&buffer);
+    assert!(text.contains("[Places]"), "{text}");
+    assert!(!text.contains("OPEN") && !text.contains("DELETE"), "{text}");
+    let in_places =
+        |c: &DocumentController| matches!(c.focused_choice(), Some("home") | Some("usb"));
+    for key in [
+        DocumentKey::Next,
+        DocumentKey::Next,
+        DocumentKey::Bottom,
+        DocumentKey::PageDown,
+        DocumentKey::LineDown,
+        DocumentKey::Previous,
+        DocumentKey::Previous,
+        DocumentKey::Top,
+        DocumentKey::Next,
+    ] {
+        assert_eq!(c.handle(&doc, key), Ok(Outcome::Continue));
+        assert!(in_places(&c), "{:?}", c.focused_choice());
+        frame(&mut c, &doc).0.unwrap();
+    }
+    match c.handle(&doc, DocumentKey::Activate) {
+        Ok(Outcome::Select(select)) => assert_eq!(select.choice_id, "usb"),
+        other => panic!("{other:?}"),
+    }
+    // Back in `Main`, on the choice it had.
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    assert_eq!(c.focused_choice(), Some("open"));
+}
+
+/// MUI-057, LR-06, LR-12, LR-25: a region's label is host text, prepared
+/// as every heading is: a control is escaped, and an override (U+202E)
+/// reorders its own label only, never the region bar around it nor the
+/// title's brackets; neither reaches the terminal.
+#[test]
+fn a_region_label_is_prepared_as_host_text() {
+    let label = "Pla\u{202E}ces\u{7}";
+    let root = group(
+        "root",
+        "",
+        vec![
+            group("bar", "Location", vec![entry("path")]),
+            group("places", label, vec![table("place-list", &["home"])]),
+            group("files", "Files", vec![table("file-list", &["a1", "b7"])]),
+            group(
+                "preview",
+                "Preview",
+                vec![Widget::Text {
+                    id: "details".into(),
+                    text: "a1: 4 KiB".into(),
+                }],
+            ),
+        ],
+    );
+    let doc = Document::new("browser".into(), "Home".into(), root)
+        .unwrap()
+        .with_regions(&ROLES)
+        .unwrap();
+    let mut c = DocumentController::new(&doc);
+    let (drawn, buffer) = frame(&mut c, &doc);
+    assert!(drawn.is_ok(), "{drawn:?}");
+    let text = shown(&buffer);
+    assert!(!text.contains(['\u{202E}', '\u{7}']), "{text}");
+    let bar = inside(&buffer, 22);
+    assert!(bar.starts_with("F6 Pla"), "{bar}");
+    assert!(bar.ends_with(" | Preview"), "{bar}");
+    assert!(bar.contains("<U+0007>"), "{bar}");
+    // Its title, once F6 reaches it.
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    assert_eq!(c.focused_item(), Some(("place-list", "home")));
+    let (drawn, buffer) = frame(&mut c, &doc);
+    assert!(drawn.is_ok(), "{drawn:?}");
+    let title = inside(&buffer, 3);
+    assert!(title.starts_with("[Pla") && title.ends_with(']'), "{title}");
+    assert!(title.contains("<U+0007>"), "{title}");
+    assert!(!shown(&buffer).contains(['\u{202E}', '\u{7}']));
 }
