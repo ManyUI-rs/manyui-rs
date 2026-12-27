@@ -4,6 +4,10 @@
 
 ### Changed
 
+- A destructive item command takes no letter or digit alone, or with Shift, as its shortcut (MUI-061 IA-13, condition 3; Installer's review of the row menu). `Document::with_item_commands`, and the JSON decoder through it, refuse such a binding with the new `ShortcutProblem::BareDestructive`, JSON code `shortcut.bare-destructive`; the schema says so. A destructive command keeps Delete, Shift+Delete, keys with Primary or Alt, function keys and its entry in the row menu; a command that is not destructive keeps its letter. `manyui-tui` therefore has nothing of its own to test for that part of the condition.
+  - **Breaking:** `ShortcutProblem` gains `BareDestructive` (`non_exhaustive`); a document binding a letter alone to a destructive command is now refused.
+
+  Assisted-by: AI.
 - Right-to-left documents are mirrored in line mode and the TUI (MUI-057, UT-20; the owner asked for it on 2026-12-26). Left-to-right documents are drawn byte-identically.
   - Each line of a right-to-left document is a right-to-left paragraph: `manyui_cli::bidi::visual_in`, `visual_slice_in` and `visual_map_in` reorder it with the document's base direction, so that its logical start is on the right. A label stands right of its value, a list marker (`- `), a choice's number and the focus marker (`> `, mirrored to `<`) right of their text, a choice's ID left of its label, tree indentation grows leftwards, columns aligned at the start go right and those aligned at the end left. Key hints and any other footer text are drawn on the right like every row; line mode and the TUI draw no button, so there is no footer choice to reorder. The cut marker stays at the field's logical end (UT-21): on the left of a right-to-left name. Tiles and QR codes keep their physical layout.
   - On a right-to-left screen, a left-to-right field is in an LRI too (UT-10): `bidi::prepare` no longer leaves it bare, since in a right-to-left line it would join the next left-to-right field across the renderer's text. An empty field stays empty. `bidi::trim_end` trims a prepared separator inside the isolate that closes it.

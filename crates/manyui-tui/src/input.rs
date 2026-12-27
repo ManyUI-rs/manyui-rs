@@ -796,7 +796,9 @@ impl DocumentController {
     /// the focus but an action's shortcut with Primary or Alt, or on a
     /// function key alone (IA-14, MK-17); nothing on a screen holding a
     /// secret entry or a slot (MK-06); and no letter or digit alone on a
-    /// screen holding literal or untrusted text (IA-13). Ctrl+C is
+    /// screen holding literal or untrusted text (IA-13), nor on a
+    /// destructive command, whose binding the core refuses
+    /// ([`manyui_core::ShortcutProblem::BareDestructive`]). Ctrl+C is
     /// [`DocumentKey::Interrupt`], whatever the screen declares (SC-07),
     /// and is never held.
     ///

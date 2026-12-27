@@ -6,8 +6,9 @@ use crate::collections::{
     TableRow, Tile, TreeRow, Window, ITEM_ID_BYTES,
 };
 use crate::command::{
-    commandable, shortcut_refusal, CommandProblem, CommandSetProblem, ItemCommand, ItemCommandSet,
-    Shortcut, ShortcutProblem, StandardCommand, StandardDecl, StandardProblem, MAX_ITEM_COMMANDS,
+    bare, commandable, shortcut_refusal, CommandProblem, CommandSetProblem, ItemCommand,
+    ItemCommandSet, Shortcut, ShortcutProblem, StandardCommand, StandardDecl, StandardProblem,
+    MAX_ITEM_COMMANDS,
 };
 use crate::drawing::{check_drawing, DrawingProblem, Stroke};
 use crate::entry::{check_entry, EntryProblem};
@@ -1291,7 +1292,11 @@ impl Document {
     /// secret entry ([`DocumentError::CommandWithSecretEntry`], MUI-068
     /// MK-05a), and for a shortcut that is invalid, reserved or already
     /// another command's or action's on this screen (IA-11, IA-12, MK-07,
-    /// MK-08, MK-10, MK-10a). A private view refuses a document with commands
+    /// MK-08, MK-10, MK-10a), and for a letter or digit alone, or with
+    /// Shift, on a destructive command
+    /// ([`ShortcutProblem::BareDestructive`], IA-13, condition 3), which
+    /// keeps Delete, keys with Primary or Alt, function keys and its menu
+    /// entry. A private view refuses a document with commands
     /// ([`crate::OnScreenError::ShortcutInPrivateView`], MK-04).
     pub fn with_item_commands(
         mut self,
@@ -1335,6 +1340,17 @@ impl Document {
                 .filter_map(|command| command.shortcut.as_ref())
                 .map(|shortcut| (shortcut, None)),
         )?;
+        // A letter or digit alone never gives a destructive command (IA-13,
+        // condition 3).
+        let bare_destructive = |command: &ItemCommand| {
+            command.destructive && command.shortcut.as_ref().is_some_and(bare)
+        };
+        if commands.iter().any(bare_destructive) {
+            return Err(DocumentError::InvalidShortcut {
+                widget: widget.to_owned(),
+                problem: ShortcutProblem::BareDestructive,
+            });
+        }
         self.item_commands.push((widget.to_owned(), commands));
         Ok(self)
     }

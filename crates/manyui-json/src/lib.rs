@@ -183,6 +183,7 @@ impl From<DocumentError> for JsonError {
                     ShortcutProblem::Case => "shortcut.case",
                     ShortcutProblem::Duplicate => "shortcut.duplicate",
                     ShortcutProblem::Target => "shortcut.target",
+                    ShortcutProblem::BareDestructive => "shortcut.bare-destructive",
                     _ => "shortcut.invalid",
                 },
                 &widget,

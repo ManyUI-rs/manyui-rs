@@ -289,8 +289,10 @@ pub(crate) fn bare(shortcut: &Shortcut) -> bool {
 /// MUI-061 IA-13, condition 3: a letter or digit alone, or with Shift, never
 /// acts on a screen holding text marked literal (UT-13) or untrusted
 /// (MUI-043), where what a person types may be read off the screen. The
-/// core has no mark for a destructive choice yet, so that part of the
-/// condition has nothing to test.
+/// other part of the condition, never on a destructive command, is the
+/// core's: [`Document::with_item_commands`] refuses such a binding
+/// ([`manyui_core::ShortcutProblem::BareDestructive`]), so no document
+/// holds one to test here.
 fn bare_refused(document: &Document, shortcut: &Shortcut) -> bool {
     let marked = !document.literals().is_empty()
         || !document.literal_columns().is_empty()

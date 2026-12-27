@@ -4,7 +4,9 @@
 //! The row menu of the TUI (MUI-068 §7, stage 3b): what it holds, how it
 //! opens, what its keys do, what it draws, and what a revision does to it.
 use super::*;
-use manyui_core::{Align, Choice, Column, ItemCommand, ShortcutKey, TableRow};
+use manyui_core::{
+    Align, Choice, Column, DocumentError, ItemCommand, ShortcutKey, ShortcutProblem, TableRow,
+};
 use ratatui::{backend::TestBackend, Terminal};
 
 const DELETE: Shortcut = Shortcut::new(ShortcutKey::Delete);
@@ -356,6 +358,41 @@ fn an_entry_gives_what_its_shortcut_gives() {
     draw(&mut c, &doc);
     let pressed = key(&mut c, &doc, DocumentKey::Shortcut(f(2)));
     assert_eq!(pressed, chosen);
+}
+
+/// MUI-061 IA-13, condition 3: the core refuses a letter alone on a
+/// destructive command, which is reached from the menu or by Delete; its
+/// entry still gives its command.
+#[test]
+fn a_destructive_command_without_a_letter_is_chosen_from_the_menu() {
+    let destructive = |id: &str, shortcut| ItemCommand {
+        destructive: true,
+        ..command_on(id, shortcut)
+    };
+    let lettered = vec![destructive("shred", Some(letter('d')))];
+    let problem = match plain_files().with_item_commands("files", lettered) {
+        Err(DocumentError::InvalidShortcut { problem, .. }) => Some(problem),
+        _ => None,
+    };
+    assert_eq!(problem, Some(ShortcutProblem::BareDestructive));
+    let commands = vec![
+        destructive("trash", Some(DELETE)),
+        destructive("shred", None),
+    ];
+    let doc = plain_files().with_item_commands("files", commands).unwrap();
+    let mut c = opened(&doc);
+    key(&mut c, &doc, DocumentKey::Bottom);
+    let text = draw(&mut c, &doc);
+    assert!(text.contains("> SHRED"), "{text}");
+    let chosen = key(&mut c, &doc, DocumentKey::Activate);
+    assert_eq!(chosen, on("a", host("shred")));
+    // Delete gives the other, as its entry does.
+    let mut c = DocumentController::new(&doc);
+    draw(&mut c, &doc);
+    key(&mut c, &doc, DocumentKey::Next);
+    draw(&mut c, &doc);
+    let pressed = key(&mut c, &doc, DocumentKey::Shortcut(DELETE));
+    assert_eq!(pressed, on("a", host("trash")));
 }
 
 /// The activation of the row `item` on the revision `revision`.
