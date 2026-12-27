@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+┌Home──────────────────────────────────────────────────────────────────────────┐
+│Location                                                                      │
+│  Path: /home/user                                                            │
+│Places                                                                        │
+│     Name                                                                     │
+│  1) home                                                                     │
+│  2) music                                                                    │
+│  3) usb                                                                      │
+│Files                                                                         │
+│     Name                                                                     │
+│  1) notes.txt                                                                │
+│  2) photo.png                                                                │
+│  3) report.pdf                                                               │
+│Preview                                                                       │
+│  notes.txt: 4 KiB                                                            │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│3 files                                                                       │
+└──────────────────────────────────────────────────────────────────────────────┘
+-- reversed --
+5:   1) home

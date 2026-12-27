@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+┌Home──────────────────────────────────────────────────────────────────────────┐
+│Location                                                                      │
+│Path: /home/user                                                              │
+│[Files]                                                                       │
+│   Name                                                                       │
+│1) notes.txt                                                                  │
+│2) photo.png                                                                  │
+│3) report.pdf                                                                 │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│F6 Places | Preview                                                           │
+│3 files                                                                       │
+└──────────────────────────────────────────────────────────────────────────────┘
+-- reversed --
+3: [Files]
+5: 1) notes.txt

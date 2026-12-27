@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+┌Home──────────────────────────────────────────────────────────────────────────┐
+│Location                                                                      │
+│Path: /home/user                                                              │
+│[Preview]                                                                     │
+│notes.txt: 4 KiB                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│F6 Places | Files                                                             │
+│3 files                                                                       │
+└──────────────────────────────────────────────────────────────────────────────┘
+-- reversed --
+3: [Preview]
