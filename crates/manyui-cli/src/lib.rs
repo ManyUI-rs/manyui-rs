@@ -10,10 +10,11 @@
 //! (UT-15).
 use std::borrow::Cow;
 use std::io::Write;
+use std::ops::Range;
 
 use manyui_core::{
-    Direction, Document, Exposed, FieldValue, FilterOption, Labels, LinkTarget, OnScreen,
-    PrivateView, Screen, Select, Widget,
+    Direction, Document, Entry, Exposed, FieldValue, FilterOption, Labels, LinkTarget, OnScreen,
+    PrivateView, RegionRole, Screen, Select, Widget,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -98,7 +99,11 @@ pub enum DocumentRenderError {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LineOptions<'a> {
     /// Number choices `1)`, `2)`… in document order, disabled ones included so
-    /// that a number always names the same choice; hide choice IDs.
+    /// that a number always names the same choice; hide choice IDs. On a
+    /// screen with regions (MUI-070 LR-37), only the items of the active
+    /// region are numbered ([`active_region`]), then one more entry,
+    /// [`Labels::regions`], which lists the regions ([`render_region_list`]);
+    /// the other regions' choices and rows are printed unnumbered.
     pub numbered: bool,
     /// The choice, or the tree or table row (by item ID), marked `>`
     /// (numbered layout only).
@@ -130,6 +135,12 @@ pub struct LineOptions<'a> {
     /// right-to-left paragraph (UT-20). Off by default: lines are written in
     /// visual order, without any bidirectional formatting character.
     pub terminal_bidi: bool,
+    /// The region the person made active through the list of regions
+    /// (MUI-070 LR-37), by its group ID: line mode's own state, which the
+    /// front end keeps for the screen shown and gives no intent for. `None`,
+    /// or an ID that names no region, leaves the region holding the host's
+    /// focus active, else `Main`. Nothing on a screen without regions.
+    pub active_region: Option<&'a str>,
 }
 
 /// Why a private view was not written.
@@ -217,6 +228,225 @@ pub fn is_printable_line(text: &str) -> bool {
             || manyui_core::is_bidi_control(c)
             || matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')
     })
+}
+
+/// The regions of `document` in document order: group, ID and label.
+fn region_groups(document: &Document) -> Vec<(&Widget, &str, &str, RegionRole)> {
+    let Widget::Group { children, .. } = document.root() else {
+        return Vec::new();
+    };
+    children
+        .iter()
+        .filter_map(|child| {
+            let role = document.region(child.id())?;
+            let Widget::Group { id, label, .. } = child else {
+                return None;
+            };
+            Some((child, id.as_str(), label.as_str(), role))
+        })
+        .collect()
+}
+
+/// The items line mode numbers under `widget`, in document order: its
+/// choices, and its trees and tables.
+fn items(widget: &Widget) -> (Vec<&Widget>, Vec<&Widget>) {
+    let (mut choices, mut collections) = (Vec::new(), Vec::new());
+    let mut pending = vec![widget];
+    while let Some(widget) = pending.pop() {
+        match widget {
+            Widget::Choice(_) => choices.push(widget),
+            Widget::Tree { .. } | Widget::Table { .. } => collections.push(widget),
+            Widget::Group { children, .. } => pending.extend(children.iter().rev()),
+            _ => {}
+        }
+    }
+    (choices, collections)
+}
+
+/// Whether the region `group` has items a number can name: a choice, or a
+/// row of a tree or table.
+fn has_items(group: &Widget) -> bool {
+    let (choices, collections) = items(group);
+    !choices.is_empty()
+        || collections.iter().any(|widget| match widget {
+            Widget::Tree { rows, .. } => !rows.is_empty(),
+            Widget::Table { rows, .. } => !rows.is_empty(),
+            _ => false,
+        })
+}
+
+/// Whether `widget` holds `focused`, a choice's ID or a row's item ID, as
+/// [`LineOptions::focused_choice`] names it.
+fn holds_focus(widget: &Widget, focused: &str) -> bool {
+    let (choices, collections) = items(widget);
+    choices.iter().any(|choice| choice.id() == focused)
+        || collections.iter().any(|widget| match widget {
+            Widget::Tree { rows, .. } => rows.iter().any(|row| row.id == focused),
+            Widget::Table { rows, .. } => rows.iter().any(|row| row.id == focused),
+            _ => false,
+        })
+}
+
+/// The active region of `document` printed with `options` (MUI-070 LR-37),
+/// by its group ID: the one the person chose ([`LineOptions::active_region`]),
+/// else the one holding the host's focus ([`LineOptions::focused_choice`]),
+/// else `Main`. `None` on a screen without regions.
+pub fn active_region<'d>(document: &'d Document, options: &LineOptions<'_>) -> Option<&'d str> {
+    let groups = region_groups(document);
+    let chosen = options
+        .active_region
+        .and_then(|chosen| groups.iter().find(|(_, id, _, _)| *id == chosen));
+    let focused = || {
+        let focused = options.focused_choice?;
+        groups
+            .iter()
+            .find(|(group, _, _, _)| holds_focus(group, focused))
+    };
+    let main = || {
+        groups
+            .iter()
+            .find(|(_, _, _, role)| *role == RegionRole::Main)
+    };
+    chosen
+        .or_else(focused)
+        .or_else(main)
+        .map(|(_, id, _, _)| *id)
+}
+
+/// The regions of `document` that have items (choices or rows), in
+/// document order, as [`render_region_list`] numbers them from 1: group ID
+/// and label.
+fn listed_regions(document: &Document) -> Vec<(&str, &str)> {
+    region_groups(document)
+        .into_iter()
+        .filter(|(group, _, _, _)| has_items(group))
+        .map(|(_, id, label, _)| (id, label))
+        .collect()
+}
+
+/// The number of the entry that lists the regions on `document` printed
+/// numbered with `options` (MUI-070 LR-37): after every item of the active
+/// region, so that a number on screen never names two things (MUI-031),
+/// one more than its last choice, or than the last row of its tree or
+/// table, the rows outside its window counted. `None` when it is not
+/// printed: on a screen without regions, or where no other region has an
+/// item. A number the person types is read against this before the active
+/// region's items.
+pub fn regions_entry(document: &Document, options: &LineOptions<'_>) -> Option<u64> {
+    let active = active_region(document, options)?;
+    let groups = region_groups(document);
+    let others = groups
+        .iter()
+        .any(|(group, id, _, _)| *id != active && has_items(group));
+    if !others {
+        return None;
+    }
+    let (group, _, _, _) = groups.iter().find(|(_, id, _, _)| *id == active)?;
+    let (choices, collections) = items(group);
+    let rows = collections.iter().map(|widget| match widget {
+        Widget::Tree { rows, window, .. } => last_row(rows.len(), *window),
+        Widget::Table { rows, window, .. } => last_row(rows.len(), *window),
+        _ => 0,
+    });
+    let last = rows.chain([choices.len() as u64]).max().unwrap_or(0);
+    Some(last + 1)
+}
+
+/// The last position a tree or table of `count` rows held in `window` may
+/// number: the last row held, or its total.
+fn last_row(count: usize, window: Option<manyui_core::Window>) -> u64 {
+    match window {
+        Some(window) => window.total.max(window.offset + count as u64),
+        None => count as u64,
+    }
+}
+
+/// The region `number` names in the list of regions of `document`
+/// ([`render_region_list`]), by its group ID: the front end prints the
+/// screen again with it as [`LineOptions::active_region`] (MUI-070 LR-37).
+/// `None` for 0, which goes back to the screen as it was, and for a number
+/// that names no region.
+pub fn listed_region(document: &Document, number: u64) -> Option<&str> {
+    let index = usize::try_from(number.checked_sub(1)?).ok()?;
+    listed_regions(document).get(index).map(|(id, _)| *id)
+}
+
+/// The list of regions, the first of line mode's two steps to make another
+/// region active (MUI-070 LR-37), as IA-22 lists a row's commands: the
+/// heading [`Labels::regions`], then each region that has items, in
+/// document order, numbered from 1 and named by its label, the active one
+/// marked `> `, then `0)` and [`Labels::back`], which goes back. Choosing a
+/// region ([`listed_region`]) prints the screen again with it active and
+/// its items numbered. This is line mode's state: it gives no intent, as
+/// F6 gives none (LR-22). A right-to-left document is mirrored (UT-20), as
+/// its screen is. On a screen without regions, nothing is listed but `0)`.
+pub fn render_region_list(
+    document: &Document,
+    labels: &Labels<'_>,
+    options: &LineOptions<'_>,
+) -> Result<String, DocumentRenderError> {
+    let printer = Printer {
+        public: true,
+        base: document.base_direction(),
+        terminal_bidi: options.terminal_bidi,
+        rtl: document.base_direction() == Direction::Rtl,
+    };
+    let active = active_region(document, options);
+    let mut lines = vec![printer.text(labels.regions, false)?.into_owned()];
+    for (number, (id, label)) in (1u64..).zip(listed_regions(document)) {
+        let marker = if active == Some(id) { "> " } else { "  " };
+        let label = printer.text(label, document.is_literal(id))?;
+        lines.push(format!("{marker}{number}) {label}"));
+    }
+    lines.push(format!("  0) {}", printer.text(labels.back, false)?));
+    let mut out = String::new();
+    for line in lines {
+        let line = if printer.rtl {
+            printer.mirrored(&line, options.columns)
+        } else {
+            line
+        };
+        out.push_str(&line);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// The entries of the active region within `body`, the display entries of
+/// `document`, its heading included, and the depth of its items, where the
+/// entry that lists the regions is printed (MUI-070 LR-37). `None` when
+/// nothing is numbered, or on a screen without regions: every item is then
+/// numbered, as before.
+fn active_entries(
+    document: &Document,
+    body: &[Entry<'_>],
+    options: &LineOptions<'_>,
+) -> Option<(Range<usize>, usize)> {
+    if !options.numbered {
+        return None;
+    }
+    let active = active_region(document, options)?;
+    let start = body.iter().position(|entry| entry.widget.id() == active)?;
+    let depth = body[start].depth;
+    let end = body[start + 1..]
+        .iter()
+        .position(|entry| entry.depth <= depth)
+        .map_or(body.len(), |after| start + 1 + after);
+    Some((start..end, depth + 1))
+}
+
+/// A row line of a tree or table as printed outside the active region
+/// (MUI-070 LR-37): its number and `)` blanked, so that its cells stay
+/// under their headers and no number on screen names two things.
+fn unnumbered(text: &str) -> String {
+    let lead = text.len()
+        - text
+            .trim_start_matches(|c: char| c == ' ' || c.is_ascii_digit())
+            .len();
+    match text[lead..].strip_prefix(')') {
+        Some(rest) => format!("{}{rest}", " ".repeat(lead + 1)),
+        None => text.to_owned(),
+    }
 }
 
 /// The shape of a numbered choice after any leading whitespace: `2) …` or
@@ -507,17 +737,38 @@ fn lay_out<'v>(
     );
     let mut number = 0;
     let mut collections = 0;
-    for (entry, footer) in document
-        .display_entries()
-        .into_iter()
-        .map(|entry| (entry, false))
+    let body = document.display_entries();
+    // On a screen with regions, only the active region is numbered, its
+    // entries `active`, followed by the entry that lists the regions, at
+    // the depth of its items (MUI-070 LR-37).
+    let active = active_entries(document, &body, options);
+    let mut regions_line = match (&active, regions_entry(document, options)) {
+        (Some((entries, depth)), Some(number)) => {
+            let label = printer.text(labels.regions, false)?;
+            let indent = "  ".repeat(*depth);
+            Some((entries.end, format!("{indent}  {number}) {label}")))
+        }
+        _ => None,
+    };
+    for (index, (entry, footer)) in body
+        .iter()
+        .map(|entry| (*entry, false))
         .chain(
             document
                 .footer_entries()
                 .into_iter()
                 .map(|entry| (entry, true)),
         )
+        .enumerate()
     {
+        // Outside the active region, items are printed unnumbered.
+        let numbered = options.numbered
+            && active
+                .as_ref()
+                .is_none_or(|(entries, _)| entries.contains(&index));
+        if let Some((_, text)) = regions_line.take_if(|(at, _)| *at == index) {
+            push(text, true, &mut lines);
+        }
         let indent = "  ".repeat(entry.depth);
         // The host marks text literal (UT-13): shown, never applied.
         let literal = document.is_literal(entry.widget.id());
@@ -645,7 +896,9 @@ fn lay_out<'v>(
                 &mut lines,
             ),
             Widget::Tree { id, .. } | Widget::Table { id, .. } => {
-                collections += 1;
+                if numbered {
+                    collections += 1;
+                }
                 let untrusted_mark = printer.text(labels.untrusted, false)?;
                 // Public text: every header, ancestor and cell printed as a
                 // field, untrusted columns escaped as literal ones are, their
@@ -669,9 +922,12 @@ fn lay_out<'v>(
                         .collect();
                     (None, untrusted)
                 };
+                // Outside the active region, the marker column stays, so
+                // that cells line up as in any region, and the numbers are
+                // blanked (MUI-070 LR-37).
                 let layout = manyui_core::CollectionLayout {
                     marker: options.numbered,
-                    focused: options.focused_choice,
+                    focused: options.focused_choice.filter(|_| numbered),
                     width,
                     fit: None,
                     untrusted: &untrusted,
@@ -687,7 +943,12 @@ fn lay_out<'v>(
                         // and ancestors as given.
                         format!("{indent}{}", single(&line.text)?)
                     };
-                    push(text, line.item.is_some(), &mut lines);
+                    match line.item {
+                        Some(_) if options.numbered && !numbered => {
+                            push(unnumbered(&text), false, &mut lines)
+                        }
+                        item => push(text, item.is_some(), &mut lines),
+                    }
                 }
             }
             // The equivalent, which validation requires in the same
@@ -808,20 +1069,27 @@ fn lay_out<'v>(
                 lines.push(Out::OnScreen { indent, content });
             }
             Widget::Choice(choice) => {
-                number += 1;
+                if numbered {
+                    number += 1;
+                }
                 let suffix = if choice.enabled {
                     String::new()
                 } else {
                     format!(" [{}]", printer.text(labels.unavailable, false)?)
                 };
                 let label = text(&choice.label)?;
-                let line = if options.numbered {
+                let line = if numbered {
                     let marker = if options.focused_choice == Some(choice.id.as_str()) {
                         "> "
                     } else {
                         "  "
                     };
                     format!("{indent}{marker}{number}) {label}{suffix}")
+                } else if options.numbered {
+                    // Outside the active region (MUI-070 LR-37): no number,
+                    // and no ID, which line mode's numbered syntax never
+                    // takes.
+                    format!("{indent}  - {label}{suffix}")
                 } else {
                     // The ID is what a person types: shown literal, so
                     // that no character of it is hidden or applied.
@@ -830,12 +1098,17 @@ fn lay_out<'v>(
                         printer.text(&choice.id, true)?
                     )
                 };
-                push(line, true, &mut lines)
+                push(line, numbered || !options.numbered, &mut lines)
             }
         }
     }
+    // The active region ends the screen's body, and no footer follows.
+    if let Some((_, text)) = regions_line.take() {
+        push(text, true, &mut lines);
+    }
     if options.numbered {
-        // A number must never name two things (MUI-031).
+        // A number must never name two things (MUI-031): on a screen with
+        // regions, within the active region, the only one numbered.
         if collections > 1 || (collections == 1 && number > 0) {
             return Err(DocumentRenderError::AmbiguousChoice.into());
         }
@@ -971,6 +1244,7 @@ mod tests {
             columns,
             hidden_line: None,
             terminal_bidi: false,
+            active_region: None,
         };
         let mut out = Vec::new();
         write_private_view(
@@ -1610,6 +1884,7 @@ mod tests {
             columns: None,
             hidden_line: None,
             terminal_bidi: false,
+            active_region: None,
         };
         assert_eq!(
             render_document_lines(&doc("Blocked"), &Labels::english(), &options).unwrap(),
@@ -2734,5 +3009,195 @@ mod region_tests {
             let places = printed.find("Places").unwrap();
             assert!(places < printed.find("Files").unwrap(), "{printed}");
         }
+    }
+
+    fn table(id: &str, rows: &[&str], window: Option<manyui_core::Window>) -> Widget {
+        Widget::Table {
+            id: id.into(),
+            columns: vec![Column {
+                header: "Name".into(),
+                align: Align::Start,
+            }],
+            sort: None,
+            rows: rows
+                .iter()
+                .map(|id| TableRow {
+                    id: (*id).into(),
+                    cells: vec![(*id).into()],
+                })
+                .collect(),
+            window,
+            focused: None,
+        }
+    }
+
+    /// FileManager's screen in line mode: a places table beside the file
+    /// table, the footer as status.
+    fn browser(marked: bool) -> Document {
+        let places = group(
+            "places",
+            "Places",
+            vec![table("place-list", &["home", "root"], None)],
+        );
+        let files = group(
+            "files",
+            "Files",
+            vec![table("file-list", &["a1", "b7"], None)],
+        );
+        let root = group("root", "", vec![places, files]);
+        let status = Widget::Text {
+            id: "status".into(),
+            text: "2 items".into(),
+        };
+        let document = Document::new("browser".into(), "Home".into(), root)
+            .unwrap()
+            .with_footer(vec![status])
+            .unwrap();
+        if !marked {
+            return document;
+        }
+        let roles = [
+            ("places", RegionRole::Navigation),
+            ("files", RegionRole::Main),
+        ];
+        document.with_regions(&roles).unwrap()
+    }
+
+    /// MUI-070 LR-37: only the active region is numbered, `Main` unless
+    /// the host's focus is elsewhere, then the entry that lists the
+    /// regions; the other regions' rows keep their place, unnumbered. The
+    /// same screen without the marks is refused (MUI-031).
+    #[test]
+    fn line_mode_numbers_the_active_region_only() {
+        let labels = Labels::english();
+        let numbered = LineOptions {
+            numbered: true,
+            ..LineOptions::default()
+        };
+        assert_eq!(
+            render_document_lines(&browser(false), &labels, &numbered),
+            Err(DocumentRenderError::AmbiguousChoice)
+        );
+        let marked = browser(true);
+        assert_eq!(active_region(&marked, &numbered), Some("files"));
+        assert_eq!(regions_entry(&marked, &numbered), Some(3));
+        assert_eq!(
+            render_document_lines(&marked, &labels, &numbered).unwrap(),
+            "Home\nPlaces\n       Name\n       home\n       root\nFiles\n       Name\n    \
+             1) a1\n    2) b7\n    3) Regions\n2 items\n"
+        );
+        // The host's focus makes its region active.
+        let focused = LineOptions {
+            focused_choice: Some("root"),
+            ..numbered
+        };
+        assert_eq!(active_region(&marked, &focused), Some("places"));
+        assert_eq!(
+            render_document_lines(&marked, &labels, &focused).unwrap(),
+            "Home\nPlaces\n       Name\n    1) home\n  > 2) root\n    3) Regions\nFiles\n       \
+             Name\n       a1\n       b7\n2 items\n"
+        );
+        // Unnumbered, nothing changes: every row has its marker column.
+        let plain = LineOptions::default();
+        assert_eq!(active_region(&marked, &plain), Some("files"));
+        assert_eq!(
+            render_document_lines(&marked, &labels, &plain),
+            render_document_lines(&browser(false), &labels, &plain)
+        );
+    }
+
+    /// MUI-070 LR-37: another region is made active in two steps. The
+    /// entry that lists the regions prints them, numbered, the active one
+    /// marked, 0 for back; choosing one prints the screen again with it
+    /// active. This is line mode's state, with no intent.
+    #[test]
+    fn another_region_is_made_active_in_two_steps() {
+        let labels = Labels::english();
+        let marked = browser(true);
+        let numbered = LineOptions {
+            numbered: true,
+            ..LineOptions::default()
+        };
+        assert_eq!(
+            render_region_list(&marked, &labels, &numbered).unwrap(),
+            "Regions\n  1) Places\n> 2) Files\n  0) Back\n"
+        );
+        assert_eq!(listed_region(&marked, 0), None);
+        assert_eq!(listed_region(&marked, 3), None);
+        let chosen = listed_region(&marked, 1);
+        assert_eq!(chosen, Some("places"));
+        let active = LineOptions {
+            active_region: chosen,
+            ..numbered
+        };
+        assert_eq!(
+            render_document_lines(&marked, &labels, &active).unwrap(),
+            "Home\nPlaces\n       Name\n    1) home\n    2) root\n    3) Regions\nFiles\n       \
+             Name\n       a1\n       b7\n2 items\n"
+        );
+        assert_eq!(
+            render_region_list(&marked, &labels, &active).unwrap(),
+            "Regions\n> 1) Places\n  2) Files\n  0) Back\n"
+        );
+        // An ID that names no region leaves the default.
+        let unknown = LineOptions {
+            active_region: Some("place-list"),
+            ..numbered
+        };
+        assert_eq!(active_region(&marked, &unknown), Some("files"));
+    }
+
+    /// MUI-070 LR-37: the entry that lists the regions is numbered after
+    /// every row of the active table, the rows outside its window counted,
+    /// and is not printed when no other region has an item.
+    #[test]
+    fn the_regions_entry_never_names_a_row() {
+        let window = manyui_core::Window {
+            offset: 10,
+            total: 40,
+        };
+        let places = group(
+            "places",
+            "Places",
+            vec![table("place-list", &["home"], None)],
+        );
+        let files = group(
+            "files",
+            "Files",
+            vec![table("file-list", &["a1", "b7"], Some(window))],
+        );
+        let root = group("root", "", vec![places, files]);
+        let roles = [
+            ("places", RegionRole::Navigation),
+            ("files", RegionRole::Main),
+        ];
+        let document = Document::new("browser".into(), "Home".into(), root)
+            .unwrap()
+            .with_regions(&roles)
+            .unwrap();
+        let numbered = LineOptions {
+            numbered: true,
+            ..LineOptions::default()
+        };
+        assert_eq!(regions_entry(&document, &numbered), Some(41));
+        let printed = render_document_lines(&document, &Labels::english(), &numbered).unwrap();
+        assert!(printed.contains("\n    41) Regions\n"), "{printed}");
+        // Text alone in the other region: no entry, nothing to list.
+        let home = Widget::Text {
+            id: "home".into(),
+            text: "/home".into(),
+        };
+        let places = group("places", "Places", vec![home]);
+        let files = group("files", "Files", vec![table("file-list", &["a1"], None)]);
+        let root = group("root", "", vec![places, files]);
+        let document = Document::new("browser".into(), "Home".into(), root)
+            .unwrap()
+            .with_regions(&roles)
+            .unwrap();
+        assert_eq!(regions_entry(&document, &numbered), None);
+        assert_eq!(
+            render_document_lines(&document, &Labels::english(), &numbered).unwrap(),
+            "Home\nPlaces\n  /home\nFiles\n       Name\n    1) a1\n"
+        );
     }
 }
