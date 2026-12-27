@@ -7,10 +7,10 @@ use crate::{
     Focus, Key, KeyInput, Navigation, PageInfo, Presentation, RenderError, StaleScreen,
 };
 use manyui_core::{
-    commands_act, has_menus, menu_entries, route_shortcut, CaretMove, CommandIntent, CommandName,
-    CommandTarget, Document, EntryIntent, ItemAction, ItemIntent, Labels, ListFocus, ListKey,
-    RegionRole, Screen, ScrollAction, Select, Shortcut, ShortcutFocus, ShortcutRoute,
-    StandardCommand, TextEdit, TileFocus, TileKey, Widget,
+    commands_act, has_menus, menu_entries, route_shortcut, route_standard, CaretMove, CommandIntent,
+    CommandName, CommandTarget, Document, EntryIntent, ItemIntent, Labels, ListFocus, ListKey,
+    RegionRole, Screen, ScrollAction, Select, Shortcut, ShortcutBindings, ShortcutFocus,
+    ShortcutRoute, StandardCommand, StandardSource, TextEdit, TileFocus, TileKey, Widget,
 };
 use ratatui::{layout::Rect, Frame};
 
@@ -176,14 +176,13 @@ pub struct DocumentController {
     held: Option<DocumentKey>,
     /// What the terminal's keyboard input tells apart (MUI-068 MK-12).
     key_input: KeyInput,
-    /// The shortcuts of the actions of the document followed, then those
-    /// of its item commands and standard commands with the renderer's own
-    /// keys of the standard commands it declares (SC-05): the keys
-    /// `Self::decode_key` gives as shortcuts. Both are empty on a screen
-    /// where no shortcut acts (MK-06), and on one that binds none, so that
-    /// it decodes exactly as before (IA-13).
-    action_keys: Vec<Shortcut>,
-    widget_keys: Vec<Shortcut>,
+    /// The shortcuts the document followed binds, the renderer's own keys
+    /// of the standard commands it declares included (SC-05), as the core
+    /// has them ([`ShortcutBindings`]): the keys `Self::decode_key` gives
+    /// as shortcuts. Empty on a screen where no shortcut acts (MK-06), and
+    /// on one that binds none, so that it decodes exactly as before
+    /// (IA-13).
+    bindings: ShortcutBindings,
     /// The trees, tables and tiles of the document followed that declare
     /// Back or Forward, with the command, on a screen where keys act
     /// (MK-06): where `Self::decode_key` gives Alt+Left and Alt+Right as
@@ -323,37 +322,6 @@ impl Zone {
     }
 }
 
-/// The shortcuts `document` binds (MUI-061 IA-10, MUI-068 SC-05): its
-/// actions', then its item commands' and standard commands', with the
-/// renderer's own keys of the standard commands it declares; a letter or
-/// digit alone only for a command whose hint the row menu draws (IA-13,
-/// condition 4, see [`DocumentController::handle`]). None on a screen
-/// where no shortcut acts (MK-06).
-fn bound_keys(document: &Document) -> (Vec<Shortcut>, Vec<Shortcut>) {
-    if !commands_act(document) {
-        return (Vec::new(), Vec::new());
-    }
-    let actions = document
-        .shortcuts()
-        .iter()
-        .map(|(_, shortcut)| *shortcut)
-        .collect();
-    let mut widgets: Vec<Shortcut> = document
-        .item_command_marks()
-        .iter()
-        .flat_map(|(_, commands)| commands.iter().filter_map(|command| command.shortcut))
-        .collect();
-    for (_, declarations) in document.standard_command_marks() {
-        for declared in declarations {
-            let shown = declared.command.in_row_menu();
-            let host = declared.shortcut.filter(|key| shown || !key.is_bare());
-            widgets.extend(host);
-            widgets.extend(keys::standard_key(declared.command));
-        }
-    }
-    (actions, widgets)
-}
-
 /// The trees, tables and tiles of `document` that declare Back or Forward,
 /// with the command, on a screen where keys act (MUI-068 MK-06, SC-05).
 fn standard_arrows(document: &Document) -> Vec<(String, StandardCommand)> {
@@ -391,21 +359,6 @@ fn checked_command(
     };
     match document.check_command_intent(&intent) {
         Ok(()) => Outcome::Command(intent),
-        Err(_) => Outcome::Continue,
-    }
-}
-
-/// The item intent `action` of `widget`, when `document` accepts it: the
-/// standard commands Back and Forward (MUI-068 SC-03).
-fn checked_action(document: &Document, widget: &str, action: ItemAction) -> Outcome {
-    let intent = ItemIntent {
-        screen_id: document.screen_id().to_owned(),
-        revision: document.revision(),
-        widget: widget.to_owned(),
-        action,
-    };
-    match document.check_item_intent(&intent) {
-        Ok(()) => Outcome::Intent(intent),
         Err(_) => Outcome::Continue,
     }
 }
@@ -463,7 +416,6 @@ impl DocumentController {
                 navigation.focused = Some(index);
             }
         }
-        let (action_keys, widget_keys) = bound_keys(document);
         let menus = has_menus(document);
         let regions = document.regions().len();
         let memory = if regions == 0 {
@@ -483,8 +435,7 @@ impl DocumentController {
             edits_in_flight: 0,
             held: None,
             key_input: KeyInput::default(),
-            action_keys,
-            widget_keys,
+            bindings: ShortcutBindings::new(document, keys::standard_key),
             arrows: standard_arrows(document),
             case_pairs: keys::case_pairs(document),
             given: None,
@@ -614,7 +565,7 @@ impl DocumentController {
             for list in &mut self.lists {
                 list.rebase(document);
             }
-            (self.action_keys, self.widget_keys) = bound_keys(document);
+            self.bindings = ShortcutBindings::new(document, keys::standard_key);
             self.arrows = standard_arrows(document);
             self.case_pairs = keys::case_pairs(document);
             // A new revision lifts the guard against repeats (IA-15).
@@ -948,7 +899,8 @@ impl DocumentController {
     ///    its shortcut or the renderer's own (Ctrl+X Cut, Ctrl+V Paste,
     ///    Ctrl+Z Undo, SC-05): Copy and Cut on the focused row or tile,
     ///    Paste and Undo on the widget, as an [`Outcome::Command`], and Back
-    ///    and Forward as their [`ItemAction`] in an [`Outcome::Intent`].
+    ///    and Forward as their [`manyui_core::ItemAction`] in an
+    ///    [`Outcome::Intent`].
     ///
     /// Shortcuts are unique on a screen (IA-12), so at most one of these is
     /// bound. A letter or digit alone, or with Shift, acts beside its drawn
@@ -1353,17 +1305,7 @@ impl DocumentController {
         if !self.drawn || !keys::received(self.key_input, document, &shortcut) {
             return Outcome::Continue;
         }
-        let focus = if self.entry_zone().is_some() {
-            ShortcutFocus::Entry
-        } else if let Some(zone) = self.list_zone() {
-            let zone = &self.lists[zone];
-            ShortcutFocus::Collection {
-                widget: zone.widget(),
-                item: zone.item(),
-            }
-        } else {
-            ShortcutFocus::Elsewhere
-        };
+        let focus = self.shortcut_focus();
         let Some(route) = route_shortcut(document, focus, &shortcut, keys::standard_key) else {
             return Outcome::Continue;
         };
@@ -1378,33 +1320,38 @@ impl DocumentController {
         }
     }
 
-    /// The renderer's own key of the standard command `command`, Alt+Left
-    /// or Alt+Right (SC-05): Back's or Forward's intent on the focused
-    /// tree, table or tiles that declares it, checked as the host's
-    /// shortcut for it would be; only on a drawn frame, on a screen where
-    /// keys act (MK-06), and never while a text entry has the focus, whose
-    /// keys these are (SC-09).
-    fn standard_outcome(&self, document: &Document, command: StandardCommand) -> Outcome {
-        if !self.drawn || !commands_act(document) || self.entry_zone().is_some() {
-            return Outcome::Continue;
+    /// Where the focus is, as the core routes a shortcut or a standard
+    /// command's key from it: a text entry, a tree, table or tiles on its
+    /// focused row or selected tile, or elsewhere.
+    fn shortcut_focus(&self) -> ShortcutFocus<'_> {
+        if self.entry_zone().is_some() {
+            return ShortcutFocus::Entry;
         }
         let Some(zone) = self.list_zone() else {
-            return Outcome::Continue;
+            return ShortcutFocus::Elsewhere;
         };
-        let widget = self.lists[zone].widget();
-        let declared = document
-            .standard_commands(widget)
-            .iter()
-            .any(|declared| declared.command == command);
-        let action = match command {
-            StandardCommand::Back => ItemAction::Back,
-            StandardCommand::Forward => ItemAction::Forward,
-            _ => return Outcome::Continue,
-        };
-        if !declared {
+        let zone = &self.lists[zone];
+        ShortcutFocus::Collection {
+            widget: zone.widget(),
+            item: zone.item(),
+        }
+    }
+
+    /// The renderer's own key of the standard command `command`, Alt+Left
+    /// or Alt+Right (SC-05), routed by the core ([`route_standard`]):
+    /// Back's or Forward's intent on the focused tree, table or tiles that
+    /// declares it, checked as the host's shortcut for it would be; only
+    /// on a drawn frame, on a screen where keys act (MK-06), and never
+    /// while a text entry has the focus, whose keys these are (SC-09).
+    fn standard_outcome(&self, document: &Document, command: StandardCommand) -> Outcome {
+        if !self.drawn {
             return Outcome::Continue;
         }
-        checked_action(document, widget, action)
+        let focus = self.shortcut_focus();
+        match route_standard(document, focus, command, StandardSource::Key) {
+            Some(ShortcutRoute::Intent(intent)) => Outcome::Intent(intent),
+            _ => Outcome::Continue,
+        }
     }
 
     /// Whether a frame has drawn focused the row or tile that `route` acts
@@ -1992,11 +1939,9 @@ impl DocumentController {
             return None;
         }
         let shortcut = keys::decode_shortcut(event)?;
-        let bound = if self.entry_zone().is_some() {
-            manyui_core::acts_in_entry(&shortcut) && self.action_keys.contains(&shortcut)
-        } else {
-            self.action_keys.contains(&shortcut) || self.widget_keys.contains(&shortcut)
-        };
+        // The core's bindings (MK-16a): in a text entry, only an action's
+        // key that acts there (IA-14, MK-17).
+        let bound = self.bindings.binds(self.shortcut_focus(), &shortcut);
         (bound && self.receivable(&shortcut)).then_some(shortcut)
     }
 }

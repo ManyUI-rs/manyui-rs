@@ -5,8 +5,8 @@
 //! where, and what it draws. The decoder's table is `keys`' tests.
 use super::*;
 use manyui_core::{
-    Align, Choice, Column, DocumentError, ItemCommand, OnScreenError, PrivateView, ShortcutKey,
-    StandardDecl, TableRow,
+    Align, Choice, Column, DocumentError, ItemAction, ItemCommand, OnScreenError, PrivateView,
+    ShortcutKey, StandardDecl, TableRow,
 };
 use ratatui::{backend::TestBackend, Terminal};
 
@@ -591,7 +591,7 @@ fn no_shortcut_on_a_secret_screen_or_in_a_private_view() {
     );
     assert!(!commands_act(&secret));
     let mut c = DocumentController::new(&secret).with_key_input(KeyInput::LegacyXterm);
-    assert!(c.action_keys.is_empty() && c.widget_keys.is_empty());
+    assert!(c.bindings.is_empty());
     draw(&mut c, &secret);
     for shortcut in [f(2), f(5), DELETE, ctrl('r'), ctrl('v'), letter('n')] {
         let outcome = press(&mut c, &secret, shortcut);
@@ -609,7 +609,7 @@ fn no_shortcut_on_a_secret_screen_or_in_a_private_view() {
     ));
     assert!(!commands_act(&private));
     let c = DocumentController::new(&private);
-    assert!(c.action_keys.is_empty() && c.widget_keys.is_empty());
+    assert!(c.bindings.is_empty());
 }
 
 /// MUI-061 IA-13, condition 3: a letter alone never acts on a screen
