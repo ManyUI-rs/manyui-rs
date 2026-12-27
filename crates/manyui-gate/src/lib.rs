@@ -28,6 +28,13 @@
 //! the epoch (discarding the pending frame) and marks the state as moved
 //! until the next committed frame.
 //!
+//! A splitter's move that ends, by a drag, a key or assistive technology,
+//! gives a [`manyui_core::SplitIntent`] (MUI-070 LR-27). A controller
+//! classifies that outcome as navigation: it needs the frame on screen,
+//! but not an unmoved focus, since it changes no decision. It is never
+//! held behind edits or counted in flight, and the host accepts it on a
+//! later revision of the same screen ([`Document::check_split_intent`]).
+//!
 //! # Host focus
 //!
 //! A host that keeps the selection itself makes the gate with
