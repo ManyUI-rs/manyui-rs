@@ -82,6 +82,10 @@ pub enum OnScreenError {
     /// never in a private view. Names the public ID of the first widget
     /// with icons.
     IconInPrivateView { widget: String },
+    /// The document presents a widget another way (MUI-071 GV-38), such
+    /// as a table as a grid, which is never in a private view. Names the
+    /// public ID of the first widget presented.
+    PresentationInPrivateView { widget: String },
 }
 
 impl OnScreen {
@@ -271,6 +275,11 @@ impl PrivateView {
         }
         if let Some((widget, _)) = document.icon_marks().first() {
             return Err(OnScreenError::IconInPrivateView {
+                widget: widget.clone(),
+            });
+        }
+        if let Some((widget, _)) = document.presentations().first() {
+            return Err(OnScreenError::PresentationInPrivateView {
                 widget: widget.clone(),
             });
         }

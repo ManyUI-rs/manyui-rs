@@ -15,6 +15,7 @@ mod intent;
 mod layout;
 mod menu;
 mod on_screen;
+mod presentation;
 mod region;
 mod shortcut;
 mod untrusted;
@@ -66,6 +67,7 @@ pub use on_screen::{
     is_bidi_control, is_public_text, qr_half_block, qr_half_block_size, Exposed, OnScreen,
     OnScreenError, PrivateView, QR_QUIET_ZONE,
 };
+pub use presentation::{Presentation, PresentationProblem};
 pub use region::{RegionProblem, RegionRole, SplitHint, SplitIntent, SplitProblem};
 pub use shortcut::{
     acts_in_entry, binds_shortcut, route_shortcut, route_standard, ShortcutBindings, ShortcutFocus,

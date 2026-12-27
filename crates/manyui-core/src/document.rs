@@ -17,6 +17,7 @@ use crate::instrument::{
     check_instrument, InstrumentKind, InstrumentProblem, Parts, Range, Totals, TraitValue,
 };
 use crate::intent::holds_item;
+use crate::presentation::{Presentation, PresentationProblem};
 use crate::region::{check_regions, RegionProblem, RegionRole, SplitHint, SplitProblem};
 use crate::{direction::valid_lang, Choice, Direction, Screen};
 
@@ -917,6 +918,12 @@ pub enum DocumentError {
         item: String,
         problem: IconProblem,
     },
+    /// A presentation is invalid ([`Document::with_presentation`],
+    /// MUI-071 GV-20): the widget named and the problem.
+    InvalidPresentation {
+        widget: String,
+        problem: PresentationProblem,
+    },
 }
 
 /// Host IDs in an error are public (MUI-018) but up to 8 KiB: `Debug`
@@ -1064,6 +1071,11 @@ impl std::fmt::Debug for DocumentError {
                 .field("item", &ShortId(item))
                 .field("problem", problem)
                 .finish(),
+            Self::InvalidPresentation { widget, problem } => f
+                .debug_struct("InvalidPresentation")
+                .field("widget", &ShortId(widget))
+                .field("problem", problem)
+                .finish(),
         }
     }
 }
@@ -1119,6 +1131,9 @@ pub struct Document {
     /// Row icons (MUI-071): tree, table or tiles ID and its items' icons,
     /// each in the order given.
     icons: Vec<(String, Vec<(String, Icon)>)>,
+    /// Presentations (MUI-071): widget ID and presentation, in the order
+    /// given.
+    presentations: Vec<(String, Presentation)>,
 }
 
 /// As derived, with the revision, the untrusted columns, the actions and
@@ -1182,6 +1197,9 @@ impl std::fmt::Debug for Document {
         if !self.icons.is_empty() {
             out.field("icons", &self.icons);
         }
+        if !self.presentations.is_empty() {
+            out.field("presentations", &self.presentations);
+        }
         out.finish()
     }
 }
@@ -1222,6 +1240,7 @@ impl Document {
             regions: Vec::new(),
             splits: Vec::new(),
             icons: Vec::new(),
+            presentations: Vec::new(),
         })
     }
 
@@ -1557,6 +1576,64 @@ impl Document {
     /// Every widget's icons, in the order given.
     pub fn icon_marks(&self) -> &[(String, Vec<(String, Icon)>)] {
         &self.icons
+    }
+
+    /// Ask that the widget `widget` of the body be presented as
+    /// `presentation` (MUI-071 GV-20), such as a table as a grid of items:
+    /// a hint, like the cards of a compact table (MUI-044), that changes
+    /// only the drawing and the arrow keys, never what the items are or
+    /// what they do. A renderer that does not draw it draws the widget as
+    /// before (GV-40); text renderers draw a grid as its table (GV-26).
+    ///
+    /// Refused ([`DocumentError::InvalidPresentation`]) for a grid on
+    /// anything but a table of the body ([`PresentationProblem::Widget`]),
+    /// a `detail` naming no column of the table (`Column`), and a widget
+    /// whose presentation was already given (`Repeated`). A private view
+    /// refuses a document with a presentation
+    /// ([`crate::OnScreenError::PresentationInPrivateView`], GV-38).
+    pub fn with_presentation(
+        mut self,
+        widget: &str,
+        presentation: Presentation,
+    ) -> Result<Self, DocumentError> {
+        let invalid = |problem| DocumentError::InvalidPresentation {
+            widget: widget.to_owned(),
+            problem,
+        };
+        let columns = self
+            .entries()
+            .into_iter()
+            .find_map(|entry| match entry.widget {
+                Widget::Table { id, columns, .. } if id == widget => Some(columns.len()),
+                _ => None,
+            });
+        let Some(columns) = columns else {
+            return Err(invalid(PresentationProblem::Widget));
+        };
+        match presentation {
+            Presentation::Grid {
+                detail: Some(detail),
+            } if detail >= columns => return Err(invalid(PresentationProblem::Column)),
+            _ => {}
+        }
+        if self.presentation(widget).is_some() {
+            return Err(invalid(PresentationProblem::Repeated));
+        }
+        self.presentations.push((widget.to_owned(), presentation));
+        Ok(self)
+    }
+
+    /// The presentation of `widget`, if the host asked for one.
+    pub fn presentation(&self, widget: &str) -> Option<Presentation> {
+        self.presentations
+            .iter()
+            .find(|(id, _)| id == widget)
+            .map(|(_, presentation)| *presentation)
+    }
+
+    /// The presentations, widget ID and presentation, in the order given.
+    pub fn presentations(&self) -> &[(String, Presentation)] {
+        &self.presentations
     }
 
     /// Declare the commands of the items of the tree, table or tiles
