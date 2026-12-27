@@ -1507,9 +1507,8 @@ impl DocumentController {
             return None;
         }
         let widget = self.lists[self.list_zone()?].widget();
-        let declares = |(id, declared): &(String, StandardCommand)| {
-            id == widget && *declared == command
-        };
+        let declares =
+            |(id, declared): &(String, StandardCommand)| id == widget && *declared == command;
         self.arrows.iter().any(declares).then_some(command)
     }
 

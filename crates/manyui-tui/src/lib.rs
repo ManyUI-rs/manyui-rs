@@ -46,9 +46,9 @@
 //! `KeyboardProtocol::read_event`, or `KeyboardProtocol::is_late_answer`,
 //! which drop an answer that comes after the wait (MK-15b).
 mod input;
+mod keys;
 #[cfg(feature = "crossterm")]
 mod kitty;
-mod keys;
 mod menu;
 mod paging;
 mod present;

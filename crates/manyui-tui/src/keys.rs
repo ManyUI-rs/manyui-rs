@@ -57,7 +57,7 @@ pub enum KeyInput {
     /// any modifier arrive as escape codes of their own, so Alt with a
     /// letter, Ctrl with I, M, H and J and Ctrl with a digit are told apart.
     /// A key that types text, a letter alone or with Shift, still arrives
-    /// as that text (see [`Self::shift_from_case`]).
+    /// as that text, so Shift is read from the letter's case.
     Kitty,
 }
 

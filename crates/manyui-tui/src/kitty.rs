@@ -711,9 +711,7 @@ mod tests {
             enabled: true,
             error: None,
         };
-        let typing = screen(vec![entry, choice("go")])
-            .with_action("go")
-            .unwrap();
+        let typing = screen(vec![entry, choice("go")]).with_action("go").unwrap();
         let mut acting = screen(vec![choice("u"), choice("c"), choice("o")]);
         for id in ["u", "c", "o"] {
             let key = ShortcutKey::Letter(id.chars().next().unwrap());
