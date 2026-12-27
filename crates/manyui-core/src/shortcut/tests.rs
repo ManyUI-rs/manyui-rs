@@ -101,7 +101,7 @@ fn standard(command: StandardCommand, enabled: bool, shortcut: Option<Shortcut>)
     }
 }
 
-/// [`screen`] with shortcuts: Ctrl+R reloads, `n` goes next, F6 closes,
+/// [`screen`] with shortcuts: Ctrl+R reloads, `n` goes next, F11 closes,
 /// disabled; F2 renames, Delete moves to the trash, F4 shares, disabled,
 /// and `o` opens; `..` takes no command and `b` only rename (IA-02); Copy
 /// on Primary+Insert, Paste on `p`, a disabled Undo on F7, Back on F8 and
@@ -130,7 +130,7 @@ fn declared(extra: Vec<Widget>) -> Document {
         .unwrap()
         .with_shortcut("next", letter('n'))
         .unwrap()
-        .with_shortcut("close", f(6))
+        .with_shortcut("close", f(11))
         .unwrap()
         .with_item_commands("files", commands)
         .unwrap()
@@ -268,7 +268,7 @@ fn the_lookup_order_is_action_item_command_standard_command() {
         StandardCommand::Paste => Some(ctrl('r')),
         StandardCommand::Undo => Some(f(2)),
         StandardCommand::Back => Some(f(5)),
-        StandardCommand::Forward => Some(f(6)),
+        StandardCommand::Forward => Some(f(11)),
         _ => None,
     };
     let reload = route_shortcut(&document, on("a"), &ctrl('r'), clash);
@@ -280,7 +280,7 @@ fn the_lookup_order_is_action_item_command_standard_command() {
     assert_eq!(route_shortcut(&document, on(".."), &f(2), clash), None);
     // The disabled action `close` is found and refused: nothing, never
     // Forward on the widget.
-    assert_eq!(route_shortcut(&document, on("a"), &f(6), clash), None);
+    assert_eq!(route_shortcut(&document, on("a"), &f(11), clash), None);
     // F5 is bound to no action nor item command: the standard command.
     let back = route_shortcut(&document, on("a"), &f(5), clash);
     assert_eq!(back, intent(&document, ItemAction::Back));
@@ -426,7 +426,7 @@ fn disabled_or_inapplicable_commands_give_nothing() {
     let document = declared(Vec::new());
     for (focus, shortcut) in [
         // The disabled action `close`.
-        (ELSEWHERE, f(6)),
+        (ELSEWHERE, f(11)),
         // The disabled `share`.
         (on("a"), f(4)),
         // The disabled Undo, on the host's key and the platform's.
