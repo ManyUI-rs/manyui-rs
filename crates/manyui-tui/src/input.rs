@@ -818,6 +818,12 @@ impl DocumentController {
     /// shortcut held while edits are in flight is released on the new
     /// revision, which lifts the guard first.
     ///
+    /// Host guidance: after a shortcut the shortcuts, and after a menu
+    /// choice Enter in that zone and the shortcuts, stay held until a new
+    /// revision, so a host should answer every [`Outcome::Command`], a
+    /// refusal included, with a new revision once it has acted on it or
+    /// refused it.
+    ///
     /// The row menu (MUI-068 §7): [`DocumentKey::Menu`] opens the menu of
     /// the focused row or tile once a frame has drawn it focused, as Enter
     /// acts (CM-05), and only when it has an entry (CM-06); never on a
@@ -833,7 +839,11 @@ impl DocumentController {
     /// checked, then closes the menu; `Cancel`, `NextZone` and
     /// `PreviousZone` close it and give nothing (CM-11); `Interrupt`
     /// closes it and is still [`Outcome::Interrupt`]; every other key does
-    /// nothing. The focus stays on the row (CM-12). Once an entry has been
+    /// nothing. The letters drawn in the open menu, its hints included, are
+    /// deliberately no accelerators inside it: CM-09 forbids access keys,
+    /// so a printable key does nothing while the menu is open, and a letter
+    /// alone acts only with the menu closed. The focus stays on the row
+    /// (CM-12). Once an entry has been
     /// chosen, Enter on that row's widget and every shortcut give
     /// [`Outcome::Continue`] until a new revision is followed, or, without
     /// revisions, another document of the screen is drawn, as after a

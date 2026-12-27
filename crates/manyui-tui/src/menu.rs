@@ -12,6 +12,11 @@
 //! that apply to the row (IA-02) in the host's order, then its destructive
 //! ones after a separator (IA-24).
 //!
+//! The letters drawn in an open menu, its hints included, are deliberately
+//! no accelerators inside it: CM-09 forbids access keys, so a printable
+//! key does nothing while the menu is open, and a letter alone acts only
+//! with the menu closed.
+//!
 //! Once an entry is chosen, Enter and the shortcuts act again only on a
 //! new revision, or, without revisions, on another document drawn (CM-10):
 //! a held Enter's repeats are presses without a keyboard protocol. A host
