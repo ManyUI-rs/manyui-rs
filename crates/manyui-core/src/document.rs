@@ -35,6 +35,10 @@ pub enum CheckState {
 }
 
 /// Localized labels supplied by the embedding application.
+///
+/// Build them from [`Labels::english`] with the struct update syntax,
+/// `Labels { warning: "Attention", ..Labels::english() }`, so that a label
+/// added later takes its English default instead of breaking the build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Labels<'a> {
     pub unknown: &'a str,
@@ -78,6 +82,20 @@ pub struct Labels<'a> {
     /// The button that does what Escape does, on a screen marked
     /// [`Document::with_back`] (MUI-052): `"Back"`.
     pub back: &'a str,
+    /// The names of keys in a shortcut's hint (MUI-061 IA-17, MUI-068
+    /// MK-19), joined with `+` by text renderers: `"Ctrl"`, or `"Strg"` on
+    /// a German keyboard. The Primary modifier off macOS.
+    pub key_ctrl: &'a str,
+    /// The Shift modifier: `"Shift"`, `"Maj"` in French.
+    pub key_shift: &'a str,
+    /// The Alt modifier: `"Alt"`.
+    pub key_alt: &'a str,
+    /// The Delete key: `"Del"`, `"Suppr"` in French.
+    pub key_delete: &'a str,
+    /// The Insert key: `"Ins"`, `"Inser"` in French.
+    pub key_insert: &'a str,
+    /// What comes before a function key's number: `"F"`, for `F2`.
+    pub key_function: &'a str,
 }
 
 impl Labels<'static> {
@@ -104,6 +122,12 @@ impl Labels<'static> {
             separator: ": ",
             ok: "OK",
             back: "Back",
+            key_ctrl: "Ctrl",
+            key_shift: "Shift",
+            key_alt: "Alt",
+            key_delete: "Del",
+            key_insert: "Ins",
+            key_function: "F",
         }
     }
 }

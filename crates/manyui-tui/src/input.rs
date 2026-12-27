@@ -1,11 +1,12 @@
 //! Toolkit-independent key handling for paged documents (MUI-022).
 use crate::{
-    paging::render_document_paged_focus, Focus, Key, Navigation, PageInfo, Presentation,
-    RenderError, StaleScreen,
+    keys, paging::render_document_paged_hints, Focus, Key, KeyInput, Navigation, PageInfo,
+    Presentation, RenderError, StaleScreen,
 };
 use manyui_core::{
-    CaretMove, Document, EntryIntent, ItemIntent, Labels, ListFocus, ListKey, Screen, ScrollAction,
-    Select, TextEdit, TileFocus, TileKey, Widget,
+    CaretMove, CommandIntent, CommandName, CommandTarget, Document, EntryIntent, Interaction,
+    ItemAction, ItemIntent, Labels, ListFocus, ListKey, Screen, ScrollAction, Select, Shortcut,
+    StandardCommand, StandardDecl, TextEdit, TileFocus, TileKey, Widget,
 };
 use ratatui::{layout::Rect, Frame};
 
@@ -58,6 +59,12 @@ pub enum DocumentKey {
     Interrupt,
     /// An edit of the focused text entry (MUI-048); nothing elsewhere.
     Edit(TextEdit),
+    /// A shortcut the document may bind (MUI-061 IA-10, MUI-068 MK-02), as
+    /// `DocumentController::decode_key` gives it: it gives what the
+    /// screen shown binds to it, an action's selection, an item command or
+    /// a standard command, checked as a click on it would be, and nothing
+    /// otherwise. See [`DocumentController::handle`].
+    Shortcut(Shortcut),
 }
 
 /// Result of one key. No outcome executes an intent.
@@ -78,6 +85,13 @@ pub enum Outcome {
     Entry(EntryIntent),
     Cancel,
     Interrupt,
+    /// An item command or a standard command given by a shortcut (MUI-061
+    /// IA-03, MUI-068 SC-03), checked against the document shown with
+    /// [`Document::check_command_intent`]. The application checks it again
+    /// and decides; it confirms a destructive one on a screen of its own
+    /// (IA-04). The row menu that also gives it comes in a later stage
+    /// (CM-15 to CM-17).
+    Command(CommandIntent),
 }
 
 /// Why [`DocumentController::set_focused_choice`] refused a focus.
@@ -99,6 +113,14 @@ pub enum FocusError {
 /// document the controller was made for: each tree, table or tiles, then
 /// each enabled text entry of the body and then of the footer, in document
 /// order, then the choices.
+///
+/// Shortcuts (MUI-068) are decoded with the controller's `decode_key` and
+/// handed back as [`DocumentKey::Shortcut`]. Ctrl with a letter, the
+/// renderer's Ctrl+X, Ctrl+V, Ctrl+A and Ctrl+Z (SC-05) included, reaches
+/// the TUI only while the terminal is in raw mode, with `ISIG` and
+/// `IEXTEN` off, as crossterm's `enable_raw_mode` sets it. Outside raw mode
+/// the line discipline takes them first: Ctrl+C sends SIGINT, Ctrl+Z
+/// suspends the process, Ctrl+V quotes the next key, and so on.
 #[derive(Clone, Debug)]
 pub struct DocumentController {
     screen: Screen,
@@ -120,6 +142,43 @@ pub struct DocumentController {
     edits_in_flight: u32,
     /// The one key held while an edit is in flight.
     held: Option<DocumentKey>,
+    /// What the terminal's keyboard input tells apart (MUI-068 MK-12).
+    key_input: KeyInput,
+    /// The shortcuts of the actions of the document followed, then those
+    /// of its item commands and standard commands with the renderer's own
+    /// keys of the standard commands it declares (SC-05): the keys
+    /// `Self::decode_key` gives as shortcuts. Both are empty on a screen
+    /// where no shortcut acts (MK-06), and on one that binds none, so that
+    /// it decodes exactly as before (IA-13).
+    action_keys: Vec<Shortcut>,
+    widget_keys: Vec<Shortcut>,
+    /// The letters the document followed binds both alone and with Shift
+    /// ([`keys::case_pairs`]), which Caps Lock swaps where Shift is read
+    /// from the character's case, so that neither is received there
+    /// (MK-12): computed with the bindings, when the controller is made and
+    /// when [`Self::follow`] sees a new revision.
+    case_pairs: Vec<char>,
+    /// Set once a shortcut has given an outcome, until what lifts it
+    /// (IA-15): see [`Self::handle`].
+    given: Option<Given>,
+    /// Whether the revision followed has been drawn: a shortcut acts only
+    /// on a drawn frame (IA-15).
+    drawn: bool,
+    /// The focused row or tile of the last frame drawn, widget and item:
+    /// an item's shortcut acts only on a focus that was drawn (IA-15).
+    drawn_item: Option<(String, String)>,
+}
+
+/// What lifts the guard against a held shortcut's repeats (MUI-061 IA-15):
+/// see [`DocumentController::handle`].
+#[derive(Clone, Debug)]
+enum Given {
+    /// A new revision of the screen, as [`DocumentController::follow`] sees
+    /// it.
+    Revision,
+    /// On a document without revisions, another document of the screen,
+    /// drawn: this is the one the shortcut acted on.
+    Document(Box<Document>),
 }
 
 /// The focus of one tree, table or tiles.
@@ -156,6 +215,89 @@ impl Zone {
             Self::List(focus) => focus.rebase(document),
             Self::Tiles(focus) => focus.rebase(document),
         }
+    }
+}
+
+/// The shortcuts `document` binds (MUI-061 IA-10, MUI-068 SC-05): its
+/// actions', then its item commands' and standard commands', with the
+/// renderer's own keys of the standard commands it declares, but no letter
+/// or digit alone, which a widget's command does not take yet (see
+/// [`DocumentController::handle`]). None on a screen where no shortcut acts
+/// (MK-06).
+fn bound_keys(document: &Document) -> (Vec<Shortcut>, Vec<Shortcut>) {
+    if !keys::keys_allowed(document) {
+        return (Vec::new(), Vec::new());
+    }
+    let actions = document
+        .shortcuts()
+        .iter()
+        .map(|(_, shortcut)| *shortcut)
+        .collect();
+    let mut widgets: Vec<Shortcut> = document
+        .item_command_marks()
+        .iter()
+        .flat_map(|(_, commands)| commands.iter().filter_map(|command| command.shortcut))
+        .collect();
+    for (_, declarations) in document.standard_command_marks() {
+        for declared in declarations {
+            widgets.extend(declared.shortcut);
+            widgets.extend(keys::standard_key(declared.command));
+        }
+    }
+    widgets.retain(|shortcut| !keys::bare(shortcut));
+    (actions, widgets)
+}
+
+/// The selection of the action `choice` (MUI-051), as activating it gives,
+/// checked as a selection is: an enabled choice of `document` (MK-02).
+fn select_action(document: &Document, choice: &str) -> Outcome {
+    let screen = document.choice_screen();
+    let event = Select {
+        screen_id: screen.id.clone(),
+        choice_id: choice.to_owned(),
+    };
+    let Ok(mut interaction) = Interaction::new(screen) else {
+        return Outcome::Continue;
+    };
+    match interaction.select(&event) {
+        Ok(_) => Outcome::Select(event),
+        Err(_) => Outcome::Continue,
+    }
+}
+
+/// The command intent `command` on `target` of `widget`, when `document`
+/// accepts it (MUI-061 IA-03): [`Outcome::Command`], else nothing.
+fn checked_command(
+    document: &Document,
+    widget: &str,
+    target: CommandTarget,
+    command: CommandName,
+) -> Outcome {
+    let intent = CommandIntent {
+        screen_id: document.screen_id().to_owned(),
+        revision: document.revision(),
+        widget: widget.to_owned(),
+        target,
+        command,
+    };
+    match document.check_command_intent(&intent) {
+        Ok(()) => Outcome::Command(intent),
+        Err(_) => Outcome::Continue,
+    }
+}
+
+/// The item intent `action` of `widget`, when `document` accepts it: the
+/// standard commands Back and Forward (MUI-068 SC-03).
+fn checked_action(document: &Document, widget: &str, action: ItemAction) -> Outcome {
+    let intent = ItemIntent {
+        screen_id: document.screen_id().to_owned(),
+        revision: document.revision(),
+        widget: widget.to_owned(),
+        action,
+    };
+    match document.check_item_intent(&intent) {
+        Ok(()) => Outcome::Intent(intent),
+        Err(_) => Outcome::Continue,
     }
 }
 
@@ -196,6 +338,7 @@ impl DocumentController {
         // Focus starts in the first tree, table or tiles, the screen's
         // content, or else in the first text entry.
         let zone = (!lists.is_empty() || !entries.is_empty()).then_some(0);
+        let (action_keys, widget_keys) = bound_keys(document);
         Self {
             screen,
             navigation,
@@ -207,7 +350,72 @@ impl DocumentController {
             revision: document.revision(),
             edits_in_flight: 0,
             held: None,
+            key_input: KeyInput::default(),
+            action_keys,
+            widget_keys,
+            case_pairs: keys::case_pairs(document),
+            given: None,
+            drawn: false,
+            drawn_item: None,
         }
+    }
+
+    /// What the terminal's keyboard input tells apart (MUI-068 MK-12,
+    /// MK-13): [`KeyInput::Legacy`] until set, so that no hint is shown for
+    /// a key that may not arrive. Set it for each new controller, from
+    /// [`KeyInput::from_env`] or the host's own knowledge of the terminal.
+    pub fn set_key_input(&mut self, input: KeyInput) {
+        self.key_input = input;
+    }
+
+    /// [`Self::set_key_input`], as a builder.
+    pub fn with_key_input(mut self, input: KeyInput) -> Self {
+        self.key_input = input;
+        self
+    }
+
+    /// The keyboard input set for this controller.
+    pub fn key_input(&self) -> KeyInput {
+        self.key_input
+    }
+
+    /// Whether this controller receives `shortcut` (MUI-068 MK-12): whether
+    /// `decode_key` can tell it from every other key with its
+    /// keyboard input ([`KeyInput::receives`]), so that a host can test a
+    /// key before binding it and choose another one. The hint of a shortcut
+    /// it does not receive is never drawn, and the key never acts; the
+    /// command stays reachable from the row's menu (IA-16). Ctrl with I, M,
+    /// H, J, C, S or Q, every Alt shortcut, Ctrl with Shift, and Shift+Insert
+    /// are never received without a keyboard protocol; Shift and Ctrl with a
+    /// function key, Delete or Insert only with [`KeyInput::LegacyXterm`];
+    /// Ctrl+A, GNU screen's prefix key, never with
+    /// [`KeyInput::LegacyScreen`]. The kitty keyboard protocol, a later
+    /// stage (MK-15), will add an input in which every shortcut of the
+    /// vocabulary is received.
+    ///
+    /// The answer also depends on the screen: without a keyboard protocol
+    /// Shift on a letter is read from the character's case, so Caps Lock
+    /// swaps `x` and Shift+X, and on a screen that binds both a letter
+    /// alone and the same letter with Shift, to any actions, item commands
+    /// or standard commands, neither is received. Both stay reachable from
+    /// the menu. A screen that binds only one of the two keeps it. For the
+    /// same reason Shift with a letter that is alone one of this renderer's
+    /// printable scroll keys ([`manyui_core::SCROLL_KEYS`]), Shift+B,
+    /// Shift+J and Shift+K, is never received: with Caps Lock on, `b` (Page
+    /// Up) arrives as `B`. The bare keys keep scrolling. The
+    /// screen is the document this controller was made for, or the latest
+    /// revision it has followed (through [`Self::render`], [`Self::handle`],
+    /// [`Self::release`] or [`Self::set_focused_choice`]). Ctrl with a
+    /// letter does not depend on the case.
+    ///
+    /// This assumes raw mode, with `ISIG` and `IEXTEN` off: outside it,
+    /// Ctrl+X, Ctrl+V, Ctrl+A and Ctrl+Z, like every Ctrl+letter shortcut,
+    /// may be taken by the terminal's line discipline before the TUI reads
+    /// them (Ctrl+Z suspends, Ctrl+V quotes the next key, Ctrl+C sends
+    /// SIGINT), whatever this says.
+    pub fn receivable(&self, shortcut: &Shortcut) -> bool {
+        self.key_input.receives(shortcut)
+            && !keys::case_swapped(self.key_input, &self.case_pairs, shortcut)
     }
 
     /// The focused tree, table or tiles, as an index into `lists`.
@@ -243,6 +451,13 @@ impl DocumentController {
             for list in &mut self.lists {
                 list.rebase(document);
             }
+            (self.action_keys, self.widget_keys) = bound_keys(document);
+            self.case_pairs = keys::case_pairs(document);
+            // A new revision lifts the guard against repeats (IA-15).
+            self.given = None;
+            // Nothing of the new revision has been drawn yet.
+            self.drawn = false;
+            self.drawn_item = None;
         }
     }
 
@@ -358,7 +573,10 @@ impl DocumentController {
             (None, Some(entry)) if shown.iter().any(|id| id == entry) => Some(Focus::Entry(entry)),
             _ => self.focused_choice().map(Focus::Choice),
         };
-        match render_document_paged_focus(frame, area, document, focus, self.offset, presentation) {
+        let (offset, input) = (self.offset, self.key_input);
+        let rendered =
+            render_document_paged_hints(frame, area, document, focus, offset, presentation, input);
+        match rendered {
             Ok(page) => {
                 self.offset = page.offset;
                 self.page = Some(page);
@@ -366,10 +584,21 @@ impl DocumentController {
                 if let Some(zone) = self.list_zone() {
                     self.lists[zone].shown();
                 }
+                // And so may a shortcut (IA-15); without revisions, once
+                // another document is drawn than the one a shortcut acted on.
+                if matches!(&self.given, Some(Given::Document(given)) if **given != *document) {
+                    self.given = None;
+                }
+                self.drawn = true;
+                self.drawn_item = self
+                    .focused_item()
+                    .map(|(widget, item)| (widget.to_owned(), item.to_owned()));
                 Ok(page)
             }
             Err(error) => {
                 self.page = None;
+                self.drawn = false;
+                self.drawn_item = None;
                 Err(error)
             }
         }
@@ -381,16 +610,61 @@ impl DocumentController {
     /// revision is an edit in flight until the host's answer, a new
     /// revision of the screen, is passed to this controller; the host
     /// answers each edit with exactly one new revision, never several
-    /// edits in one. While edits are in flight, `Activate` and `Back`, which
-    /// would confirm, select a choice or go back on a value the person has
-    /// not seen, are held: they give [`Outcome::Continue`], and the latest
-    /// one is kept. Once every answer has arrived, [`Self::release`] gives
-    /// it. An edit typed while a key is held drops it, in key order: the
-    /// person went on typing and presses Enter again on the value they see.
-    /// `Cancel` and `Interrupt` are never held, and neither are edits, which
-    /// compose on the host's echo of earlier ones, nor zone moves, which are
-    /// local. Without revisions there is no answer to wait for, so nothing
-    /// is held.
+    /// edits in one. While edits are in flight, `Activate`, `Back` and
+    /// `Shortcut`, which would confirm, select a choice, go back or give a
+    /// command on a value the person has not seen, are held: they give
+    /// [`Outcome::Continue`], and the latest one is kept (MUI-068 MK-03).
+    /// Once every answer has arrived, [`Self::release`] gives it. An edit
+    /// typed while a key is held drops it, in key order: the person went on
+    /// typing and presses Enter again on the value they see. `Cancel` and
+    /// `Interrupt` are never held, and neither are edits, which compose on
+    /// the host's echo of earlier ones, nor zone moves, which are local.
+    /// Without revisions there is no answer to wait for, so nothing is held.
+    ///
+    /// Shortcuts (MUI-061 IA-10 to IA-15, MUI-068 MK-02 to MK-17,
+    /// SC-03 to SC-10): a [`DocumentKey::Shortcut`] gives what the document
+    /// binds to it, checked against it, once its revision has been drawn,
+    /// and only when [`Self::receivable`] says so. In this order:
+    ///
+    /// 1. the action whose shortcut it is, wherever the focus is: its
+    ///    [`Outcome::Select`], as activating it gives, when it is enabled;
+    /// 2. while a tree, table or tiles has the focus, the item command of
+    ///    that widget whose shortcut it is: an [`Outcome::Command`] on the
+    ///    focused row or tile, once a frame has drawn it focused, checked
+    ///    with [`Document::check_command_intent`], so that a disabled
+    ///    command or one outside the item's set (IA-02) gives nothing;
+    /// 3. then the standard command that widget declares with this key as
+    ///    its shortcut or the renderer's own (Ctrl+X Cut, Ctrl+V Paste,
+    ///    Ctrl+Z Undo, SC-05): Copy and Cut on the focused row or tile,
+    ///    Paste and Undo on the widget, as an [`Outcome::Command`], and Back
+    ///    and Forward as their [`ItemAction`] in an [`Outcome::Intent`].
+    ///
+    /// Shortcuts are unique on a screen (IA-12), so at most one of these is
+    /// bound. A letter or digit alone, or with Shift, acts only on an
+    /// action for now, beside its drawn hint (IA-13, condition 4): the hints
+    /// of item and standard commands come with the row menu (CM-15 to
+    /// CM-17). Nothing is given while a text entry has the focus but an
+    /// action's shortcut with Primary or Alt, or on a function key alone
+    /// (IA-14, MK-17); nothing on a screen holding a secret entry or a slot
+    /// (MK-06); and no letter or digit alone on a screen holding literal or
+    /// untrusted text (IA-13). Ctrl+C is [`DocumentKey::Interrupt`], whatever
+    /// the screen declares (SC-07), and is never held.
+    ///
+    /// Repeats (IA-15): without a keyboard protocol crossterm reports every
+    /// key as pressed, a held key's repeats included, so holding Delete
+    /// would give a run of commands on the same row. A shortcut therefore
+    /// gives at most one outcome per revision: once one has given an
+    /// [`Outcome::Command`], an action's [`Outcome::Select`] or a Back or
+    /// Forward [`Outcome::Intent`], every further shortcut gives
+    /// [`Outcome::Continue`] until a new revision of the screen is
+    /// followed. On a document without revisions, it lasts until another
+    /// document of the screen is drawn ([`Self::render`]), compared with
+    /// the one the shortcut acted on: the same document drawn again lifts
+    /// nothing, so a host that answers a command with an unchanged screen
+    /// and wants the key to act again gives its documents revisions. Other
+    /// keys, the navigation keys and Enter included, are not affected. A
+    /// shortcut held while edits are in flight is released on the new
+    /// revision, which lifts the guard first.
     pub fn handle(
         &mut self,
         document: &Document,
@@ -404,7 +678,10 @@ impl DocumentController {
             // Held, then not released before this key: the person has gone
             // on, so it is dropped rather than acted on late.
             self.held = None;
-        } else if matches!(key, DocumentKey::Activate | DocumentKey::Back) {
+        } else if matches!(
+            key,
+            DocumentKey::Activate | DocumentKey::Back | DocumentKey::Shortcut(_)
+        ) {
             self.held = Some(key);
             return Ok(Outcome::Continue);
         }
@@ -447,6 +724,21 @@ impl DocumentController {
         document: &Document,
         key: DocumentKey,
     ) -> Result<Outcome, StaleScreen> {
+        if let DocumentKey::Shortcut(shortcut) = &key {
+            // One shortcut outcome per revision (IA-15): crossterm reports
+            // each legacy key as pressed, a held key's repeats included.
+            if self.given.is_some() {
+                return Ok(Outcome::Continue);
+            }
+            let outcome = self.shortcut_outcome(document, *shortcut);
+            if outcome != Outcome::Continue {
+                self.given = Some(match document.revision() {
+                    Some(_) => Given::Revision,
+                    None => Given::Document(Box::new(document.clone())),
+                });
+            }
+            return Ok(outcome);
+        }
         if matches!(key, DocumentKey::NextZone | DocumentKey::PreviousZone)
             && !(self.lists.is_empty() && self.entries.is_empty())
         {
@@ -502,7 +794,8 @@ impl DocumentController {
                 DocumentKey::NextZone
                 | DocumentKey::PreviousZone
                 | DocumentKey::Back
-                | DocumentKey::Edit(_) => return Ok(Outcome::Continue),
+                | DocumentKey::Edit(_)
+                | DocumentKey::Shortcut(_) => return Ok(Outcome::Continue),
             };
             let Zone::List(list) = &mut self.lists[zone] else {
                 unreachable!("tiles handled above");
@@ -549,9 +842,92 @@ impl DocumentController {
             | DocumentKey::SortNext
             | DocumentKey::SortReverse
             | DocumentKey::Back
-            | DocumentKey::Edit(_) => {}
+            | DocumentKey::Edit(_)
+            | DocumentKey::Shortcut(_) => {}
         }
         Ok(Outcome::Continue)
+    }
+
+    /// What `shortcut` gives on `document`, the one shown; see
+    /// [`Self::handle`].
+    fn shortcut_outcome(&self, document: &Document, shortcut: Shortcut) -> Outcome {
+        // Only on a drawn frame, only a key this input tells apart, never on
+        // a secret screen or a private view's, and no letter or digit alone
+        // on literal or untrusted text (IA-13, IA-15, MK-06, MK-12).
+        if !self.drawn || !keys::acts(self.key_input, document, &shortcut) {
+            return Outcome::Continue;
+        }
+        // In a text entry, only Primary, Alt and a function key alone act
+        // (IA-14, MK-17), and only on an action: an item or a standard
+        // command needs the focus on its widget.
+        if self.entry_zone().is_some() && !keys::acts_in_entry(&shortcut) {
+            return Outcome::Continue;
+        }
+        let action = document
+            .shortcuts()
+            .iter()
+            .find(|(_, bound)| *bound == shortcut);
+        if let Some((choice, _)) = action {
+            return select_action(document, choice);
+        }
+        // IA-13, condition 4: a letter or digit alone acts only beside its
+        // drawn hint. An action's is drawn beside it; an item or standard
+        // command's will be in the row menu (CM-15, stage 3b), which lifts
+        // this.
+        if keys::bare(&shortcut) {
+            return Outcome::Continue;
+        }
+        let Some(zone) = self.list_zone() else {
+            return Outcome::Continue;
+        };
+        let widget = self.lists[zone].widget();
+        let command = document
+            .item_commands(widget)
+            .iter()
+            .find(|command| command.shortcut == Some(shortcut));
+        if let Some(command) = command {
+            let name = CommandName::Host(command.id.clone());
+            return self.on_focused_item(document, widget, name);
+        }
+        let binds = |declared: &&StandardDecl| {
+            declared.shortcut == Some(shortcut)
+                || keys::standard_key(declared.command) == Some(shortcut)
+        };
+        let declared = document.standard_commands(widget).iter().find(binds);
+        match declared.map(|declared| declared.command) {
+            Some(command @ (StandardCommand::Copy | StandardCommand::Cut)) => {
+                self.on_focused_item(document, widget, CommandName::Standard(command))
+            }
+            Some(command @ (StandardCommand::Paste | StandardCommand::Undo)) => {
+                let name = CommandName::Standard(command);
+                checked_command(document, widget, CommandTarget::Widget, name)
+            }
+            Some(StandardCommand::Back) => checked_action(document, widget, ItemAction::Back),
+            Some(StandardCommand::Forward) => checked_action(document, widget, ItemAction::Forward),
+            // Select all gives MUI-069's selection change, which does not
+            // exist yet; the core refuses to declare it until then (SC-01).
+            _ => Outcome::Continue,
+        }
+    }
+
+    /// The command `command` of `widget` on its focused row or tile, once a
+    /// frame has drawn that focus (IA-15, MUI-029): a shortcut never acts on
+    /// a row the person has not seen focused. A focus not drawn yet is drawn
+    /// by the next frame, in view, and the next press acts (CM-05), as for
+    /// Enter.
+    fn on_focused_item(&self, document: &Document, widget: &str, command: CommandName) -> Outcome {
+        let Some((_, item)) = self.focused_item() else {
+            return Outcome::Continue;
+        };
+        let drawn = self
+            .drawn_item
+            .as_ref()
+            .is_some_and(|(drawn, shown)| drawn == widget && shown == item);
+        if !drawn {
+            return Outcome::Continue;
+        }
+        let target = CommandTarget::Item(item.to_owned());
+        checked_command(document, widget, target, command)
     }
 
     /// A key while the text entry `index` has the focus (MUI-048): edits and
@@ -594,7 +970,8 @@ impl DocumentController {
             | DocumentKey::PreviousZone
             | DocumentKey::SortNext
             | DocumentKey::SortReverse
-            | DocumentKey::Back => return Ok(Outcome::Continue),
+            | DocumentKey::Back
+            | DocumentKey::Shortcut(_) => return Ok(Outcome::Continue),
         };
         let intent = EntryIntent {
             screen_id: self.screen.id.clone(),
@@ -657,10 +1034,34 @@ impl DocumentController {
     /// Home and End move the caret. Enter, Escape, Ctrl+C, Tab and
     /// Shift+Tab, and every other key, are as [`decode_key`]. Otherwise this
     /// is [`decode_key`]. Pasting with Ctrl+V is not decoded in this stage.
+    ///
+    /// Shortcuts (MUI-068 MK-13): Ctrl+C is [`DocumentKey::Interrupt`],
+    /// checked first, whatever the screen declares (SC-07). Then a key
+    /// pressed, never repeated, that names a shortcut the screen binds and
+    /// [`Self::receivable`] receives gives [`DocumentKey::Shortcut`], before
+    /// the keys above: the core refuses every shortcut that a key of the
+    /// gate or of text editing uses on that screen (IA-11, MK-10). While a
+    /// text entry has the focus, only an action's shortcut with Primary or
+    /// Alt, or on a function key alone, does (IA-14, MK-17); every other
+    /// key is the entry's. A screen that binds no shortcut decodes exactly
+    /// as before (IA-13). A letter is the character typed, an upper-case one
+    /// Shift with it; Ctrl with I, M, H or J, which arrive as Tab, Enter,
+    /// Backspace and a line feed, is never a shortcut, nor is a modifier
+    /// that the terminal did not report (MK-12).
     #[cfg(feature = "crossterm")]
     pub fn decode_key(&self, event: &ratatui::crossterm::event::KeyEvent) -> Option<DocumentKey> {
         use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
-        if self.entry_zone().is_none() || event.kind == KeyEventKind::Release {
+        if event.kind == KeyEventKind::Release {
+            return None;
+        }
+        // Interrupt first (SC-07, SC-08), as `decode_key` gives it.
+        if event.modifiers == KeyModifiers::CONTROL && event.code == KeyCode::Char('c') {
+            return Some(DocumentKey::Interrupt);
+        }
+        if let Some(shortcut) = self.bound_shortcut(event) {
+            return Some(DocumentKey::Shortcut(shortcut));
+        }
+        if self.entry_zone().is_none() {
             return decode_key(event);
         }
         let modifiers = event.modifiers;
@@ -684,6 +1085,24 @@ impl DocumentController {
             _ => return decode_key(event),
         };
         Some(DocumentKey::Edit(edit))
+    }
+
+    /// The shortcut `event` names when the screen followed binds it and
+    /// this controller receives it, as [`Self::decode_key`] gives it.
+    #[cfg(feature = "crossterm")]
+    fn bound_shortcut(&self, event: &ratatui::crossterm::event::KeyEvent) -> Option<Shortcut> {
+        use ratatui::crossterm::event::KeyEventKind;
+        // Never on auto-repeat (IA-15).
+        if event.kind != KeyEventKind::Press {
+            return None;
+        }
+        let shortcut = keys::decode_shortcut(event)?;
+        let bound = if self.entry_zone().is_some() {
+            keys::acts_in_entry(&shortcut) && self.action_keys.contains(&shortcut)
+        } else {
+            self.action_keys.contains(&shortcut) || self.widget_keys.contains(&shortcut)
+        };
+        (bound && self.receivable(&shortcut)).then_some(shortcut)
     }
 }
 
@@ -715,6 +1134,8 @@ impl From<ScrollAction> for DocumentKey {
 /// [`DocumentController::decode_key`] does. Every printable key but Space
 /// is [`manyui_core::SCROLL_KEYS`], the list the core's shortcut check
 /// reserves, so that no document binds one (MUI-061 IA-11, MUI-068 MK-10).
+/// It decodes no shortcut and no other modified key: knowing the screen,
+/// [`DocumentController::decode_key`] does (MUI-068 MK-13).
 #[cfg(feature = "crossterm")]
 pub fn decode_key(event: &ratatui::crossterm::event::KeyEvent) -> Option<DocumentKey> {
     use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
@@ -768,6 +1189,7 @@ pub fn decode_key(event: &ratatui::crossterm::event::KeyEvent) -> Option<Documen
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render_document_paged_focus;
     use manyui_core::{Choice, Interaction, Widget};
     use ratatui::{backend::TestBackend, Terminal};
 
@@ -1875,3 +2297,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod shortcut_tests;

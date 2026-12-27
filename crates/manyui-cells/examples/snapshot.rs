@@ -35,6 +35,12 @@ fn main() {
         separator: ": ",
         ok: "OK",
         back: "Retour",
+        key_ctrl: "Ctrl",
+        key_shift: "Maj",
+        key_alt: "Alt",
+        key_delete: "Suppr",
+        key_insert: "Inser",
+        key_function: "F",
     };
     let doc = Document::new(
         "disk".into(),

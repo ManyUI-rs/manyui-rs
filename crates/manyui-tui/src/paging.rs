@@ -3,7 +3,7 @@ use std::borrow::Cow;
 
 use crate::{
     present::{self, drawn_width, Focus, Presentation, RowKind, Shown},
-    RenderError,
+    KeyInput, RenderError,
 };
 use manyui_cli::bidi;
 use manyui_core::{Document, Labels, PrivateView};
@@ -108,6 +108,7 @@ pub fn render_document_paged_with(
         requested_offset,
         presentation,
         Mode::Paged,
+        None,
     )
 }
 
@@ -140,6 +141,7 @@ pub fn render_document_paged_focus(
         requested_offset,
         presentation,
         Mode::Paged,
+        None,
     )
 }
 
@@ -179,6 +181,7 @@ pub fn render_document_complete_with(
         0,
         presentation,
         Mode::Complete { qr: true },
+        None,
     )
 }
 
@@ -214,6 +217,7 @@ pub fn render_private_view(
         0,
         presentation,
         Mode::Complete { qr: true },
+        None,
     ) {
         Err(RenderError::ContentDoesNotFit) => render(
             frame,
@@ -224,6 +228,7 @@ pub fn render_private_view(
             0,
             presentation,
             Mode::Complete { qr: false },
+            None,
         ),
         other => other,
     }
@@ -259,6 +264,34 @@ fn qr_lines(width: usize, modules: &[bool], area_width: usize) -> Option<Zeroizi
     Some(lines)
 }
 
+/// [`render_document_paged_focus`] with the hints of the shortcuts `input`
+/// receives beside their actions (MUI-068 MK-19), as
+/// [`crate::DocumentController`] draws, since it decodes them. The public
+/// entry points draw no hint: they decode no shortcut.
+pub(crate) fn render_document_paged_hints(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    document: &Document,
+    focus: Option<Focus<'_>>,
+    requested_offset: usize,
+    presentation: &Presentation<'_>,
+    input: KeyInput,
+) -> Result<PageInfo, RenderError> {
+    render(
+        frame,
+        area,
+        document,
+        None,
+        focus,
+        requested_offset,
+        presentation,
+        Mode::Paged,
+        Some(input),
+    )
+}
+
+/// `hints` is the input whose receivable shortcuts are shown beside their
+/// actions, `None` for none.
 #[allow(clippy::too_many_arguments)]
 fn render(
     frame: &mut Frame<'_>,
@@ -269,6 +302,7 @@ fn render(
     requested_offset: usize,
     presentation: &Presentation<'_>,
     mode: Mode,
+    hints: Option<KeyInput>,
 ) -> Result<PageInfo, RenderError> {
     // A full-view document is drawn whole or refused from every entry
     // point, exactly as `render_document_complete` draws it (MUI-072,
@@ -287,7 +321,7 @@ fn render(
     // Public text as MUI-057 has it; a private view's as before (UT-15),
     // refused when it holds a control or a bidirectional formatting
     // character. Escaped already in public text: what remains is a bug.
-    let shown = Shown::new(document, view, presentation, true);
+    let shown = Shown::new(document, view, presentation, true).with_hints(hints);
     let refused =
         |ch: char| ch.is_control() || (!shown.public() && manyui_core::is_bidi_control(ch));
     let title = shown.title(document.title(), presentation.pad_title);

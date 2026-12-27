@@ -816,7 +816,7 @@ pub fn marker_inside(line: &str, marker: char) -> Cow<'_, str> {
 /// The labels of an application as a renderer draws them: each mapped
 /// once, then lent as [`Labels`] to the core's shared text functions.
 pub struct LabelTexts {
-    texts: [String; 21],
+    texts: [String; 27],
 }
 
 impl LabelTexts {
@@ -844,6 +844,12 @@ impl LabelTexts {
             labels.separator,
             labels.ok,
             labels.back,
+            labels.key_ctrl,
+            labels.key_shift,
+            labels.key_alt,
+            labels.key_delete,
+            labels.key_insert,
+            labels.key_function,
         ];
         Self {
             texts: all.map(show),
@@ -852,7 +858,7 @@ impl LabelTexts {
 
     /// The labels, borrowed.
     pub fn labels(&self) -> Labels<'_> {
-        let [unknown, not_provided, passed, failed, skipped, pending, unavailable, warning, caution, critical, untrusted, masked_field, first_of_two, confirmation, empty, character, characters, cleared, separator, ok, back] =
+        let [unknown, not_provided, passed, failed, skipped, pending, unavailable, warning, caution, critical, untrusted, masked_field, first_of_two, confirmation, empty, character, characters, cleared, separator, ok, back, key_ctrl, key_shift, key_alt, key_delete, key_insert, key_function] =
             &self.texts;
         Labels {
             unknown,
@@ -876,6 +882,12 @@ impl LabelTexts {
             separator,
             ok,
             back,
+            key_ctrl,
+            key_shift,
+            key_alt,
+            key_delete,
+            key_insert,
+            key_function,
         }
     }
 }
