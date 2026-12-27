@@ -588,6 +588,45 @@ fn a_revision_keeps_the_menu_only_with_the_same_entries() {
     assert_eq!(c.menu_target(), None);
 }
 
+/// MUI-068 CM-15: the lines the box spans are cleared across the frame:
+/// under the box and beside it, no part of a row under it shows, such as
+/// the tail of the action's hint `[Ctrl+R]`.
+#[test]
+fn no_text_of_the_rows_under_the_box_shows_beside_it() {
+    let doc = files()
+        .with_shortcut("reload", letter('r').with_primary())
+        .unwrap();
+    let mut c = DocumentController::new(&doc);
+    draw(&mut c, &doc);
+    key(&mut c, &doc, DocumentKey::Next);
+    let before = draw(&mut c, &doc);
+    key(&mut c, &doc, DocumentKey::Menu);
+    let text = draw(&mut c, &doc);
+    let cells: Vec<Vec<char>> = text.lines().map(|line| line.chars().collect()).collect();
+    // The box: its top border above the title, down to its bottom corner.
+    let top = line_of(&text, "> Copy") - 2;
+    assert_eq!(cells[top][1], '\u{250c}', "{text}");
+    let right = cells[top]
+        .iter()
+        .position(|&cell| cell == '\u{2510}')
+        .unwrap();
+    let corner = |y: &usize| cells[*y].get(1) == Some(&'\u{2514}');
+    let bottom = (top + 1..cells.len()).find(corner).unwrap();
+    // The box spans the action, its hint reaching past the box's edge.
+    let before: Vec<&str> = before.lines().collect();
+    let hinted = before[top..=bottom]
+        .iter()
+        .any(|line| line.contains("[Ctrl+R]"));
+    assert!(hinted, "{before:?}\n{text}");
+    for line in &cells[top..=bottom] {
+        // Blank from the box's edge to the frame's border.
+        let beside = &line[right + 1..line.len() - 1];
+        assert!(beside.iter().all(|&cell| cell == ' '), "{text}");
+        let line: String = line.iter().collect();
+        assert!(!line.contains("RELOAD") && !line.contains("+R]"), "{text}");
+    }
+}
+
 /// MUI-068 CM-12, IA-13: a menu closed leaves the screen drawn exactly as
 /// before it opened, and a screen without commands draws as before.
 #[test]

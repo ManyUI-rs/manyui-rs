@@ -363,7 +363,16 @@ pub(crate) fn draw(
         height: tall as u16,
     };
     let lines: Vec<Line<'static>> = laid.lines.into_iter().skip(offset).take(visible).collect();
-    frame.render_widget(Clear, rect);
+    // The lines the box spans are cleared across the frame, not only under
+    // the box: no part of a row under it, such as the tail of an action's
+    // hint, shows beside it (CM-15).
+    let band = Rect {
+        x: inner.x,
+        y: rect.y,
+        width: inner.width,
+        height: rect.height,
+    };
+    frame.render_widget(Clear, band);
     frame.render_widget(Paragraph::new(lines).block(block), rect);
     // The footer: the menu's hints at its bottom, the rest cleared.
     let footer_area = Rect {
