@@ -2,7 +2,7 @@
 //! TUI so that both show the same rows (MUI-026, MUI-031). Nothing here
 //! checks text for control characters: each renderer checks the lines it
 //! prints.
-use crate::{Align, Column, Sort, SortDirection, Widget, Window};
+use crate::{Align, Column, Direction, Sort, SortDirection, Widget, Window};
 
 /// Tree levels indented; deeper rows show their depth instead, so that no
 /// depth makes lines of unbounded length (MUI-031).
@@ -43,6 +43,13 @@ pub struct CollectionLayout<'a> {
     pub untrusted: &'a [usize],
     /// The mark of an untrusted column's header, `Labels::untrusted`.
     pub untrusted_mark: &'a str,
+    /// The direction of the lines' paragraphs, the document's
+    /// [`crate::Document::base_direction`] (MUI-057 UT-20). Lines are laid
+    /// out in logical order either way; in a right-to-left paragraph, a
+    /// decimal column (GV-33) pads the end side of each cell's integer part
+    /// and the start side of the rest, so that numbers, which are drawn
+    /// left to right, line up on their point once the line is mirrored.
+    pub direction: Direction,
 }
 
 /// How rows are fitted in a width, so that no row is refused for being
@@ -170,7 +177,7 @@ fn rows_lines<'a>(
         .map(|(_, lead, _)| width(lead))
         .max()
         .unwrap_or(0);
-    let body: Vec<(u64, &str, Vec<String>)> = (offset + 1..)
+    let mut body: Vec<(u64, &str, Vec<String>)> = (offset + 1..)
         .zip(rows)
         .map(|(position, (id, lead, cells))| {
             let texts = cells
@@ -192,6 +199,33 @@ fn rows_lines<'a>(
             (position, id, texts)
         })
         .collect();
+    // Cells of a decimal column padded to their alignment point (GV-33),
+    // then end-aligned as a block.
+    for (index, column) in columns.iter().enumerate() {
+        if let Align::Decimal(mark) = column.align {
+            let split = |text: &String| {
+                let point = alignment_point(text, mark);
+                (width(&text[..point]), width(&text[point..]))
+            };
+            let (before, after) = body
+                .iter()
+                .filter_map(|(_, _, texts)| texts.get(index))
+                .map(split)
+                .fold((0, 0), |(b, a), (before, after)| {
+                    (b.max(before), a.max(after))
+                });
+            for (_, _, texts) in &mut body {
+                if let Some(text) = texts.get_mut(index) {
+                    let (left, right) = split(text);
+                    let (start, end) = match layout.direction {
+                        Direction::Ltr => (before - left, after - right),
+                        Direction::Rtl => (after - right, before - left),
+                    };
+                    *text = format!("{}{text}{}", " ".repeat(start), " ".repeat(end));
+                }
+            }
+        }
+    }
     let mut widths: Vec<usize> = header.iter().map(|text| width(text)).collect();
     for (_, _, texts) in &body {
         for (column, text) in widths.iter_mut().zip(texts) {
@@ -212,7 +246,8 @@ fn rows_lines<'a>(
         };
         let fits =
             |widths: &[usize], shown: usize| total(widths, shown) + hidden(shown) <= fit.columns;
-        let name = columns.iter().position(|c| c.align == Align::Start);
+        // A centred column is cut as a start-aligned one (GV-31).
+        let name = columns.iter().position(|c| !c.align.kept_whole());
         let natural = name.map(|name| widths[name]);
         // The name absorbs the shortage, down to a few columns...
         if let Some(name) = name {
@@ -276,7 +311,16 @@ fn rows_lines<'a>(
                     line.push_str(text);
                     line.push_str(&pad);
                 }
-                Align::End => {
+                // The odd cell of padding on the end side (GV-31).
+                Align::Center => {
+                    let (start, end) = pad.split_at(pad.len() / 2);
+                    line.push_str(start);
+                    line.push_str(text);
+                    line.push_str(end);
+                }
+                // A number is drawn as `End` (GV-32), and a decimal cell,
+                // already padded to its point, as one block (GV-33).
+                Align::End | Align::Number | Align::Decimal(_) => {
                     line.push_str(&pad);
                     line.push_str(text);
                 }
@@ -336,6 +380,19 @@ fn rows_lines<'a>(
     }
 }
 
+/// The byte offset of a cell's alignment point in a column aligned on
+/// `mark` (GV-33): before the first `mark`, else after the last run of
+/// decimal digits, else at the cell's end.
+fn alignment_point(text: &str, mark: char) -> usize {
+    if let Some(point) = text.find(mark) {
+        return point;
+    }
+    text.char_indices()
+        .rev()
+        .find(|(_, c)| crate::is_decimal_digit(*c))
+        .map_or(text.len(), |(index, c)| index + c.len_utf8())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,6 +435,7 @@ mod tests {
             }),
             untrusted: &[],
             untrusted_mark: "",
+            direction: Direction::Ltr,
         };
         collection_lines(&table(), &layout)
             .unwrap()
@@ -407,6 +465,7 @@ mod tests {
             }),
             untrusted: &[],
             untrusted_mark: "",
+            direction: Direction::Ltr,
         };
         let widget = table();
         let lines = collection_lines(&widget, &layout).unwrap();
@@ -488,6 +547,7 @@ mod tests {
             }),
             untrusted: &[],
             untrusted_mark: "",
+            direction: Direction::Ltr,
         };
         let lines: Vec<String> = collection_lines(&tree, &layout)
             .unwrap()
@@ -508,6 +568,202 @@ mod tests {
                 "  1)     root           12 MiB    40%",
                 "  2)       alpha        12 MiB    40%",
                 "> 3)         photogra~  12 MiB    40%",
+            ]
+        );
+    }
+
+    /// The lines of a table of `columns` and `rows`, fitted in `fit`
+    /// columns when given, by character count.
+    fn aligned(columns: Vec<Column>, rows: &[&[&str]], fit: Option<usize>) -> Vec<String> {
+        let widget = Widget::Table {
+            id: "t".into(),
+            columns,
+            sort: None,
+            rows: rows
+                .iter()
+                .enumerate()
+                .map(|(index, cells)| TableRow {
+                    id: index.to_string(),
+                    cells: cells.iter().map(|cell| (*cell).to_owned()).collect(),
+                })
+                .collect(),
+            window: None,
+            focused: None,
+        };
+        let layout = CollectionLayout {
+            marker: false,
+            focused: None,
+            width: |text| text.chars().count(),
+            fit: fit.map(|columns| Fit {
+                columns,
+                cut: |text, room| text.chars().take(room).collect(),
+            }),
+            untrusted: &[],
+            untrusted_mark: "",
+            direction: Direction::Ltr,
+        };
+        collection_lines(&widget, &layout)
+            .unwrap()
+            .into_iter()
+            .map(|line| line.text)
+            .collect()
+    }
+
+    fn column(header: &str, align: Align) -> Column {
+        Column {
+            header: header.into(),
+            align,
+        }
+    }
+
+    /// GV-31: both sides padded, the odd cell on the end side, the header
+    /// too.
+    #[test]
+    fn a_centred_column_pads_both_sides() {
+        let columns = vec![column("State", Align::Center), column("Size", Align::End)];
+        let rows: [&[&str]; 3] = [&["on", "1"], &["off", "2"], &["paused", "3"]];
+        assert_eq!(
+            aligned(columns, &rows, None),
+            [
+                "   State   Size",
+                "1)   on       1",
+                "2)  off       2",
+                "3) paused     3",
+            ]
+        );
+    }
+
+    /// GV-31: a centred column is the one cut, as a start-aligned one.
+    #[test]
+    fn a_centred_column_is_cut_as_a_start_aligned_one() {
+        let columns = vec![column("Size", Align::End), column("Name", Align::Center)];
+        let rows: [&[&str]; 2] = [&["1", "a-long-name.txt"], &["22", "b"]];
+        assert_eq!(
+            aligned(columns, &rows, Some(16)),
+            ["   Size   Name", "1)    1  a-long~", "2)   22     b"]
+        );
+    }
+
+    /// GV-32: a number column is drawn and kept whole as an end-aligned one.
+    #[test]
+    fn a_number_column_is_drawn_as_an_end_aligned_one() {
+        let rows: [&[&str]; 2] = [&["a-long-name.txt", "1,204"], &["b", "7"]];
+        for fit in [None, Some(18)] {
+            let end = aligned(
+                vec![column("Name", Align::Start), column("Items", Align::End)],
+                &rows,
+                fit,
+            );
+            let number = aligned(
+                vec![column("Name", Align::Start), column("Items", Align::Number)],
+                &rows,
+                fit,
+            );
+            assert_eq!(number, end);
+        }
+    }
+
+    /// GV-33: on the first mark, else after the last digits, else at the
+    /// end; the block end-aligned under a wider header.
+    #[test]
+    fn a_decimal_column_aligns_on_its_point() {
+        let columns = vec![
+            column("Name", Align::Start),
+            column("Size in bytes", Align::Decimal('.')),
+        ];
+        let rows: [&[&str]; 6] = [
+            &["a", "4.2 KB"],
+            &["b", "12.75 MB"],
+            &["c", "640 B"],
+            &["d", "1 GB"],
+            &["e", "-"],
+            &["f", "1.5.3"],
+        ];
+        assert_eq!(
+            aligned(columns, &rows, None),
+            [
+                "   Name  Size in bytes",
+                "1) a           4.2 KB",
+                "2) b          12.75 MB",
+                "3) c         640 B",
+                "4) d           1 GB",
+                "5) e           -",
+                "6) f           1.5.3",
+            ]
+        );
+    }
+
+    /// GV-33: a comma or an Arabic decimal separator is a mark like any
+    /// other, and Arabic-Indic digits end a number.
+    #[test]
+    fn a_decimal_column_takes_any_mark() {
+        let comma = vec![column("Taille", Align::Decimal(','))];
+        let rows: [&[&str]; 3] = [&["4,2 Ko"], &["12,75 Mo"], &["640 o"]];
+        assert_eq!(
+            aligned(comma, &rows, None),
+            ["      Taille", "1)   4,2 Ko", "2)  12,75 Mo", "3) 640 o"]
+        );
+        let arabic = vec![column("S", Align::Decimal('\u{66B}'))];
+        let rows: [&[&str]; 2] = [&["\u{664}\u{66B}\u{662}"], &["\u{661}\u{662}"]];
+        assert_eq!(
+            aligned(arabic, &rows, None),
+            ["      S", "1)  \u{664}\u{66B}\u{662}", "2) \u{661}\u{662}",]
+        );
+    }
+
+    /// GV-33 in a right-to-left paragraph (UT-20): the sides swapped in
+    /// logical order, so that numbers, drawn left to right, line up once
+    /// the line is mirrored.
+    #[test]
+    fn a_right_to_left_decimal_column_pads_the_other_sides() {
+        let widget = Widget::Table {
+            id: "t".into(),
+            columns: vec![column("S", Align::Decimal('.'))],
+            sort: None,
+            rows: ["4.2", "12.75", "640"]
+                .iter()
+                .map(|cell| TableRow {
+                    id: (*cell).into(),
+                    cells: vec![(*cell).into()],
+                })
+                .collect(),
+            window: None,
+            focused: None,
+        };
+        let layout = CollectionLayout {
+            marker: false,
+            focused: None,
+            width: |text| text.chars().count(),
+            fit: None,
+            untrusted: &[],
+            untrusted_mark: "",
+            direction: Direction::Rtl,
+        };
+        let lines: Vec<String> = collection_lines(&widget, &layout)
+            .unwrap()
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        // In logical order, ` 4.2  `, `12.75 ` and `   640`; mirrored,
+        // `  4.2 `, ` 12.75` and `640   `: each point, or the end of the
+        // digits, three columns from the block's left.
+        assert_eq!(lines, ["        S", "1)  4.2", "2) 12.75", "3)    640"]);
+    }
+
+    /// GV-33: a decimal column stays whole while the name is cut.
+    #[test]
+    fn a_decimal_column_is_kept_whole() {
+        let columns = vec![
+            column("Name", Align::Start),
+            column("Size", Align::Decimal('.')),
+        ];
+        let rows: [&[&str]; 2] = [&["a-long-name.txt", "4.2 KB"], &["b", "12.75 MB"]];
+        assert_eq!(
+            aligned(columns, &rows, Some(22)),
+            [
+                "   Name           Size",
+                "1) a-long-n~   4.2 KB",
+                "2) b          12.75 MB",
             ]
         );
     }

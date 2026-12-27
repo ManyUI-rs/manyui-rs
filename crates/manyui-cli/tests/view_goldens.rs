@@ -49,12 +49,17 @@ fn column(header: &str, align: Align) -> Column {
 
 /// The file list, its size column aligned as `size`.
 fn files_table(files: &[File], size: Align) -> Widget {
+    files_aligned(files, size, Align::Start)
+}
+
+/// The file list, its size and kind columns aligned as given.
+fn files_aligned(files: &[File], size: Align, kind: Align) -> Widget {
     Widget::Table {
         id: "files".into(),
         columns: vec![
             column("Name", Align::Start),
             column("Size", size),
-            column("Kind", Align::Start),
+            column("Kind", kind),
         ],
         sort: None,
         rows: files
@@ -182,4 +187,44 @@ fn check(outputs: Vec<(String, String)>) {
 #[test]
 fn documents_without_icons_match_their_goldens() {
     check(outputs(&plain_documents()));
+}
+
+/// MUI-071 §7: sizes on their decimal point, kinds centred.
+fn aligned_documents() -> Vec<(&'static str, Document, &'static str)> {
+    let decimal = Align::Decimal('.');
+    vec![
+        (
+            "files-aligned",
+            screen(
+                files_aligned(&FILES, decimal, Align::Center),
+                Direction::Ltr,
+            ),
+            "run",
+        ),
+        (
+            "files-aligned-rtl",
+            screen(
+                files_aligned(&HEBREW_FILES, decimal, Align::Center),
+                Direction::Rtl,
+            ),
+            "run",
+        ),
+    ]
+}
+
+/// GV-31, GV-33: centred and decimal columns, by character count.
+#[test]
+fn aligned_columns_match_their_goldens() {
+    check(outputs(&aligned_documents()));
+}
+
+/// GV-32: a number column is printed as an end-aligned one.
+#[test]
+fn a_number_column_prints_as_an_end_aligned_one() {
+    let end = screen(files_table(&FILES, Align::End), Direction::Ltr);
+    let number = screen(files_table(&FILES, Align::Number), Direction::Ltr);
+    assert_eq!(
+        outputs(&[("files", number, "run")]),
+        outputs(&[("files", end, "run")])
+    );
 }

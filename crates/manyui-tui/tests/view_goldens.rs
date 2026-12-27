@@ -56,12 +56,17 @@ fn column(header: &str, align: Align) -> Column {
 
 /// The file list, its size column aligned as `size`, focused on `focused`.
 fn files_table(files: &[File], size: Align, focused: Option<&str>) -> Widget {
+    files_aligned(files, size, Align::Start, focused)
+}
+
+/// The file list, its size and kind columns aligned as given.
+fn files_aligned(files: &[File], size: Align, kind: Align, focused: Option<&str>) -> Widget {
     Widget::Table {
         id: "files".into(),
         columns: vec![
             column("Name", Align::Start),
             column("Size", size),
-            column("Kind", Align::Start),
+            column("Kind", kind),
         ],
         sort: None,
         rows: files
@@ -225,4 +230,43 @@ fn check(frames: Vec<(String, String)>) {
 #[test]
 fn documents_without_icons_match_their_goldens() {
     check(frames(&plain_documents()));
+}
+
+/// MUI-071 §7: sizes on their decimal point, kinds centred.
+fn aligned_documents() -> Vec<(&'static str, Document)> {
+    let decimal = Align::Decimal('.');
+    vec![
+        (
+            "files-aligned",
+            screen(
+                files_aligned(&FILES, decimal, Align::Center, Some("run")),
+                Direction::Ltr,
+            ),
+        ),
+        (
+            "files-aligned-rtl",
+            screen(
+                files_aligned(&HEBREW_FILES, decimal, Align::Center, Some("run")),
+                Direction::Rtl,
+            ),
+        ),
+    ]
+}
+
+/// GV-31, GV-33: centred and decimal columns, cut and dropped as
+/// start-aligned and end-aligned ones.
+#[test]
+fn aligned_columns_match_their_goldens() {
+    check(frames(&aligned_documents()));
+}
+
+/// GV-32: a number column is drawn as an end-aligned one.
+#[test]
+fn a_number_column_draws_as_an_end_aligned_one() {
+    let end = screen(files_table(&FILES, Align::End, Some("run")), Direction::Ltr);
+    let number = screen(
+        files_table(&FILES, Align::Number, Some("run")),
+        Direction::Ltr,
+    );
+    assert_eq!(frames(&[("files", number)]), frames(&[("files", end)]));
 }

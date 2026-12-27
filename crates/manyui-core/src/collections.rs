@@ -2,11 +2,60 @@
 //! collection the host owns. Every text here is public (MUI-018).
 use std::collections::HashSet;
 
-/// How a column's cells are aligned.
+/// How a column's cells are aligned (MUI-025, MUI-071 §7). Cells stay text
+/// the host has formatted: no renderer parses, rounds or reformats a
+/// number, since the locale is the product's (GV-34).
+///
+/// More alignments may come: match with a wildcard arm.
+#[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Align {
+    /// At the start side; the first such column, a name, is the one text
+    /// renderers cut to fit (MUI-031).
     Start,
+    /// At the end side, kept whole when fitting, such as a size.
     End,
+    /// Centred (GV-31): text renderers pad both sides, the odd cell going
+    /// to the end side, and cut a centred column as a start-aligned one.
+    Center,
+    /// Numbers (GV-32): at the end side, mirrored as `End`, with tabular
+    /// figures where the font has them. Text renderers draw it as `End`.
+    Number,
+    /// On an alignment point (GV-33): the first occurrence of the mark,
+    /// else the end of the cell's last run of decimal digits
+    /// ([`is_decimal_digit`]), else the cell's end. The mark is one
+    /// character that is not a digit, a letter, a space, a control or a
+    /// bidirectional formatting character ([`is_decimal_mark`]), such as
+    /// `.`, `,` or U+066B ARABIC DECIMAL SEPARATOR. The column is kept
+    /// whole as an end-aligned one. Line mode aligns by character count,
+    /// the TUI by terminal columns.
+    Decimal(char),
+}
+
+impl Align {
+    /// Whether text renderers keep the column whole when fitting rows, as
+    /// an end-aligned one (MUI-031): `End`, `Number` and `Decimal`. A
+    /// `Start` or `Center` column may be the one cut.
+    pub const fn kept_whole(self) -> bool {
+        !matches!(self, Self::Start | Self::Center)
+    }
+}
+
+/// Whether `mark` may be the mark of [`Align::Decimal`] (GV-33): not a
+/// digit, a letter, a space, a control or a bidirectional formatting
+/// character, any of which would move the alignment point unseen.
+pub fn is_decimal_mark(mark: char) -> bool {
+    !(mark.is_alphanumeric()
+        || mark.is_whitespace()
+        || mark.is_control()
+        || crate::is_bidi_control(mark))
+}
+
+/// The decimal digits [`Align::Decimal`] finds the end of a number by,
+/// when a cell holds no mark: ASCII digits, and the Arabic-Indic and
+/// Extended Arabic-Indic digits (U+0660 to U+0669, U+06F0 to U+06F9).
+pub fn is_decimal_digit(c: char) -> bool {
+    c.is_ascii_digit() || matches!(c, '\u{660}'..='\u{669}' | '\u{6F0}'..='\u{6F9}')
 }
 
 /// A column: a public header and an alignment.
@@ -148,6 +197,20 @@ pub enum CollectionProblem {
     Selection,
     /// The equivalent is missing or is not a tree or table.
     Equivalent,
+    /// A column's decimal mark is a digit, a letter, a space, a control or
+    /// a bidirectional formatting character (MUI-071 GV-33): JSON code
+    /// `column.align`.
+    Align,
+}
+
+/// Every column's alignment is valid (GV-33).
+fn check_columns(columns: &[Column]) -> Result<(), (CollectionProblem, String)> {
+    let invalid =
+        |column: &Column| matches!(column.align, Align::Decimal(mark) if !is_decimal_mark(mark));
+    if columns.iter().any(invalid) {
+        return Err((CollectionProblem::Align, String::new()));
+    }
+    Ok(())
 }
 
 /// Check an item ID, borrowing it: validating copies no ID, whatever the
@@ -196,6 +259,7 @@ pub(crate) fn check_tree(
     window: Option<&Window>,
     ancestors: &[String],
 ) -> Result<(), (CollectionProblem, String)> {
+    check_columns(columns)?;
     check_window(rows.len(), window)?;
     // Only a window may start below the root; its path header, if any,
     // names exactly the first row's ancestors.
@@ -248,6 +312,7 @@ pub(crate) fn check_table(
     rows: &[TableRow],
     window: Option<&Window>,
 ) -> Result<(), (CollectionProblem, String)> {
+    check_columns(columns)?;
     check_window(rows.len(), window)?;
     if sort.is_some_and(|sort| sort.column >= columns.len()) {
         return Err((CollectionProblem::SortColumn, String::new()));
@@ -773,5 +838,68 @@ mod tests {
             "{debug}"
         );
         assert!(debug.len() < 200);
+    }
+
+    /// MUI-071 GV-33: a decimal mark that is a digit, a letter, a space, a
+    /// control or a bidirectional formatting character is refused, in a
+    /// tree as in a table; any other alignment is taken.
+    #[test]
+    fn a_decimal_mark_is_checked() {
+        let with = |align| {
+            let columns = vec![Column {
+                header: "Size".into(),
+                align,
+            }];
+            let table = Widget::Table {
+                id: "table".into(),
+                columns: columns.clone(),
+                sort: None,
+                rows: Vec::new(),
+                window: None,
+                focused: None,
+            };
+            let tree = Widget::Tree {
+                id: "tree".into(),
+                columns,
+                rows: Vec::new(),
+                window: None,
+                ancestors: Vec::new(),
+                focused: None,
+            };
+            [document(vec![table]), document(vec![tree])]
+        };
+        for align in [
+            Align::Start,
+            Align::End,
+            Align::Center,
+            Align::Number,
+            Align::Decimal('.'),
+            Align::Decimal(','),
+            Align::Decimal('\u{66B}'),
+            Align::Decimal('\''),
+        ] {
+            for built in with(align) {
+                assert!(built.is_ok(), "{align:?}");
+            }
+        }
+        for mark in [
+            '0', '\u{663}', 'a', '\u{5D0}', ' ', '\u{A0}', '\t', '\u{200F}', '\u{2066}',
+        ] {
+            assert!(!crate::is_decimal_mark(mark), "{mark:?}");
+            for (built, widget) in with(Align::Decimal(mark))
+                .into_iter()
+                .zip(["table", "tree"])
+            {
+                assert_eq!(
+                    built,
+                    Err(DocumentError::InvalidCollection {
+                        widget: widget.into(),
+                        item: String::new(),
+                        problem: CollectionProblem::Align,
+                    }),
+                    "{mark:?}"
+                );
+            }
+        }
     }
 }

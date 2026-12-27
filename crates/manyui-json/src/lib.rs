@@ -284,6 +284,7 @@ impl From<DocumentError> for JsonError {
                     P::Tone => "collection.tone",
                     P::Selection => "collection.selection",
                     P::Equivalent => "collection.equivalent",
+                    P::Align => "column.align",
                     _ => "collection.invalid",
                 };
                 Self {
@@ -1088,13 +1089,20 @@ enum StepStateJson {
 enum AlignJson {
     Start,
     End,
+    Center,
+    Number,
+    Decimal,
 }
 
+/// `{"header": "Size", "align": "decimal", "decimal_mark": ","}`, the mark
+/// only for a decimal column (MUI-071 GV-35).
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ColumnJson {
     header: String,
     align: AlignJson,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decimal_mark: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1287,7 +1295,10 @@ fn widget_from(json: WidgetJson, depth: usize) -> Result<Widget, JsonError> {
                 })
                 .collect::<Result<_, JsonError>>()?;
             Widget::Tree {
-                columns: columns.into_iter().map(column_from).collect(),
+                columns: columns
+                    .into_iter()
+                    .map(|column| column_from(column, &id))
+                    .collect::<Result<_, _>>()?,
                 rows,
                 window,
                 ancestors,
@@ -1316,7 +1327,10 @@ fn widget_from(json: WidgetJson, depth: usize) -> Result<Widget, JsonError> {
                 })
                 .transpose()?;
             Widget::Table {
-                columns: columns.into_iter().map(column_from).collect(),
+                columns: columns
+                    .into_iter()
+                    .map(|column| column_from(column, &id))
+                    .collect::<Result<_, _>>()?,
                 sort,
                 rows: rows
                     .into_iter()
@@ -1533,14 +1547,29 @@ fn widget_from(json: WidgetJson, depth: usize) -> Result<Widget, JsonError> {
     })
 }
 
-fn column_from(column: ColumnJson) -> Column {
-    Column {
+/// A column of the tree or table `widget`: its decimal mark is one
+/// character, given for a decimal column only (`column.align`, MUI-071
+/// GV-35); the core checks the character itself.
+fn column_from(column: ColumnJson, widget: &str) -> Result<Column, JsonError> {
+    let mark = column.decimal_mark.as_deref().map(|mark| {
+        let mut chars = mark.chars();
+        match (chars.next(), chars.next()) {
+            (Some(mark), None) => Ok(mark),
+            _ => Err(JsonError::widget("column.align", widget)),
+        }
+    });
+    let align = match (column.align, mark) {
+        (AlignJson::Start, None) => Align::Start,
+        (AlignJson::End, None) => Align::End,
+        (AlignJson::Center, None) => Align::Center,
+        (AlignJson::Number, None) => Align::Number,
+        (AlignJson::Decimal, Some(mark)) => Align::Decimal(mark?),
+        _ => return Err(JsonError::widget("column.align", widget)),
+    };
+    Ok(Column {
         header: column.header,
-        align: match column.align {
-            AlignJson::Start => Align::Start,
-            AlignJson::End => Align::End,
-        },
-    }
+        align,
+    })
 }
 
 fn window_from(window: WindowJson, widget: &str) -> Result<Window, JsonError> {
@@ -1656,7 +1685,10 @@ fn widget_to(widget: &Widget, depth: usize) -> Result<WidgetJson, JsonError> {
             ancestors,
             focused,
         } => WidgetJson::Tree {
-            columns: columns.iter().map(column_to).collect(),
+            columns: columns
+                .iter()
+                .map(|column| column_to(column, id))
+                .collect::<Result<_, _>>()?,
             rows: rows
                 .iter()
                 .map(|row| {
@@ -1682,7 +1714,10 @@ fn widget_to(widget: &Widget, depth: usize) -> Result<WidgetJson, JsonError> {
             window,
             focused,
         } => WidgetJson::Table {
-            columns: columns.iter().map(column_to).collect(),
+            columns: columns
+                .iter()
+                .map(|column| column_to(column, id))
+                .collect::<Result<_, _>>()?,
             sort: sort
                 .map(|sort| {
                     Ok::<_, JsonError>(SortJson {
@@ -1893,14 +1928,21 @@ fn widget_to(widget: &Widget, depth: usize) -> Result<WidgetJson, JsonError> {
     })
 }
 
-fn column_to(column: &Column) -> ColumnJson {
-    ColumnJson {
+fn column_to(column: &Column, widget: &str) -> Result<ColumnJson, JsonError> {
+    let (align, decimal_mark) = match column.align {
+        Align::Start => (AlignJson::Start, None),
+        Align::End => (AlignJson::End, None),
+        Align::Center => (AlignJson::Center, None),
+        Align::Number => (AlignJson::Number, None),
+        Align::Decimal(mark) => (AlignJson::Decimal, Some(mark.to_string())),
+        // An alignment this version does not know has no name here.
+        _ => return Err(JsonError::widget("invalid", widget)),
+    };
+    Ok(ColumnJson {
         header: column.header.clone(),
-        align: match column.align {
-            Align::Start => AlignJson::Start,
-            Align::End => AlignJson::End,
-        },
-    }
+        align,
+        decimal_mark,
+    })
 }
 
 fn window_to(window: &Window, widget: &str) -> Result<WindowJson, JsonError> {

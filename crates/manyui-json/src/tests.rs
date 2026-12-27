@@ -2810,3 +2810,115 @@ mod regions {
         assert_eq!(zero, Err(IntentError::InvalidWidth));
     }
 }
+
+/// Column alignments (MUI-071 §7, GV-35).
+mod alignments {
+    use super::*;
+
+    fn table(columns: Value) -> Value {
+        document_with(json!({
+            "type": "table", "id": "files", "columns": columns,
+            "rows": [{"id": "a", "cells": ["4.2 KB"]}]
+        }))
+    }
+
+    fn column(align: Align) -> Document {
+        let table = Widget::Table {
+            id: "files".into(),
+            columns: vec![Column {
+                header: "Size".into(),
+                align,
+            }],
+            sort: None,
+            rows: vec![TableRow {
+                id: "a".into(),
+                cells: vec!["4.2 KB".into()],
+            }],
+            window: None,
+            focused: None,
+        };
+        Document::new("s".into(), "T".into(), table).unwrap()
+    }
+
+    /// GV-35: each alignment by name, the mark only for `decimal`; start
+    /// and end as before.
+    #[test]
+    fn every_alignment_round_trips_and_matches_the_schema() {
+        for (align, wire) in [
+            (Align::Start, r#"{"header":"Size","align":"start"}"#),
+            (Align::End, r#"{"header":"Size","align":"end"}"#),
+            (Align::Center, r#"{"header":"Size","align":"center"}"#),
+            (Align::Number, r#"{"header":"Size","align":"number"}"#),
+            (
+                Align::Decimal(','),
+                r#"{"header":"Size","align":"decimal","decimal_mark":","}"#,
+            ),
+            (
+                Align::Decimal('\u{66B}'),
+                "{\"header\":\"Size\",\"align\":\"decimal\",\"decimal_mark\":\"\u{66B}\"}",
+            ),
+        ] {
+            let document = column(align);
+            let json = encode(&document).unwrap();
+            assert!(json.contains(&format!("\"columns\":[{wire}]")), "{json}");
+            assert_eq!(decode(&json).unwrap(), document);
+            assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+            let value: Value = serde_json::from_str(&json).unwrap();
+            assert!(validator().is_valid(&value), "{json}");
+        }
+    }
+
+    /// GV-35: a mark missing, given to another alignment, empty or longer
+    /// than one character, or one the core refuses (GV-33).
+    #[test]
+    fn a_wrong_mark_is_refused_with_its_code() {
+        for (columns, by_schema) in [
+            (json!([{"header": "S", "align": "decimal"}]), true),
+            (
+                json!([{"header": "S", "align": "end", "decimal_mark": "."}]),
+                true,
+            ),
+            (
+                json!([{"header": "S", "align": "decimal", "decimal_mark": ""}]),
+                true,
+            ),
+            (
+                json!([{"header": "S", "align": "decimal", "decimal_mark": ".."}]),
+                true,
+            ),
+            (
+                json!([{"header": "S", "align": "decimal", "decimal_mark": "0"}]),
+                false,
+            ),
+            (
+                json!([{"header": "S", "align": "decimal", "decimal_mark": " "}]),
+                false,
+            ),
+            (
+                json!([{"header": "S", "align": "decimal", "decimal_mark": "\u{200F}"}]),
+                false,
+            ),
+        ] {
+            let value = table(columns);
+            let error = refused(&value);
+            assert_eq!(
+                (error.code(), error.widget_id()),
+                ("column.align", Some("files")),
+                "{value}"
+            );
+            assert_eq!(!validator().is_valid(&value), by_schema, "{value}");
+        }
+        let value = table(json!([{"header": "S", "align": "middle"}]));
+        assert_eq!(refused(&value).code(), "json.shape");
+        assert!(!validator().is_valid(&value));
+    }
+
+    /// CR-01: a document of start and end columns encodes as before.
+    #[test]
+    fn start_and_end_columns_have_no_new_member() {
+        for document in [everything(), console()] {
+            let json = encode(&document).unwrap();
+            assert!(!json.contains("decimal_mark"), "{json}");
+        }
+    }
+}

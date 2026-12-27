@@ -19,8 +19,9 @@ mod shortcut;
 mod untrusted;
 
 pub use collections::{
-    Align, CollectionProblem, Column, Shading, Sort, SortDirection, TableRow, Tile, Tone, TreeRow,
-    Window, ITEM_ID_BYTES, MAX_TILES, TILE_GRID, TONE_CATEGORIES, WINDOW_ROWS,
+    is_decimal_digit, is_decimal_mark, Align, CollectionProblem, Column, Shading, Sort,
+    SortDirection, TableRow, Tile, Tone, TreeRow, Window, ITEM_ID_BYTES, MAX_TILES, TILE_GRID,
+    TONE_CATEGORIES, WINDOW_ROWS,
 };
 
 pub use command::{
