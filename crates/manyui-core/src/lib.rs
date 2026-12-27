@@ -55,8 +55,8 @@ pub use layout::{
     collection_lines, CollectionLayout, CollectionLine, Fit, CUT_MARKER, TREE_INDENT_LEVELS,
 };
 pub use menu::{
-    bare_shortcut_refused, commands_act, has_menus, menu_entries, menu_separator_before, menu_title,
-    shortcut_hint, MenuEntry, MenuSection, MenuTitle,
+    bare_shortcut_refused, commands_act, has_menus, menu_entries, menu_separator_before,
+    menu_title, shortcut_hint, MenuEntry, MenuSection, MenuTitle,
 };
 pub use on_screen::{
     is_bidi_control, qr_half_block, qr_half_block_size, Exposed, OnScreen, OnScreenError,

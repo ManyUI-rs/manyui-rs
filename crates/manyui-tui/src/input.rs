@@ -8,8 +8,8 @@ use crate::{
 use manyui_core::{
     commands_act, has_menus, menu_entries, route_shortcut, CaretMove, CommandIntent, CommandName,
     CommandTarget, Document, EntryIntent, ItemAction, ItemIntent, Labels, ListFocus, ListKey,
-    Screen, ScrollAction, Select, Shortcut, ShortcutFocus, ShortcutRoute, StandardCommand, TextEdit,
-    TileFocus, TileKey, Widget,
+    Screen, ScrollAction, Select, Shortcut, ShortcutFocus, ShortcutRoute, StandardCommand,
+    TextEdit, TileFocus, TileKey, Widget,
 };
 use ratatui::{layout::Rect, Frame};
 
