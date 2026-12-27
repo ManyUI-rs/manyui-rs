@@ -58,8 +58,8 @@ pub use menu::{
     shortcut_hint, MenuEntry, MenuSection, MenuTitle,
 };
 pub use on_screen::{
-    is_bidi_control, qr_half_block, qr_half_block_size, Exposed, OnScreen, OnScreenError,
-    PrivateView, QR_QUIET_ZONE,
+    is_bidi_control, is_public_text, qr_half_block, qr_half_block_size, Exposed, OnScreen,
+    OnScreenError, PrivateView, QR_QUIET_ZONE,
 };
 pub use untrusted::{
     escape_controls, escape_untrusted, is_escaped_control, is_escaped_in_untrusted, whole_escapes,
