@@ -15,6 +15,8 @@
 //! chosen (IA-23); choosing one gives a [`crate::CommandIntent`] with the
 //! entry's command and target, checked by
 //! [`Document::check_command_intent`] (CM-02).
+use crate::command::{bare, commandable};
+use crate::intent::holds_item;
 use crate::{
     CommandName, CommandTarget, Document, Labels, Shortcut, ShortcutKey, StandardCommand, Widget,
 };
@@ -72,20 +74,28 @@ impl MenuEntry {
     /// label in `labels` (SC-11).
     pub fn text<'a>(&'a self, labels: &Labels<'a>) -> &'a str {
         match &self.command {
-            CommandName::Standard(command) => labels.standard(*command).unwrap_or_default(),
+            CommandName::Standard(command) => {
+                let label = labels.standard(*command);
+                // Only Copy, Cut and Paste are entries, and each has a label.
+                debug_assert!(label.is_some(), "no row entry for {command:?}");
+                label.unwrap_or_default()
+            }
             CommandName::Host(_) => self.label.as_str(),
         }
     }
 
-    /// The hint drawn beside the entry (MUI-068 MK-19, MUI-061 IA-16), as
-    /// [`shortcut_hint`] writes it with `labels`: that of the first of its
-    /// keys that acts on the renderer's screen, `acts` saying which do.
-    /// Its keys are the host's ([`Self::shortcut`]), then, for a standard
-    /// command, the renderer's own, `standard_key` giving it by platform
-    /// (SC-05). `None` when none acts: a key the renderer does not receive
-    /// has no hint (MK-12), and the entry stays reachable from the menu.
+    /// The hint drawn beside the entry on `document` (MUI-068 MK-19,
+    /// MUI-061 IA-16), as [`shortcut_hint`] writes it with `labels`: that
+    /// of the first of its keys that acts there. Its keys are the host's
+    /// ([`Self::shortcut`]), then, for a standard command, the renderer's
+    /// own, `standard_key` giving it by platform (SC-05). A key acts when
+    /// [`bare_shortcut_refused`] does not refuse it on `document`, checked
+    /// here, and `acts` says that the renderer receives it (MK-12): `acts`
+    /// is the platform's part only. `None` when none acts: the entry stays
+    /// reachable from the menu.
     pub fn hint(
         &self,
+        document: &Document,
         labels: &Labels<'_>,
         standard_key: impl Fn(StandardCommand) -> Option<Shortcut>,
         acts: impl Fn(&Shortcut) -> bool,
@@ -97,6 +107,7 @@ impl MenuEntry {
         self.shortcut
             .into_iter()
             .chain(renderer)
+            .filter(|shortcut| !bare_shortcut_refused(document, shortcut))
             .find(&acts)
             .and_then(|shortcut| shortcut_hint(&shortcut, labels))
     }
@@ -111,10 +122,17 @@ impl MenuEntry {
 /// (SC-11).
 ///
 /// None on a screen where no command acts, one holding a secret entry or a
-/// slot (MK-05a, MK-06), and none for an item without an applicable
-/// command, which opens no menu (CM-06).
+/// slot (MK-05a, MK-06); none for an item that the tree, table or tiles
+/// `widget` of the body does not hold, so that a stale focus opens no menu;
+/// and none for an item without an applicable command, which opens no menu
+/// (CM-06).
 pub fn menu_entries(document: &Document, widget: &str, item: &str) -> Vec<MenuEntry> {
-    if !commands_act(document) {
+    let held = document
+        .entries()
+        .into_iter()
+        .find(|entry| commandable(entry.widget) && entry.widget.id() == widget)
+        .is_some_and(|entry| holds_item(entry.widget, item));
+    if !held || !commands_act(document) {
         return Vec::new();
     }
     let mut entries = Vec::new();
@@ -279,21 +297,49 @@ pub fn shortcut_hint(shortcut: &Shortcut, labels: &Labels<'_>) -> Option<String>
     Some(hint)
 }
 
+/// Whether the shortcut `shortcut` is refused on `document` whatever the
+/// renderer (MUI-061 IA-13, condition 3, IA-16): a letter or digit alone,
+/// or with Shift, without Primary or Alt, on a screen holding text marked
+/// literal (UT-13), a widget or a column, or untrusted (MUI-043), a widget
+/// or a column, in the body or the footer, where what a person types may
+/// be read off the screen. Such a key gives nothing there and its hint is
+/// not shown ([`MenuEntry::hint`] checks it); the command stays reachable
+/// from the menu. The other part of the condition, never on a destructive
+/// command, is [`Document::with_item_commands`]'s refusal
+/// ([`crate::ShortcutProblem::BareDestructive`]).
+pub fn bare_shortcut_refused(document: &Document, shortcut: &Shortcut) -> bool {
+    let marked = !document.literals().is_empty()
+        || !document.literal_columns().is_empty()
+        || !document.untrusted_columns().is_empty()
+        || holds(document, |widget| {
+            matches!(widget, Widget::Untrusted { .. })
+        });
+    bare(shortcut) && marked
+}
+
 /// Whether commands may act on `document` (MUI-068 MK-06): never on a
 /// screen holding a secret entry, nor on a private view's, which holds a
 /// slot, whatever it declares. The core already refuses commands on both
 /// (MK-04, MK-05a); this is defence in depth.
 fn commands_act(document: &Document) -> bool {
+    let slot = holds(document, |widget| matches!(widget, Widget::Slot { .. }));
+    !slot && !document.has_secret_entry()
+}
+
+/// Whether the body or the footer of `document` holds a widget for which
+/// `test` is true, at any depth.
+fn holds(document: &Document, test: impl Fn(&Widget) -> bool) -> bool {
     let mut pending: Vec<&Widget> = vec![document.root()];
     pending.extend(document.footer());
     while let Some(widget) = pending.pop() {
-        match widget {
-            Widget::Slot { .. } => return false,
-            Widget::Group { children, .. } => pending.extend(children),
-            _ => {}
+        if test(widget) {
+            return true;
+        }
+        if let Widget::Group { children, .. } = widget {
+            pending.extend(children);
         }
     }
-    !document.has_secret_entry()
+    false
 }
 
 #[cfg(test)]

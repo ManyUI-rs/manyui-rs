@@ -286,7 +286,7 @@ fn texts_and_hints() {
     let hints = |acts: &dyn Fn(&Shortcut) -> bool| -> Vec<String> {
         entries
             .iter()
-            .map(|entry| entry.hint(&english, desktop, acts))
+            .map(|entry| entry.hint(&document, &english, desktop, acts))
             .map(|hint| hint.unwrap_or_else(|| "-".into()))
             .collect()
     };
@@ -299,7 +299,150 @@ fn texts_and_hints() {
     assert_eq!(hints(&|_| false), ["-", "-", "-", "-", "-"]);
     // A host command never takes a platform's key.
     let everything = |_: StandardCommand| Some(ctrl('x'));
-    assert_eq!(entries[3].hint(&english, everything, |_| true), None);
+    let open = entries[3].hint(&document, &english, everything, |_| true);
+    assert_eq!(open, None);
+}
+
+/// MUI-061 IA-13, condition 3, IA-16: a letter or digit alone, or with
+/// Shift, is refused on a screen holding literal or untrusted text, and
+/// only there; a key with Primary or Alt, a function key, Delete and
+/// Insert never are.
+#[test]
+fn bare_keys_are_refused_on_literal_or_untrusted_text() {
+    let letter = |letter| key(ShortcutKey::Letter(letter));
+    let (o, digit) = (letter('o'), key(ShortcutKey::Digit(3)));
+    let bare_keys = [o, o.with_shift(), digit, digit.with_shift()];
+    let modified = [
+        ctrl('o'),
+        o.with_alt(),
+        o.with_alt().with_shift(),
+        digit.with_alt(),
+        key(ShortcutKey::F(2)),
+        key(ShortcutKey::Delete),
+        key(ShortcutKey::Insert).with_shift(),
+    ];
+    let untrusted = Widget::Untrusted {
+        id: "log".into(),
+        label: "Log".into(),
+        lines: vec!["line".into()],
+    };
+    let plain = screen(None, Vec::new());
+    let marked = [
+        screen(None, Vec::new()).with_literal("files").unwrap(),
+        screen(None, Vec::new()).with_literal("map").unwrap(),
+        screen(None, Vec::new())
+            .with_literal_column("files", 0)
+            .unwrap(),
+        screen(None, Vec::new())
+            .with_untrusted_column("files", 0)
+            .unwrap(),
+        screen(None, vec![untrusted]),
+    ];
+    for shortcut in bare_keys.iter().chain(&modified) {
+        assert!(!bare_shortcut_refused(&plain, shortcut), "{shortcut:?}");
+    }
+    for document in &marked {
+        for shortcut in &bare_keys {
+            assert!(bare_shortcut_refused(document, shortcut), "{shortcut:?}");
+        }
+        for shortcut in &modified {
+            assert!(!bare_shortcut_refused(document, shortcut), "{shortcut:?}");
+        }
+    }
+}
+
+/// MUI-068 IA-16: an entry never shows the hint of a key that the core
+/// refuses on the screen, whatever the renderer says it receives.
+#[test]
+fn a_hint_is_never_that_of_a_refused_key() {
+    let english = Labels::english();
+    let open = ItemCommand {
+        shortcut: Some(key(ShortcutKey::Letter('o'))),
+        ..ItemCommand::new("open", "Open")
+    };
+    let with_open = |document: Document| {
+        document
+            .with_item_commands("files", vec![open.clone()])
+            .unwrap()
+    };
+    let none = |_: StandardCommand| None;
+    let plain = with_open(screen(None, Vec::new()));
+    let entries = menu_entries(&plain, "files", "a1");
+    let hint = entries[0].hint(&plain, &english, none, |_| true);
+    assert_eq!(hint.as_deref(), Some("o"));
+    let literal = with_open(screen(None, Vec::new()).with_literal("files").unwrap());
+    let entries = menu_entries(&literal, "files", "a1");
+    assert_eq!(entries[0].hint(&literal, &english, none, |_| true), None);
+    // The next key that acts is shown instead: the platform's.
+    let paste = |_: StandardCommand| Some(ctrl('v'));
+    let p = Some(key(ShortcutKey::Letter('p')));
+    let declared = literal
+        .with_standard_commands("files", vec![standard(StandardCommand::Paste, true, p)])
+        .unwrap();
+    let entries = menu_entries(&declared, "files", "a1");
+    let hint = entries[0].hint(&declared, &english, paste, |_| true);
+    assert_eq!(hint.as_deref(), Some("Ctrl+V"));
+}
+
+/// MUI-068 CM-06: an item that the widget does not hold, such as a stale
+/// focus, opens no menu, as it has no title.
+#[test]
+fn an_item_the_widget_does_not_hold_has_no_entry() {
+    let document = declared(screen(None, Vec::new()))
+        .with_standard_commands("map", vec![standard(StandardCommand::Copy, true, None)])
+        .unwrap();
+    assert!(!menu_entries(&document, "files", "a1").is_empty());
+    assert!(!menu_entries(&document, "map", "a1").is_empty());
+    let stale = [
+        ("files", "z9"),
+        ("map", "b7"),
+        ("nothing", "a1"),
+        ("files", ""),
+    ];
+    for (widget, item) in stale {
+        let entries = menu_entries(&document, widget, item);
+        assert!(entries.is_empty(), "{widget} {item}");
+        let title = menu_title(&document, widget, item);
+        assert_eq!(title, None, "{widget} {item}");
+    }
+}
+
+/// MUI-068 SC-11: the English labels name Copy, Cut and Paste, so that no
+/// standard entry is drawn empty, and only them.
+#[test]
+fn the_standard_entries_have_labels() {
+    let english = Labels::english();
+    for text in [english.copy, english.cut, english.paste] {
+        assert!(!text.is_empty());
+    }
+    for command in [
+        StandardCommand::Copy,
+        StandardCommand::Cut,
+        StandardCommand::Paste,
+    ] {
+        let label = english.standard(command);
+        assert!(label.is_some_and(|label| !label.is_empty()), "{command:?}");
+    }
+    for command in [
+        StandardCommand::SelectAll,
+        StandardCommand::Undo,
+        StandardCommand::Back,
+        StandardCommand::Forward,
+    ] {
+        assert_eq!(english.standard(command), None, "{command:?}");
+    }
+    let document = declared(screen(None, Vec::new()))
+        .with_standard_commands(
+            "map",
+            vec![
+                standard(StandardCommand::Copy, true, None),
+                standard(StandardCommand::Cut, true, None),
+            ],
+        )
+        .unwrap();
+    let entries = menu_entries(&document, "map", "a1");
+    let texts: Vec<&str> = entries.iter().map(|entry| entry.text(&english)).collect();
+    assert_eq!(texts, ["Copy", "Cut"]);
 }
 
 /// MUI-068 CM-04: the title is the row's first cell or the tile's label,
