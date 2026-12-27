@@ -86,8 +86,10 @@ pub enum DocumentKey {
     /// Move the focus to the next layout region that has a focus zone, in
     /// document order, the footer last, wrapping around (MUI-070 LR-18),
     /// as `DocumentController::decode_key` gives F6 on a screen with
-    /// regions. A focus move only: it activates nothing (LR-22). Nothing
-    /// on a screen without regions.
+    /// regions. A focus move only: it activates nothing (LR-22). A region
+    /// with no focus zone that the region bar names, one at a time, is
+    /// shown read-only, with no focus anywhere (LR-18). Nothing on a
+    /// screen without regions.
     NextRegion,
     /// The previous region (LR-18), as `DocumentController::decode_key`
     /// gives Shift+F6 where the terminal reports it, and F16 on the Linux
@@ -234,6 +236,11 @@ pub struct DocumentController {
     /// yet: until one does, only moves between regions and zones, Cancel
     /// and Interrupt do anything (LR-20).
     unrevealed: bool,
+    /// The region shown read-only, by group ID: one with no focus zone that
+    /// F6 reached in the region bar, one at a time (MUI-070 LR-18). While
+    /// it is shown, no zone has the focus and only scroll keys, F6, Tab,
+    /// Cancel and Interrupt do anything.
+    viewing: Option<String>,
     /// The terminal is the Linux virtual console: F16, which its default
     /// keymap sends for Shift+F6, moves to the previous region (LR-18b).
     linux_console: bool,
@@ -492,6 +499,7 @@ impl DocumentController {
             scrolled: None,
             arrangement: None,
             unrevealed: false,
+            viewing: None,
             linux_console: false,
         }
     }
@@ -617,6 +625,29 @@ impl DocumentController {
             self.drawn = false;
             self.drawn_item = None;
             self.follow_menu(document);
+            self.follow_view(document);
+        }
+    }
+
+    /// The region shown read-only on a new revision (MUI-070 LR-18): still
+    /// shown while the revision holds it, else the focus goes back to
+    /// `Main`, to the zone that last had it there, else its first.
+    fn follow_view(&mut self, document: &Document) {
+        if self.viewing.is_none() || self.viewing_index(document).is_some() {
+            return;
+        }
+        self.viewing = None;
+        let regions = regions::ordered(document);
+        let Some(main) = regions
+            .iter()
+            .position(|region| region.role == RegionRole::Main)
+        else {
+            return;
+        };
+        let stops = self.region_stops(document, &regions, main);
+        if let Some(stop) = self.stop_to_enter(main, &stops) {
+            self.enter(document, &regions, main, stop);
+            self.unrevealed = true;
         }
     }
 
@@ -710,6 +741,7 @@ impl DocumentController {
             // It may be in a region the frame does not show: shown first
             // (MUI-070 LR-20).
             self.unrevealed = self.has_regions();
+            self.viewing = None;
         }
         Ok(())
     }
@@ -776,7 +808,10 @@ impl DocumentController {
         }
         // An entry this document no longer holds enabled is drawn unfocused.
         let shown = enabled_entries(document);
+        let viewing = self.viewing_index(document);
         let focus = match (self.focused_item(), self.focused_entry()) {
+            // A region shown read-only: no focus anywhere (MUI-070 LR-18).
+            _ if viewing.is_some() => None,
             (Some((widget, item)), _) => Some(Focus::Item { widget, item }),
             (None, Some(entry)) if shown.iter().any(|id| id == entry) => Some(Focus::Entry(entry)),
             _ => self.focused_choice().map(Focus::Choice),
@@ -791,6 +826,7 @@ impl DocumentController {
         let state = RegionState {
             previous,
             offsets: (!self.offsets.is_empty()).then_some(self.offsets.as_slice()),
+            shown: viewing,
         };
         let rendered = render_document_paged_hints(
             frame,
@@ -1081,6 +1117,11 @@ impl DocumentController {
         );
         if self.unrevealed && !moves {
             return Ok(Outcome::Continue);
+        }
+        // A region shown read-only: F6, Tab, scrolling, Cancel and
+        // Interrupt only (MUI-070 LR-18).
+        if let Some(shown) = self.viewing_index(document) {
+            return Ok(self.viewing_key(document, shown, key));
         }
         if matches!(key, DocumentKey::NextRegion | DocumentKey::PreviousRegion) {
             self.next_region(document, key == DocumentKey::NextRegion);
@@ -1578,10 +1619,13 @@ impl DocumentController {
     /// F6 and Shift+F6 (MUI-070 LR-18, LR-19, LR-22): the focus to the next
     /// region, or the previous one, that has a focus zone, in document
     /// order, the footer last, wrapping around; in that region, to the zone
-    /// that last had the focus there, else its first. Nothing on a screen
-    /// without regions, or when no other region has a zone. A focus move
-    /// only: the next frame shows the region before a key acts in it
-    /// (LR-20).
+    /// that last had the focus there, else its first. A region with no
+    /// focus zone is skipped where it is drawn; where the last frame
+    /// collapsed it into the region bar, one at a time, it is shown
+    /// read-only, with no focus anywhere, so that every region the bar
+    /// names can be reached (LR-12, LR-21a). Nothing on a screen without
+    /// regions, or when no other region can be reached. A focus move only:
+    /// the next frame shows the region before a key acts in it (LR-20).
     fn next_region(&mut self, document: &Document, forward: bool) {
         let regions = regions::ordered(document);
         if regions.is_empty() || !self.has_regions() {
@@ -1592,8 +1636,17 @@ impl DocumentController {
             .iter()
             .position(|region| region.role == RegionRole::Main)
             .unwrap_or(0);
-        let current = self.focus_region(document, &regions);
-        let from = current.unwrap_or(main);
+        let viewing = self.viewing_index(document);
+        let current = match viewing {
+            Some(_) => None,
+            None => self.focus_region(document, &regions),
+        };
+        let from = viewing.or(current).unwrap_or(main);
+        // The regions the region bar names, as the last frame drew it.
+        let collapsed = match &self.arrangement {
+            Some((Arrangement::Arranged(plan), _, _)) => plan.collapsed.clone(),
+            _ => Vec::new(),
+        };
         for step in 1..count {
             let region = if forward {
                 (from + step) % count
@@ -1601,25 +1654,100 @@ impl DocumentController {
                 (from + count - step) % count
             };
             let stops = self.region_stops(document, &regions, region);
-            let Some(&first) = stops.first() else {
+            let stop = self.stop_to_enter(region, &stops);
+            if stop.is_none() && !collapsed.contains(&region) {
                 continue;
-            };
-            let stop = match self.memory.get(region) {
-                Some(Some(Remembered::Zone(zone))) if stops.contains(&Stop::Zone(*zone)) => {
-                    Stop::Zone(*zone)
-                }
-                Some(Some(Remembered::Choice(_))) if stops.contains(&Stop::Choices) => {
-                    Stop::Choices
-                }
-                _ => first,
-            };
+            }
             if let Some(current) = current {
                 self.remember(current);
             }
-            self.enter(document, &regions, region, stop);
+            match stop {
+                Some(stop) => {
+                    self.viewing = None;
+                    self.enter(document, &regions, region, stop);
+                }
+                None => {
+                    // Read-only: no zone and no choice has the focus.
+                    self.zone = None;
+                    self.navigation.focused = None;
+                    self.viewing = Some(regions[region].id.to_owned());
+                }
+            }
             self.unrevealed = true;
             return;
         }
+    }
+
+    /// The stop to focus on entering the region `region`, whose stops are
+    /// `stops`: the zone that last had the focus there (LR-19), else its
+    /// first; `None` without stops.
+    fn stop_to_enter(&self, region: usize, stops: &[Stop]) -> Option<Stop> {
+        let first = *stops.first()?;
+        Some(match self.memory.get(region) {
+            Some(Some(Remembered::Zone(zone))) if stops.contains(&Stop::Zone(*zone)) => {
+                Stop::Zone(*zone)
+            }
+            Some(Some(Remembered::Choice(_))) if stops.contains(&Stop::Choices) => Stop::Choices,
+            _ => first,
+        })
+    }
+
+    /// The index in [`regions::ordered`] of the region shown read-only.
+    fn viewing_index(&self, document: &Document) -> Option<usize> {
+        let id = self.viewing.as_deref()?;
+        regions::ordered(document)
+            .iter()
+            .position(|region| region.id == id)
+    }
+
+    /// A key while the region `shown` is shown read-only (MUI-070 LR-18):
+    /// F6 and Shift+F6 move on; Tab and Shift+Tab go to the next, or
+    /// previous, focus zone in another region, which the next frame shows
+    /// before a key acts there (LR-20); the scroll keys scroll the region;
+    /// Cancel and Interrupt keep their meaning. Every other key, Enter
+    /// included, acts on nothing: no zone has the focus.
+    fn viewing_key(&mut self, document: &Document, shown: usize, key: DocumentKey) -> Outcome {
+        match key {
+            DocumentKey::NextRegion | DocumentKey::PreviousRegion => {
+                self.next_region(document, key == DocumentKey::NextRegion)
+            }
+            DocumentKey::NextZone | DocumentKey::PreviousZone => {
+                let forward = key == DocumentKey::NextZone;
+                let regions = regions::ordered(document);
+                let count = regions.len() + 1;
+                for step in 1..count {
+                    let region = if forward {
+                        (shown + step) % count
+                    } else {
+                        (shown + count - step) % count
+                    };
+                    let stops = self.region_stops(document, &regions, region);
+                    let stop = if forward { stops.first() } else { stops.last() };
+                    if let Some(&stop) = stop {
+                        self.viewing = None;
+                        self.enter(document, &regions, region, stop);
+                        self.unrevealed = true;
+                        break;
+                    }
+                }
+            }
+            DocumentKey::Previous | DocumentKey::LineUp => {
+                self.scroll_to(|o, _| o.saturating_sub(1))
+            }
+            DocumentKey::Next | DocumentKey::LineDown => self.scroll_to(|o, _| o.saturating_add(1)),
+            DocumentKey::PageUp => {
+                self.scroll_to(|o, page| o.saturating_sub(page.visible_content_rows.max(1)))
+            }
+            DocumentKey::PageDown => {
+                self.scroll_to(|o, page| o.saturating_add(page.visible_content_rows.max(1)))
+            }
+            DocumentKey::Top => self.scroll_to(|_, _| 0),
+            DocumentKey::Bottom => self.scroll_to(|_, page| page.max_offset),
+            DocumentKey::Cancel => return Outcome::Cancel,
+            DocumentKey::Interrupt => return Outcome::Interrupt,
+            _ => {}
+        }
+        Outcome::Continue
     }
 
     /// Tab and Shift+Tab on a screen with regions (MUI-070 LR-23): through

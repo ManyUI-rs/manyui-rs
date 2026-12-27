@@ -67,6 +67,8 @@
 //! region, Shift+F6 where the terminal reports it, and F16 on the Linux
 //! console ([`DocumentController::set_linux_console`]), to the previous
 //! one ([`DocumentKey::PreviousRegion`]); Tab goes through every region.
+//! One at a time, F6 also shows a region without a focus zone that the
+//! bar names, such as a text preview, read-only, with no focus anywhere.
 //! A key acts in a region only once a frame has shown it there. A split
 //! hint's `cells` gives a sidebar's width, clamped; splits are not resized
 //! in the TUI. A screen without regions draws as before.

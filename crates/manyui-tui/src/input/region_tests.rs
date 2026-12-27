@@ -265,20 +265,34 @@ fn one_region_is_drawn_at_a_time_from_80_columns() {
     assert_eq!(text.matches("Places").count(), 1, "{text}");
     assert_eq!(text.matches("home").count(), 1, "{text}");
     assert!(!text.contains("4 KiB"), "{text}");
-    // F6 skips the preview and the footer, which hold no focus zone, to
-    // the path bar, drawn above `Main`.
+    // F6 shows the preview, which holds no focus zone, read-only, since
+    // the bar names it (LR-12, LR-18): nothing has the focus.
     assert_eq!(
         c.handle(&doc, DocumentKey::NextRegion),
         Ok(Outcome::Continue)
     );
+    assert_eq!(c.focused_item(), None);
+    assert_eq!(c.focused_entry(), None);
+    assert_eq!(c.focused_choice(), None);
+    let (drawn, buffer) = frame(&mut c, &doc);
+    assert!(drawn.is_ok(), "{drawn:?}");
+    assert_eq!(inside(&buffer, 1), "Location");
+    assert_eq!(inside(&buffer, 3), "[Preview]");
+    assert_eq!(reversed(&buffer, 3), "[Preview]");
+    assert_eq!(inside(&buffer, 4), "a1: 4 KiB");
+    assert_eq!(inside(&buffer, 21), "F6 Places | Files");
+    assert_eq!(inside(&buffer, 22), "2 files");
+    // F6 again skips the footer, which holds no focus zone and is drawn,
+    // to the path bar, drawn above the region shown (LR-16).
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
     assert_eq!(c.focused_entry(), Some("path"));
     let (drawn, buffer) = frame(&mut c, &doc);
     assert!(drawn.is_ok(), "{drawn:?}");
     assert_eq!(inside(&buffer, 1), "[Location]");
     assert_eq!(reversed(&buffer, 1), "[Location]");
-    assert_eq!(inside(&buffer, 3), "Files");
+    assert_eq!(inside(&buffer, 3), "Preview");
     assert_eq!(reversed(&buffer, 3), "");
-    assert_eq!(inside(&buffer, 21), "F6 Places | Preview");
+    assert_eq!(inside(&buffer, 21), "F6 Places | Files");
     // F6 again: the places, in full width; `Main` is named in the bar.
     c.handle(&doc, DocumentKey::NextRegion).unwrap();
     assert_eq!(c.focused_item(), Some(("place-list", "home")));
@@ -304,8 +318,10 @@ fn a_region_is_shown_before_a_key_acts_in_it() {
     let doc = marked();
     let mut c = DocumentController::new(&doc);
     frame(&mut c, &doc).0.unwrap();
-    c.handle(&doc, DocumentKey::NextRegion).unwrap();
-    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    // The preview, read-only, the path bar, then the places.
+    for _ in 0..3 {
+        c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    }
     assert_eq!(c.focused_item(), Some(("place-list", "home")));
     // Not drawn yet: Enter gives nothing, the focus stays.
     assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
@@ -657,9 +673,11 @@ fn a_region_label_is_prepared_as_host_text() {
     assert!(bar.starts_with("F6 Pla"), "{bar}");
     assert!(bar.ends_with(" | Preview"), "{bar}");
     assert!(bar.contains("<U+0007>"), "{bar}");
-    // Its title, once F6 reaches it.
-    c.handle(&doc, DocumentKey::NextRegion).unwrap();
-    frame(&mut c, &doc).0.unwrap();
+    // Its title, once F6 reaches it, after the preview and the path bar.
+    for _ in 0..2 {
+        c.handle(&doc, DocumentKey::NextRegion).unwrap();
+        frame(&mut c, &doc).0.unwrap();
+    }
     c.handle(&doc, DocumentKey::NextRegion).unwrap();
     assert_eq!(c.focused_item(), Some(("place-list", "home")));
     let (drawn, buffer) = frame(&mut c, &doc);
@@ -668,4 +686,161 @@ fn a_region_label_is_prepared_as_host_text() {
     assert!(title.starts_with("[Pla") && title.ends_with(']'), "{title}");
     assert!(title.contains("<U+0007>"), "{title}");
     assert!(!shown(&buffer).contains(['\u{202E}', '\u{7}']));
+}
+
+/// LR-18, LR-12: one at a time, F6 cycles through every region the region
+/// bar names, the preview shown read-only, the footer last and skipped as
+/// it holds no zone; Shift+F6 goes back. Side by side, the preview is
+/// drawn, and F6 skips it.
+#[test]
+fn f6_reaches_every_region_the_bar_names() {
+    let doc = marked();
+    let mut c = DocumentController::new(&doc);
+    let press = |c: &mut DocumentController, key: DocumentKey| {
+        c.handle(&doc, key).unwrap();
+        let (drawn, buffer) = frame(c, &doc);
+        assert!(drawn.is_ok(), "{drawn:?}");
+        buffer
+    };
+    frame(&mut c, &doc).0.unwrap();
+    let buffer = press(&mut c, DocumentKey::NextRegion);
+    assert_eq!(inside(&buffer, 3), "[Preview]");
+    press(&mut c, DocumentKey::NextRegion);
+    assert_eq!(c.focused_entry(), Some("path"));
+    let buffer = press(&mut c, DocumentKey::NextRegion);
+    assert_eq!(c.focused_item(), Some(("place-list", "home")));
+    assert_eq!(inside(&buffer, 3), "[Places]");
+    let buffer = press(&mut c, DocumentKey::NextRegion);
+    assert_eq!(c.focused_item(), Some(("file-list", "a1")));
+    assert_eq!(inside(&buffer, 3), "[Files]");
+    let buffer = press(&mut c, DocumentKey::NextRegion);
+    assert_eq!(inside(&buffer, 3), "[Preview]");
+    assert_eq!(c.focused_item(), None);
+    // Shift+F6 back to `Main`, on the row it had (LR-19).
+    let buffer = press(&mut c, DocumentKey::PreviousRegion);
+    assert_eq!(c.focused_item(), Some(("file-list", "a1")));
+    assert_eq!(inside(&buffer, 3), "[Files]");
+    assert_eq!(inside(&buffer, 21), "F6 Places | Preview");
+    // Side by side, the preview is drawn: F6 goes from `Main` past it and
+    // the footer to the path bar.
+    let mut c = DocumentController::new(&doc);
+    frame_at(&mut c, &doc, 120, 40).0.unwrap();
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    assert_eq!(c.focused_entry(), Some("path"));
+}
+
+/// LR-18, LR-20: while a region is shown read-only, nothing has the focus:
+/// Enter and the other keys reach no choice of `Main`, which the frame
+/// does not draw. Tab and Shift+Tab go to the next, or previous, focus
+/// zone in another region, which a frame shows before a key acts there.
+#[test]
+fn a_region_shown_read_only_has_no_focus() {
+    let root = group(
+        "root",
+        "",
+        vec![
+            group("bar", "Location", vec![choice("up")]),
+            group("places", "Places", vec![table("place-list", &["home"])]),
+            group("files", "Files", vec![choice("open"), choice("delete")]),
+            group(
+                "preview",
+                "Preview",
+                vec![Widget::Text {
+                    id: "details".into(),
+                    text: "open: 4 KiB".into(),
+                }],
+            ),
+        ],
+    );
+    let doc = Document::new("browser".into(), "Home".into(), root)
+        .unwrap()
+        .with_regions(&ROLES)
+        .unwrap();
+    let mut c = DocumentController::new(&doc);
+    assert_eq!(c.focused_choice(), Some("open"));
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    assert_eq!(c.focused_choice(), None);
+    let (drawn, buffer) = frame(&mut c, &doc);
+    assert!(drawn.is_ok(), "{drawn:?}");
+    let text = shown(&buffer);
+    assert!(
+        text.contains("[Preview]") && text.contains("open: 4 KiB"),
+        "{text}"
+    );
+    assert!(!text.contains("OPEN"), "{text}");
+    for key in [
+        DocumentKey::Activate,
+        DocumentKey::Next,
+        DocumentKey::Previous,
+        DocumentKey::Bottom,
+        DocumentKey::PageDown,
+        DocumentKey::Top,
+        DocumentKey::Activate,
+    ] {
+        assert_eq!(c.handle(&doc, key), Ok(Outcome::Continue));
+        assert_eq!(c.focused_choice(), None);
+        frame(&mut c, &doc).0.unwrap();
+    }
+    // Tab: the path bar's choice, after the footer, which has no zone.
+    // Enter waits for a frame (LR-20), then acts.
+    c.handle(&doc, DocumentKey::NextZone).unwrap();
+    assert_eq!(c.focused_choice(), Some("up"));
+    assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
+    frame(&mut c, &doc).0.unwrap();
+    match c.handle(&doc, DocumentKey::Activate) {
+        Ok(Outcome::Select(select)) => assert_eq!(select.choice_id, "up"),
+        other => panic!("{other:?}"),
+    }
+    // Shift+F6 to `Main`, F6 to the preview again, then Shift+Tab:
+    // `Main`'s choices, shown by the next frame before Enter acts.
+    c.handle(&doc, DocumentKey::PreviousRegion).unwrap();
+    assert_eq!(c.focused_choice(), Some("open"));
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    assert_eq!(c.focused_choice(), None);
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::PreviousZone).unwrap();
+    assert_eq!(c.focused_choice(), Some("open"));
+    assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
+    let (_, buffer) = frame(&mut c, &doc);
+    assert_eq!(inside(&buffer, 3), "[Files]");
+    match c.handle(&doc, DocumentKey::Activate) {
+        Ok(Outcome::Select(select)) => assert_eq!(select.choice_id, "open"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// LR-18: a new revision that still holds the region shown read-only
+/// keeps it shown; one that no longer has it gives the focus back to
+/// `Main`.
+#[test]
+fn a_region_shown_read_only_follows_revisions() {
+    let doc = marked().with_revision(1);
+    let mut c = DocumentController::new(&doc);
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    frame(&mut c, &doc).0.unwrap();
+    let next = marked().with_revision(2);
+    let (_, buffer) = frame(&mut c, &next);
+    assert_eq!(inside(&buffer, 3), "[Preview]");
+    assert_eq!(c.focused_item(), None);
+    // Without the preview.
+    let root = group(
+        "root",
+        "",
+        vec![
+            group("bar", "Location", vec![entry("path")]),
+            group("places", "Places", vec![table("place-list", &["home"])]),
+            group("files", "Files", vec![table("file-list", &["a1", "b7"])]),
+        ],
+    );
+    let without = Document::new("browser".into(), "Home".into(), root)
+        .unwrap()
+        .with_regions(&ROLES[..3])
+        .unwrap()
+        .with_revision(3);
+    let (_, buffer) = frame(&mut c, &without);
+    assert_eq!(c.focused_item(), Some(("file-list", "a1")));
+    assert_eq!(inside(&buffer, 3), "[Files]");
 }

@@ -301,6 +301,9 @@ pub(crate) struct Drawn {
 pub(crate) struct RegionState<'a> {
     pub previous: Option<&'a Arrangement>,
     pub offsets: Option<&'a [usize]>,
+    /// The region shown read-only, with no focus (LR-18): drawn as the
+    /// focus's region is, its title marked (LR-25).
+    pub shown: Option<usize>,
 }
 
 /// [`render_document_paged_focus`] with the hints of the shortcuts `input`
@@ -452,7 +455,10 @@ fn draw_layout(
         return Err(RenderError::ContentDoesNotFit);
     }
     let ordered = regions::ordered(document);
-    let place = regions::focus_place(document, &ordered, focus);
+    let place = match state.shown {
+        Some(index) if index < ordered.len() => Place::Region(index),
+        _ => regions::focus_place(document, &ordered, focus),
+    };
     // In a page, the regions are arranged by width (MUI-070 §4): kept as
     // the last frame had them while it shows the focus (LR-16). A frame
     // that cannot draw the arrangement draws them stacked (LR-14).
@@ -865,7 +871,7 @@ fn draw_arranged(
     // height, and never while it holds the focus or what LR-13 keeps.
     let toolbar_height = toolbar.lines.len() + usize::from(toolbar.focused_line.is_some());
     if let Some(index) = plan.toolbar {
-        let kept = toolbar_focus.is_some() || regions::pinned(document, ordered[index].group);
+        let kept = place == Place::Region(index) || regions::pinned(document, ordered[index].group);
         if 3 * toolbar_height > height && !kept {
             plan.toolbar = None;
             plan.collapsed.push(index);

@@ -365,6 +365,37 @@ fn last_row(count: usize, window: Option<manyui_core::Window>) -> u64 {
     }
 }
 
+/// The choice `number` names on `document` printed numbered with `options`
+/// (MUI-031, MUI-070 LR-37), by ID: on a screen with regions, a choice of
+/// the active region only, counted from 1 in document order, disabled ones
+/// included; without regions, of the whole screen, as printed. `None` for
+/// 0, for the entry that lists the regions ([`regions_entry`]) and for a
+/// number that names no choice, such as one of `Main`'s while a region
+/// without items is active. Rows are not choices: a tree's or table's row
+/// is named by its position. The front end checks the choice it gets, as
+/// it checks any.
+pub fn numbered_choice<'d>(
+    document: &'d Document,
+    options: &LineOptions<'_>,
+    number: u64,
+) -> Option<&'d str> {
+    if number == 0 || regions_entry(document, options) == Some(number) {
+        return None;
+    }
+    let scope = match active_region(document, options) {
+        Some(active) => {
+            region_groups(document)
+                .into_iter()
+                .find(|(_, id, _, _)| *id == active)?
+                .0
+        }
+        None => document.root(),
+    };
+    let (choices, _) = items(scope);
+    let index = usize::try_from(number - 1).ok()?;
+    choices.get(index).map(|choice| choice.id())
+}
+
 /// The region `number` names in the list of regions of `document`
 /// ([`render_region_list`]), by its group ID: the front end prints the
 /// screen again with it as [`LineOptions::active_region`] (MUI-070 LR-37).
@@ -3244,5 +3275,81 @@ mod region_tests {
         assert_eq!(lines[0], "Regions");
         assert!(lines[1].starts_with("  1) Pla"), "{list:?}");
         assert_eq!(&lines[2..], ["> 2) Files", "  0) Back"]);
+    }
+
+    /// MUI-070 LR-18, LR-37: a region without items may be the active one,
+    /// as the TUI shows it read-only: its text is printed unnumbered, no
+    /// number reaches `Main`'s choices, and the entry that lists the
+    /// regions is 1.
+    #[test]
+    fn a_region_without_items_numbers_nothing_but_the_regions_entry() {
+        let choice = |id: &str, label: &str| {
+            Widget::Choice(Choice {
+                id: id.into(),
+                label: label.into(),
+                enabled: true,
+            })
+        };
+        let places = group(
+            "places",
+            "Places",
+            vec![table("place-list", &["home"], None)],
+        );
+        let files = group(
+            "files",
+            "Files",
+            vec![choice("open", "Open"), choice("delete", "Delete")],
+        );
+        let preview = group(
+            "preview",
+            "Preview",
+            vec![Widget::Text {
+                id: "details".into(),
+                text: "a1: 4 KiB".into(),
+            }],
+        );
+        let root = group("root", "", vec![places, files, preview]);
+        let roles = [
+            ("places", RegionRole::Navigation),
+            ("files", RegionRole::Main),
+            ("preview", RegionRole::Aside),
+        ];
+        let document = Document::new("browser".into(), "Home".into(), root)
+            .unwrap()
+            .with_regions(&roles)
+            .unwrap();
+        let labels = Labels::english();
+        let numbered = LineOptions {
+            numbered: true,
+            ..LineOptions::default()
+        };
+        assert_eq!(
+            render_document_lines(&document, &labels, &numbered).unwrap(),
+            "Home\nPlaces\n       Name\n       home\nFiles\n    1) Open\n    2) Delete\n    \
+             3) Regions\nPreview\n  a1: 4 KiB\n"
+        );
+        assert_eq!(numbered_choice(&document, &numbered, 1), Some("open"));
+        assert_eq!(numbered_choice(&document, &numbered, 2), Some("delete"));
+        assert_eq!(numbered_choice(&document, &numbered, 3), None);
+        let preview = LineOptions {
+            active_region: Some("preview"),
+            ..numbered
+        };
+        assert_eq!(active_region(&document, &preview), Some("preview"));
+        assert_eq!(
+            render_document_lines(&document, &labels, &preview).unwrap(),
+            "Home\nPlaces\n       Name\n       home\nFiles\n    - Open\n    - Delete\nPreview\n  \
+             a1: 4 KiB\n    1) Regions\n"
+        );
+        assert_eq!(regions_entry(&document, &preview), Some(1));
+        for number in 0..4 {
+            assert_eq!(numbered_choice(&document, &preview, number), None);
+        }
+        // The list of regions still works from there.
+        assert_eq!(
+            render_region_list(&document, &labels, &preview).unwrap(),
+            "Regions\n  1) Places\n  2) Files\n  0) Back\n"
+        );
+        assert_eq!(listed_region(&document, 2), Some("files"));
     }
 }

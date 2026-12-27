@@ -4,9 +4,10 @@
 //! Golden frames of layout regions in the TUI (MUI-070, step 3):
 //! FileManager's screen, a path bar, places, files and a preview with the
 //! footer as status, at 80 × 24 (one region at a time, before and after F6
-//! reaches the places) and at 120 × 40 (side by side), left to right and
-//! right to left; and the same screen without regions, which draws as
-//! before. Each golden holds the frame's rows, then the cells drawn in
+//! reaches the places, and with the preview shown read-only), at 79 × 24
+//! (stacked) and at 120 × 40 (side by side), left to
+//! right and right to left; and the same screen without regions, which
+//! draws as before. Each golden holds the frame's rows, then the cells drawn in
 //! reverse video, row by row.
 //!
 //! `MANYUI_TUI_UPDATE_GOLDENS=1 cargo test -p manyui-tui --test region_goldens`
@@ -203,7 +204,13 @@ fn region_frames_match_their_goldens() {
     if update {
         std::fs::create_dir_all(&directory).unwrap();
     }
-    let places = [DocumentKey::NextRegion, DocumentKey::NextRegion];
+    let f6 = DocumentKey::NextRegion;
+    // One at a time, F6 shows the preview read-only first, since the
+    // region bar names it (LR-18), then the path bar, then the places;
+    // side by side, the preview is drawn, so F6 skips it.
+    let preview = [f6.clone()];
+    let places = [f6.clone(), f6.clone(), f6.clone()];
+    let beside_places = [f6.clone(), f6];
     let none: &[DocumentKey] = &[];
     let mut failures = Vec::new();
     for (direction, texts, dir) in [
@@ -215,8 +222,9 @@ fn region_frames_match_their_goldens() {
         let cases = [
             ("one-at-a-time", &marked, 80, 24, none),
             ("one-at-a-time-places", &marked, 80, 24, &places[..]),
+            ("one-at-a-time-preview", &marked, 80, 24, &preview[..]),
             ("side-by-side", &marked, 120, 40, none),
-            ("side-by-side-places", &marked, 120, 40, &places[..]),
+            ("side-by-side-places", &marked, 120, 40, &beside_places[..]),
             ("stacked", &marked, 79, 24, none),
             ("without-regions", &plain, 80, 24, none),
             ("without-regions", &plain, 120, 40, none),
