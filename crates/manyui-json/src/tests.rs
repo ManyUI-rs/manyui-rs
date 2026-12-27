@@ -2620,9 +2620,18 @@ mod regions {
             ("regions", json!({"files": {"role": "sidebar"}})),
             ("regions", json!({"files": {"role": "main", "width": 1}})),
             ("splits", json!({"places": {"pixels": 220}})),
-            ("splits", json!({"places": {"pixels": 65536, "collapsed": false}})),
-            ("splits", json!({"places": {"cells": -1, "collapsed": false}})),
-            ("splits", json!({"places": {"collapsed": false, "percent": 20}})),
+            (
+                "splits",
+                json!({"places": {"pixels": 65536, "collapsed": false}}),
+            ),
+            (
+                "splits",
+                json!({"places": {"cells": -1, "collapsed": false}}),
+            ),
+            (
+                "splits",
+                json!({"places": {"collapsed": false, "percent": 20}}),
+            ),
         ];
         for (member, mark) in cases {
             let mut value = plain.clone();
@@ -2711,7 +2720,10 @@ mod regions {
         value["actions"] = json!(["quit"]);
         for (shortcut, code) in [
             (json!({"key": "f6"}), Some("shortcut.reserved")),
-            (json!({"key": "f6", "shift": true}), Some("shortcut.reserved")),
+            (
+                json!({"key": "f6", "shift": true}),
+                Some("shortcut.reserved"),
+            ),
             (json!({"key": "f6", "primary": true}), None),
         ] {
             value["shortcuts"] = json!({"quit": shortcut});
@@ -2760,9 +2772,7 @@ mod regions {
     #[test]
     fn malformed_split_events_are_refused() {
         let event = |rest: &str| {
-            format!(
-                r#"{{"type":"split","version":"manyui-intent/1","screen_id":"s",{rest}}}"#
-            )
+            format!(r#"{{"type":"split","version":"manyui-intent/1","screen_id":"s",{rest}}}"#)
         };
         for rest in [
             r#""region":"places","pixels":220"#,

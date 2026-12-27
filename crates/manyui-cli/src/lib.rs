@@ -2701,7 +2701,8 @@ mod region_tests {
 
     /// MUI-070 LR-14: line mode prints the regions as it prints groups, in
     /// document order under their labels, as without the marks, until it
-    /// numbers the active region only (LR-37).
+    /// numbers the active region only (LR-37). Numbered, a table beside a
+    /// choice is refused with or without the marks (MUI-031).
     #[test]
     fn regions_are_printed_as_their_groups() {
         let home = Widget::Text {
@@ -2720,9 +2721,14 @@ mod region_tests {
                 numbered,
                 ..LineOptions::default()
             };
-            let printed = render_document_lines(&marked, &labels, &options).unwrap();
-            let before = render_document_lines(&plain, &labels, &options).unwrap();
+            let printed = render_document_lines(&marked, &labels, &options);
+            let before = render_document_lines(&plain, &labels, &options);
             assert_eq!(printed, before);
+            if numbered {
+                assert_eq!(printed, Err(DocumentRenderError::AmbiguousChoice));
+                continue;
+            }
+            let printed = printed.unwrap();
             let places = printed.find("Places").unwrap();
             assert!(places < printed.find("Files").unwrap(), "{printed}");
         }
