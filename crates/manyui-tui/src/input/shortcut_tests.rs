@@ -262,13 +262,15 @@ fn a_shortcut_gives_what_the_screen_binds_to_it() {
         action: ItemAction::Back,
     };
     assert_eq!(press(&mut c, &doc, ctrl('b')), Outcome::Intent(back));
-    // Cut and Undo are not declared, Ctrl+T and F3 are bound to nothing,
-    // and a letter alone acts on no row before the menu draws its hint
-    // (IA-13, condition 4).
-    for shortcut in [ctrl('x'), ctrl('z'), ctrl('t'), f(3), letter('o')] {
+    // Cut and Undo are not declared, and Ctrl+T and F3 are bound to
+    // nothing.
+    for shortcut in [ctrl('x'), ctrl('z'), ctrl('t'), f(3)] {
         let outcome = press(&mut c, &doc, shortcut);
         assert_eq!(outcome, Outcome::Continue, "{shortcut:?}");
     }
+    // A letter alone acts on a row, beside its hint in the row menu (IA-13,
+    // condition 4).
+    assert_eq!(press(&mut c, &doc, letter('o')), on("a", host("open")));
     // On the choices, item and standard commands give nothing; the
     // action's shortcut still does.
     c.handle(&doc, DocumentKey::NextZone).unwrap();
@@ -1043,12 +1045,14 @@ mod decoding {
             (KeyCode::Insert, NONE),
             (KeyCode::Char('r'), NONE),
             (KeyCode::Char('j'), NONE),
-            // An item command's letter alone (IA-13, condition 4).
-            (KeyCode::Char('o'), NONE),
         ] {
             let event = KeyEvent::new(code, modifiers);
             assert_eq!(c.decode_key(&event), decode_key(&event), "{event:?}");
         }
+        // An item command's letter alone, its hint in the row menu (IA-13,
+        // condition 4).
+        let open = decode(&c, KeyCode::Char('o'), NONE);
+        assert_eq!(open, shortcut(letter('o')));
         // Never on auto-repeat (IA-15).
         let mut repeat = KeyEvent::new(KeyCode::F(2), NONE);
         repeat.kind = KeyEventKind::Repeat;

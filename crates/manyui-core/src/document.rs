@@ -6,8 +6,9 @@ use crate::collections::{
     TableRow, Tile, TreeRow, Window, ITEM_ID_BYTES,
 };
 use crate::command::{
-    commandable, shortcut_refusal, CommandProblem, CommandSetProblem, ItemCommand, ItemCommandSet,
-    Shortcut, ShortcutProblem, StandardCommand, StandardDecl, StandardProblem, MAX_ITEM_COMMANDS,
+    bare, commandable, shortcut_refusal, CommandProblem, CommandSetProblem, ItemCommand,
+    ItemCommandSet, Shortcut, ShortcutProblem, StandardCommand, StandardDecl, StandardProblem,
+    MAX_ITEM_COMMANDS,
 };
 use crate::drawing::{check_drawing, DrawingProblem, Stroke};
 use crate::entry::{check_entry, EntryProblem};
@@ -96,6 +97,32 @@ pub struct Labels<'a> {
     pub key_insert: &'a str,
     /// What comes before a function key's number: `"F"`, for `F2`.
     pub key_function: &'a str,
+    /// The entries of a row menu for the standard commands Copy, Cut and
+    /// Paste (MUI-068 SC-11): `"Copy"`, `"Cut"`, `"Paste"`. See
+    /// [`Labels::standard`].
+    pub copy: &'a str,
+    pub cut: &'a str,
+    pub paste: &'a str,
+    /// The keys of an open row menu, shown in place of the screen's footer
+    /// (MUI-068 CM-17): `"Enter choose, Esc close"`.
+    pub menu_hints: &'a str,
+    /// Why a row menu closed by itself, said once: a new revision of the
+    /// screen no longer holds its row or its entries (MUI-068 CM-13).
+    pub menu_closed: &'a str,
+}
+
+impl<'a> Labels<'a> {
+    /// The label of the row menu's entry for `command` (MUI-068 SC-11):
+    /// Copy, Cut and Paste; `None` for the standard commands that are not
+    /// row entries, which a host also offers as actions or commands.
+    pub fn standard(&self, command: StandardCommand) -> Option<&'a str> {
+        match command {
+            StandardCommand::Copy => Some(self.copy),
+            StandardCommand::Cut => Some(self.cut),
+            StandardCommand::Paste => Some(self.paste),
+            _ => None,
+        }
+    }
 }
 
 impl Labels<'static> {
@@ -128,6 +155,11 @@ impl Labels<'static> {
             key_delete: "Del",
             key_insert: "Ins",
             key_function: "F",
+            copy: "Copy",
+            cut: "Cut",
+            paste: "Paste",
+            menu_hints: "Enter choose, Esc close",
+            menu_closed: "Menu closed: the screen changed",
         }
     }
 }
@@ -1260,7 +1292,11 @@ impl Document {
     /// secret entry ([`DocumentError::CommandWithSecretEntry`], MUI-068
     /// MK-05a), and for a shortcut that is invalid, reserved or already
     /// another command's or action's on this screen (IA-11, IA-12, MK-07,
-    /// MK-08, MK-10, MK-10a). A private view refuses a document with commands
+    /// MK-08, MK-10, MK-10a), and for a letter or digit alone, or with
+    /// Shift, on a destructive command
+    /// ([`ShortcutProblem::BareDestructive`], IA-13, condition 3), which
+    /// keeps Delete, keys with Primary or Alt, function keys and its menu
+    /// entry. A private view refuses a document with commands
     /// ([`crate::OnScreenError::ShortcutInPrivateView`], MK-04).
     pub fn with_item_commands(
         mut self,
@@ -1304,6 +1340,17 @@ impl Document {
                 .filter_map(|command| command.shortcut.as_ref())
                 .map(|shortcut| (shortcut, None)),
         )?;
+        // A letter or digit alone never gives a destructive command (IA-13,
+        // condition 3).
+        let bare_destructive = |command: &ItemCommand| {
+            command.destructive && command.shortcut.as_ref().is_some_and(bare)
+        };
+        if commands.iter().any(bare_destructive) {
+            return Err(DocumentError::InvalidShortcut {
+                widget: widget.to_owned(),
+                problem: ShortcutProblem::BareDestructive,
+            });
+        }
         self.item_commands.push((widget.to_owned(), commands));
         Ok(self)
     }

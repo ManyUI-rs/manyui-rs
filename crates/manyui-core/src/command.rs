@@ -29,7 +29,9 @@ pub struct ItemCommand {
     /// Lets a renderer set the command apart (IA-24). It is never a check:
     /// the host confirms a destructive command on its own screen (IA-04).
     pub destructive: bool,
-    /// The host's key for it, from the person's settings (IA-10).
+    /// The host's key for it, from the person's settings (IA-10). Never a
+    /// letter or digit alone, or with Shift, on a destructive command
+    /// (IA-13, condition 3, [`ShortcutProblem::BareDestructive`]).
     pub shortcut: Option<Shortcut>,
 }
 
@@ -233,6 +235,12 @@ pub enum ShortcutProblem {
     /// A shortcut for a choice that is not an action, or for an action
     /// that already has one (IA-10).
     Target,
+    /// A letter or digit alone, or with Shift, for a destructive item
+    /// command (MUI-061 IA-13, condition 3): a key typed by mistake, or
+    /// meant for a text field, would give it. Delete, Shift+Delete, keys
+    /// with Primary or Alt and function keys stay, and so does its entry
+    /// in the row menu.
+    BareDestructive,
 }
 
 /// A command chosen on one revision of one screen (MUI-061 IA-03, MUI-068
@@ -350,6 +358,14 @@ fn cua_clipboard_command(shortcut: &Shortcut) -> Option<StandardCommand> {
         } => Some(StandardCommand::Copy),
         _ => None,
     }
+}
+
+/// Whether `shortcut` is a letter or digit alone, or with Shift, without
+/// Primary or Alt (MUI-061 IA-13).
+pub(crate) fn bare(shortcut: &Shortcut) -> bool {
+    !shortcut.primary
+        && !shortcut.alt
+        && matches!(shortcut.key, ShortcutKey::Letter(_) | ShortcutKey::Digit(_))
 }
 
 /// A shortcut's refusal for the widget or choice `widget`: its key

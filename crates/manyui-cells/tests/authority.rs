@@ -551,6 +551,47 @@ fn a_shortcut_acts_only_on_the_presented_frame() {
     );
 }
 
+/// MUI-068 CM-10: a row menu's entry acts only on a presented frame that
+/// shows the menu with that entry focused, and with no key since.
+#[test]
+fn a_menu_entry_acts_only_on_the_presented_frame_showing_it() {
+    use manyui_core::{CommandName, CommandTarget, ItemCommand};
+    let rename = ItemCommand::new("rename", "Renommer");
+    let doc = table("Fichier 59")
+        .with_item_commands("table", vec![rename])
+        .unwrap();
+    let mut renderer = renderer();
+    let mut gate = ControllerGate::new(doc).unwrap();
+    assert_eq!(gate.handle(DocumentKey::Menu), Err(GateError::NotOnScreen));
+    let first = draw(&mut renderer, &mut gate);
+    gate.presented(first).unwrap();
+    // Opening is navigation, and Enter before a frame shows the menu
+    // chooses nothing.
+    assert_eq!(gate.handle(DocumentKey::Menu), Ok(Outcome::Continue));
+    assert_eq!(gate.handle(DocumentKey::Activate), Ok(Outcome::Continue));
+    let shown = draw(&mut renderer, &mut gate);
+    gate.presented(shown).unwrap();
+    // A key since the frame: refused.
+    assert_eq!(gate.handle(DocumentKey::Next), Ok(Outcome::Continue));
+    assert_eq!(
+        gate.handle(DocumentKey::Activate),
+        Err(GateError::UnseenFocus)
+    );
+    let again = draw(&mut renderer, &mut gate);
+    gate.presented(again).unwrap();
+    let outcome = gate.handle(DocumentKey::Activate);
+    assert!(
+        matches!(&outcome, Ok(Outcome::Command(intent))
+            if intent.target == CommandTarget::Item("row-0".into())
+                && intent.command == CommandName::Host("rename".into())),
+        "{outcome:?}"
+    );
+    // Chosen, the menu is closed: Escape is the screen's again.
+    let again = draw(&mut renderer, &mut gate);
+    gate.presented(again).unwrap();
+    assert_eq!(gate.handle(DocumentKey::Cancel), Ok(Outcome::Cancel));
+}
+
 #[test]
 fn a_draw_that_fails_while_writing_discards_the_pending_frame() {
     let doc = table("Fichier 59");

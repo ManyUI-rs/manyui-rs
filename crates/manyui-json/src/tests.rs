@@ -2116,6 +2116,18 @@ mod commands {
             value["item_commands"]["files"][0]["shortcut"] = json!({ "key": key });
             cases.push((value, code, "files"));
         }
+        // A letter or digit alone, or with Shift, never gives a destructive
+        // command (MUI-061 IA-13, condition 3).
+        let bare = [
+            json!({"key": "d"}),
+            json!({"key": "d", "shift": true}),
+            json!({"key": "3"}),
+        ];
+        for key in bare {
+            let mut value = marked_value();
+            value["item_commands"]["files"][1]["shortcut"] = key;
+            cases.push((value, "shortcut.bare-destructive", "files"));
+        }
         let mut value = marked_value();
         value["shortcuts"]["quit"] = json!({"key": "c", "primary": true});
         cases.push((value, "shortcut.reserved", "quit"));

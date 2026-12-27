@@ -8,10 +8,15 @@
 //! - **navigation** ([`Outcome::Continue`], and item intents
 //!   [`ItemAction::Select`] and [`ItemAction::Need`], which are host state
 //!   and data requests): accepted while the current frame is on screen;
+//!   opening, moving in and closing a row menu (MUI-068 CM-09, CM-11) are
+//!   navigation, and Escape in an open menu closes it, so it is
+//!   [`Outcome::Continue`], never the screen's Cancel;
 //! - **action**: every other outcome, including a command given by a
-//!   shortcut ([`Outcome::Command`], MUI-068) and variants added later,
-//!   accepted only while no key has been accepted since the presented
-//!   frame was committed.
+//!   shortcut or by a row menu's entry ([`Outcome::Command`], MUI-068) and
+//!   variants added later, accepted only while no key has been accepted
+//!   since the presented frame was committed. So a menu's entry acts only
+//!   on a presented frame showing the menu with that entry focused
+//!   (CM-10, CM-13a).
 //!
 //! So focus moved by a key, in this zone, another zone or another page, is
 //! never acted on before a frame showing it is presented, whatever `seen`
@@ -57,7 +62,9 @@ impl Controller for TuiController {
                 ItemAction::Select(_) | ItemAction::Need { .. } => KeyKind::Navigation,
                 _ => KeyKind::Action,
             },
-            // A command acts on what the person saw (MUI-068 MK-03, IA-15).
+            // A command acts on what the person saw: a shortcut on the
+            // focused row, an entry on the menu shown (MUI-068 MK-03,
+            // IA-15, CM-10).
             Outcome::Command(_) => KeyKind::Action,
             _ => KeyKind::Action,
         }

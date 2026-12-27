@@ -1,7 +1,9 @@
 //! Toolkit-independent key handling for paged documents (MUI-022).
 use crate::{
-    keys, paging::render_document_paged_hints, Focus, Key, KeyInput, Navigation, PageInfo,
-    Presentation, RenderError, StaleScreen,
+    keys,
+    menu::{self, Menu},
+    paging::{render_document_paged_hints, Drawn},
+    Focus, Key, KeyInput, Navigation, PageInfo, Presentation, RenderError, StaleScreen,
 };
 use manyui_core::{
     CaretMove, CommandIntent, CommandName, CommandTarget, Document, EntryIntent, Interaction,
@@ -65,6 +67,11 @@ pub enum DocumentKey {
     /// a standard command, checked as a click on it would be, and nothing
     /// otherwise. See [`DocumentController::handle`].
     Shortcut(Shortcut),
+    /// Open the menu of the focused row or tile (MUI-068 CM-03), as
+    /// `DocumentController::decode_key` gives F10, Shift+F10 and the Menu
+    /// key on a screen that declares commands: nothing on a row without
+    /// one (CM-06), nor elsewhere. See [`DocumentController::handle`].
+    Menu,
 }
 
 /// Result of one key. No outcome executes an intent.
@@ -85,12 +92,11 @@ pub enum Outcome {
     Entry(EntryIntent),
     Cancel,
     Interrupt,
-    /// An item command or a standard command given by a shortcut (MUI-061
-    /// IA-03, MUI-068 SC-03), checked against the document shown with
-    /// [`Document::check_command_intent`]. The application checks it again
-    /// and decides; it confirms a destructive one on a screen of its own
-    /// (IA-04). The row menu that also gives it comes in a later stage
-    /// (CM-15 to CM-17).
+    /// An item command or a standard command given by a shortcut or by an
+    /// entry of the row menu (MUI-061 IA-03, MUI-068 SC-03, CM-02), checked
+    /// against the document shown with [`Document::check_command_intent`].
+    /// The application checks it again and decides; it confirms a
+    /// destructive one on a screen of its own (IA-04).
     Command(CommandIntent),
 }
 
@@ -121,6 +127,9 @@ pub enum FocusError {
 /// `IEXTEN` off, as crossterm's `enable_raw_mode` sets it. Outside raw mode
 /// the line discipline takes them first: Ctrl+C sends SIGINT, Ctrl+Z
 /// suspends the process, Ctrl+V quotes the next key, and so on.
+///
+/// The row menu (MUI-068 §7) lists the commands of the focused row or tile
+/// in an overlay; see [`DocumentKey::Menu`] and [`Self::handle`].
 #[derive(Clone, Debug)]
 pub struct DocumentController {
     screen: Screen,
@@ -161,12 +170,27 @@ pub struct DocumentController {
     /// Set once a shortcut has given an outcome, until what lifts it
     /// (IA-15): see [`Self::handle`].
     given: Option<Given>,
+    /// The list zone a row menu closed onto when its entry was chosen: until
+    /// what lifts `given`, set with it, Enter there gives nothing,
+    /// so that a held Enter's repeats never activate the row under the
+    /// menu (CM-10).
+    chosen_in: Option<usize>,
     /// Whether the revision followed has been drawn: a shortcut acts only
     /// on a drawn frame (IA-15).
     drawn: bool,
     /// The focused row or tile of the last frame drawn, widget and item:
     /// an item's shortcut acts only on a focus that was drawn (IA-15).
     drawn_item: Option<(String, String)>,
+    /// Whether a widget of the document followed has a row menu: it
+    /// declares item commands, or Copy, Cut or Paste (CM-01, SC-11), on a
+    /// screen where commands act (MK-05a, MK-06). Only then does
+    /// `Self::decode_key` give [`DocumentKey::Menu`].
+    menus: bool,
+    /// The open row menu, renderer state (MUI-061 IA-23).
+    menu: Option<Menu>,
+    /// A new revision closed the menu: the next frame says so, once
+    /// (CM-13).
+    menu_closed: bool,
 }
 
 /// What lifts the guard against a held shortcut's repeats (MUI-061 IA-15):
@@ -179,6 +203,17 @@ enum Given {
     /// On a document without revisions, another document of the screen,
     /// drawn: this is the one the shortcut acted on.
     Document(Box<Document>),
+}
+
+impl Given {
+    /// What lifts the guard set on `document`: its next revision, or,
+    /// without revisions, another document drawn.
+    fn on(document: &Document) -> Self {
+        match document.revision() {
+            Some(_) => Self::Revision,
+            None => Self::Document(Box::new(document.clone())),
+        }
+    }
 }
 
 /// The focus of one tree, table or tiles.
@@ -220,10 +255,10 @@ impl Zone {
 
 /// The shortcuts `document` binds (MUI-061 IA-10, MUI-068 SC-05): its
 /// actions', then its item commands' and standard commands', with the
-/// renderer's own keys of the standard commands it declares, but no letter
-/// or digit alone, which a widget's command does not take yet (see
-/// [`DocumentController::handle`]). None on a screen where no shortcut acts
-/// (MK-06).
+/// renderer's own keys of the standard commands it declares; a letter or
+/// digit alone only for a command whose hint the row menu draws (IA-13,
+/// condition 4, see [`DocumentController::handle`]). None on a screen
+/// where no shortcut acts (MK-06).
 fn bound_keys(document: &Document) -> (Vec<Shortcut>, Vec<Shortcut>) {
     if !keys::keys_allowed(document) {
         return (Vec::new(), Vec::new());
@@ -240,12 +275,38 @@ fn bound_keys(document: &Document) -> (Vec<Shortcut>, Vec<Shortcut>) {
         .collect();
     for (_, declarations) in document.standard_command_marks() {
         for declared in declarations {
-            widgets.extend(declared.shortcut);
+            let shown = in_menu(declared.command);
+            let host = declared.shortcut.filter(|key| shown || !keys::bare(key));
+            widgets.extend(host);
             widgets.extend(keys::standard_key(declared.command));
         }
     }
-    widgets.retain(|shortcut| !keys::bare(shortcut));
     (actions, widgets)
+}
+
+/// Whether the row menu lists the standard command `command`, with its
+/// hint: Copy, Cut and Paste (MUI-068 SC-11).
+fn in_menu(command: StandardCommand) -> bool {
+    matches!(
+        command,
+        StandardCommand::Copy | StandardCommand::Cut | StandardCommand::Paste
+    )
+}
+
+/// Whether a widget of `document` has a row menu (MUI-068 CM-01, CM-06):
+/// it declares item commands, or Copy, Cut or Paste, on a screen where
+/// commands act (MK-05a, MK-06).
+fn has_menus(document: &Document) -> bool {
+    let commands = document
+        .item_command_marks()
+        .iter()
+        .any(|(_, commands)| !commands.is_empty());
+    let standard = document
+        .standard_command_marks()
+        .iter()
+        .flat_map(|(_, declarations)| declarations)
+        .any(|declared| in_menu(declared.command));
+    keys::keys_allowed(document) && (commands || standard)
 }
 
 /// The selection of the action `choice` (MUI-051), as activating it gives,
@@ -339,6 +400,7 @@ impl DocumentController {
         // content, or else in the first text entry.
         let zone = (!lists.is_empty() || !entries.is_empty()).then_some(0);
         let (action_keys, widget_keys) = bound_keys(document);
+        let menus = has_menus(document);
         Self {
             screen,
             navigation,
@@ -355,8 +417,12 @@ impl DocumentController {
             widget_keys,
             case_pairs: keys::case_pairs(document),
             given: None,
+            chosen_in: None,
             drawn: false,
             drawn_item: None,
+            menus,
+            menu: None,
+            menu_closed: false,
         }
     }
 
@@ -455,10 +521,45 @@ impl DocumentController {
             self.case_pairs = keys::case_pairs(document);
             // A new revision lifts the guard against repeats (IA-15).
             self.given = None;
+            self.chosen_in = None;
+            self.menus = has_menus(document);
             // Nothing of the new revision has been drawn yet.
             self.drawn = false;
             self.drawn_item = None;
+            self.follow_menu(document);
         }
+    }
+
+    /// The open menu on a new revision (MUI-068 CM-13, CM-13a): kept only
+    /// when the revision still holds its row, focused, with the same
+    /// entries (IDs, labels, enabled states, destructive marks,
+    /// applicability, keys), and then chosen only once a frame of this
+    /// revision has shown it; otherwise closed, the focus on its row as
+    /// MUI-027 has it (CM-12), and the next frame says why, once.
+    fn follow_menu(&mut self, document: &Document) {
+        let kept = self.menu.as_ref().map(|open| {
+            let target = (open.widget.as_str(), open.item.as_str());
+            self.focused_item() == Some(target)
+                && menu::entries(document, target.0, target.1) == open.entries
+        });
+        match kept {
+            Some(true) => {
+                if let Some(open) = &mut self.menu {
+                    open.drawn = None;
+                }
+            }
+            Some(false) => {
+                self.menu = None;
+                self.menu_closed = true;
+            }
+            None => {}
+        }
+    }
+
+    /// The row or tile whose menu is open, widget and item (MUI-068 CM-04).
+    pub fn menu_target(&self) -> Option<(&str, &str)> {
+        let open = self.menu.as_ref()?;
+        Some((open.widget.as_str(), open.item.as_str()))
     }
 
     /// ID of the focused enabled choice, if any; `None` while a tree, table,
@@ -513,7 +614,9 @@ impl DocumentController {
         };
         self.screen = screen;
         if focused.is_some() {
+            // The focus leaves the menu's row: the menu closes (CM-12).
             self.zone = None;
+            self.menu = None;
         }
         Ok(())
     }
@@ -554,6 +657,13 @@ impl DocumentController {
     /// video, and the terminal's cursor is placed on that cell (MUI-048).
     /// An entry that this document no longer holds enabled is drawn
     /// unfocused, and nothing else is focused.
+    ///
+    /// An open row menu is drawn over the page (MUI-068 CM-15 to CM-17): a
+    /// box in the presentation's border, titled by its row, below the
+    /// focused row when it fits, else above it, else over the whole page,
+    /// paged around its focused entry; and its hints
+    /// ([`Labels::menu_hints`]) in place of the screen's footer. A frame
+    /// that cannot show it whole is refused ([`RenderError::AreaTooSmall`]).
     pub fn render_with(
         &mut self,
         frame: &mut Frame<'_>,
@@ -576,6 +686,12 @@ impl DocumentController {
         let (offset, input) = (self.offset, self.key_input);
         let rendered =
             render_document_paged_hints(frame, area, document, focus, offset, presentation, input);
+        let rendered = match rendered {
+            Ok(drawn) => self
+                .draw_menu(frame, area, document, presentation, &drawn)
+                .map(|()| drawn.page),
+            Err(error) => Err(error),
+        };
         match rendered {
             Ok(page) => {
                 self.offset = page.offset;
@@ -588,6 +704,7 @@ impl DocumentController {
                 // another document is drawn than the one a shortcut acted on.
                 if matches!(&self.given, Some(Given::Document(given)) if **given != *document) {
                     self.given = None;
+                    self.chosen_in = None;
                 }
                 self.drawn = true;
                 self.drawn_item = self
@@ -599,9 +716,41 @@ impl DocumentController {
                 self.page = None;
                 self.drawn = false;
                 self.drawn_item = None;
+                if let Some(open) = &mut self.menu {
+                    open.drawn = None;
+                }
                 Err(error)
             }
         }
+    }
+
+    /// The open menu over the frame `drawn`, or the notice that a revision
+    /// closed it (CM-13), once.
+    fn draw_menu(
+        &mut self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        document: &Document,
+        presentation: &Presentation<'_>,
+        drawn: &Drawn,
+    ) -> Result<(), RenderError> {
+        if let Some(open) = &mut self.menu {
+            menu::draw(
+                frame,
+                area,
+                document,
+                presentation,
+                self.key_input,
+                open,
+                drawn,
+            )?;
+            // The focused entry is drawn: Enter may choose it (CM-10).
+            open.drawn = open.focused;
+        } else if self.menu_closed {
+            menu::draw_closed(frame, area, document, presentation)?;
+            self.menu_closed = false;
+        }
+        Ok(())
     }
 
     /// Apply one key to the document that is currently displayed.
@@ -640,15 +789,18 @@ impl DocumentController {
     ///    and Forward as their [`ItemAction`] in an [`Outcome::Intent`].
     ///
     /// Shortcuts are unique on a screen (IA-12), so at most one of these is
-    /// bound. A letter or digit alone, or with Shift, acts only on an
-    /// action for now, beside its drawn hint (IA-13, condition 4): the hints
-    /// of item and standard commands come with the row menu (CM-15 to
-    /// CM-17). Nothing is given while a text entry has the focus but an
-    /// action's shortcut with Primary or Alt, or on a function key alone
-    /// (IA-14, MK-17); nothing on a screen holding a secret entry or a slot
-    /// (MK-06); and no letter or digit alone on a screen holding literal or
-    /// untrusted text (IA-13). Ctrl+C is [`DocumentKey::Interrupt`], whatever
-    /// the screen declares (SC-07), and is never held.
+    /// bound. A letter or digit alone, or with Shift, acts beside its drawn
+    /// hint (IA-13, condition 4): an action's, drawn beside it, and an item
+    /// command's, Copy's, Cut's and Paste's, drawn in the row menu; not
+    /// another standard command's. Nothing is given while a text entry has
+    /// the focus but an action's shortcut with Primary or Alt, or on a
+    /// function key alone (IA-14, MK-17); nothing on a screen holding a
+    /// secret entry or a slot (MK-06); and no letter or digit alone on a
+    /// screen holding literal or untrusted text (IA-13), nor on a
+    /// destructive command, whose binding the core refuses
+    /// ([`manyui_core::ShortcutProblem::BareDestructive`]). Ctrl+C is
+    /// [`DocumentKey::Interrupt`], whatever the screen declares (SC-07),
+    /// and is never held.
     ///
     /// Repeats (IA-15): without a keyboard protocol crossterm reports every
     /// key as pressed, a held key's repeats included, so holding Delete
@@ -665,6 +817,47 @@ impl DocumentController {
     /// keys, the navigation keys and Enter included, are not affected. A
     /// shortcut held while edits are in flight is released on the new
     /// revision, which lifts the guard first.
+    ///
+    /// Host guidance: after a shortcut the shortcuts, and after a menu
+    /// choice Enter in that zone and the shortcuts, stay held until a new
+    /// revision, so a host should answer every [`Outcome::Command`], a
+    /// refusal included, with a new revision once it has acted on it or
+    /// refused it.
+    ///
+    /// The row menu (MUI-068 §7): [`DocumentKey::Menu`] opens the menu of
+    /// the focused row or tile once a frame has drawn it focused, as Enter
+    /// acts (CM-05), and only when it has an entry (CM-06); never on a
+    /// screen holding a secret entry or a slot (MK-05a, MK-06). Its entries
+    /// are the widget's Copy, Cut and Paste, then the host's commands that
+    /// apply to the row (IA-02), in the host's order, then its destructive
+    /// ones (CM-01, SC-11, IA-24). While it is open, every key is the
+    /// menu's (CM-17): `Previous` and `Next` move between enabled entries
+    /// without wrapping, `Top` and `Bottom` go to the first and the last
+    /// (CM-09); `Activate` chooses the focused entry, enabled, once a frame
+    /// of the revision followed has shown it focused (CM-07, CM-10,
+    /// CM-13a), and gives the [`Outcome::Command`] its shortcut gives,
+    /// checked, then closes the menu; `Cancel`, `NextZone` and
+    /// `PreviousZone` close it and give nothing (CM-11); `Interrupt`
+    /// closes it and is still [`Outcome::Interrupt`]; every other key does
+    /// nothing. The letters drawn in the open menu, its hints included, are
+    /// deliberately no accelerators inside it: CM-09 forbids access keys,
+    /// so a printable key does nothing while the menu is open, and a letter
+    /// alone acts only with the menu closed. The focus stays on the row
+    /// (CM-12). Once an entry has been
+    /// chosen, Enter on that row's widget and every shortcut give
+    /// [`Outcome::Continue`] until a new revision is followed, or, without
+    /// revisions, another document of the screen is drawn, as after a
+    /// shortcut: without a keyboard protocol a held Enter's repeats are
+    /// presses, and would activate the row under the menu (CM-10). Enter is
+    /// not affected where no entry was chosen. A host that answers every
+    /// outcome with a new revision therefore sees a held Enter activate the
+    /// row once per revision, since a legacy terminal reports no release:
+    /// each activation is on a revision the person has seen, as CM-10
+    /// allows. A host that does not want this does not answer a command
+    /// with a revision until it has acted on it. A new revision keeps
+    /// the menu open only with the same row and entries (CM-13); a key that
+    /// arrives with the revision that closes it gives nothing, and the
+    /// next frame says why ([`Labels::menu_closed`]).
     pub fn handle(
         &mut self,
         document: &Document,
@@ -673,7 +866,12 @@ impl DocumentController {
         if document.screen_id() != self.screen.id {
             return Err(StaleScreen);
         }
+        let had_menu = self.menu.is_some();
         self.follow(document);
+        if had_menu && self.menu.is_none() && key != DocumentKey::Interrupt {
+            // Meant for the menu, which this revision closed (CM-13).
+            return Ok(Outcome::Continue);
+        }
         if self.edits_in_flight == 0 {
             // Held, then not released before this key: the person has gone
             // on, so it is dropped rather than acted on late.
@@ -724,6 +922,12 @@ impl DocumentController {
         document: &Document,
         key: DocumentKey,
     ) -> Result<Outcome, StaleScreen> {
+        if self.menu.is_some() {
+            return Ok(self.menu_key(document, key));
+        }
+        if key == DocumentKey::Menu {
+            return Ok(self.open_menu(document));
+        }
         if let DocumentKey::Shortcut(shortcut) = &key {
             // One shortcut outcome per revision (IA-15): crossterm reports
             // each legacy key as pressed, a held key's repeats included.
@@ -732,12 +936,15 @@ impl DocumentController {
             }
             let outcome = self.shortcut_outcome(document, *shortcut);
             if outcome != Outcome::Continue {
-                self.given = Some(match document.revision() {
-                    Some(_) => Given::Revision,
-                    None => Given::Document(Box::new(document.clone())),
-                });
+                self.given = Some(Given::on(document));
             }
             return Ok(outcome);
+        }
+        // Enter after a menu's entry was chosen, in the zone it closed onto,
+        // until a new revision (CM-10): a held Enter's repeat.
+        let repeat = self.chosen_in.is_some() && self.chosen_in == self.zone;
+        if key == DocumentKey::Activate && repeat {
+            return Ok(Outcome::Continue);
         }
         if matches!(key, DocumentKey::NextZone | DocumentKey::PreviousZone)
             && !(self.lists.is_empty() && self.entries.is_empty())
@@ -795,7 +1002,8 @@ impl DocumentController {
                 | DocumentKey::PreviousZone
                 | DocumentKey::Back
                 | DocumentKey::Edit(_)
-                | DocumentKey::Shortcut(_) => return Ok(Outcome::Continue),
+                | DocumentKey::Shortcut(_)
+                | DocumentKey::Menu => return Ok(Outcome::Continue),
             };
             let Zone::List(list) = &mut self.lists[zone] else {
                 unreachable!("tiles handled above");
@@ -843,9 +1051,69 @@ impl DocumentController {
             | DocumentKey::SortReverse
             | DocumentKey::Back
             | DocumentKey::Edit(_)
-            | DocumentKey::Shortcut(_) => {}
+            | DocumentKey::Shortcut(_)
+            | DocumentKey::Menu => {}
         }
         Ok(Outcome::Continue)
+    }
+
+    /// Open the menu of the focused row or tile (CM-03 to CM-06); see
+    /// [`Self::handle`].
+    fn open_menu(&mut self, document: &Document) -> Outcome {
+        if !self.menus {
+            return Outcome::Continue;
+        }
+        let Some((widget, item)) = self.focused_item() else {
+            return Outcome::Continue;
+        };
+        // On a row drawn focused only; otherwise the next frame draws it, in
+        // view, and the next press opens (CM-05).
+        let drawn = self
+            .drawn_item
+            .as_ref()
+            .is_some_and(|(drawn, shown)| drawn == widget && shown == item);
+        let entries = menu::entries(document, widget, item);
+        if drawn && !entries.is_empty() {
+            self.menu = Some(Menu::new(widget, item, entries));
+        }
+        Outcome::Continue
+    }
+
+    /// A key while the row menu is open; see [`Self::handle`].
+    fn menu_key(&mut self, document: &Document, key: DocumentKey) -> Outcome {
+        let Some(open) = self.menu.as_mut() else {
+            return Outcome::Continue;
+        };
+        match key {
+            DocumentKey::Previous => open.step(false),
+            DocumentKey::Next => open.step(true),
+            DocumentKey::Top => open.edge(false),
+            DocumentKey::Bottom => open.edge(true),
+            DocumentKey::Activate => {
+                let Some(entry) = open.chosen() else {
+                    return Outcome::Continue;
+                };
+                let (target, command) = (entry.target.clone(), entry.command.clone());
+                let outcome = checked_command(document, &open.widget, target, command);
+                if matches!(outcome, Outcome::Command(_)) {
+                    self.menu = None;
+                    // A held Enter's repeats, and shortcuts, give nothing
+                    // more until a new revision (CM-10, IA-15).
+                    self.given = Some(Given::on(document));
+                    self.chosen_in = self.zone;
+                }
+                return outcome;
+            }
+            DocumentKey::Cancel | DocumentKey::NextZone | DocumentKey::PreviousZone => {
+                self.menu = None;
+            }
+            DocumentKey::Interrupt => {
+                self.menu = None;
+                return Outcome::Interrupt;
+            }
+            _ => {}
+        }
+        Outcome::Continue
     }
 
     /// What `shortcut` gives on `document`, the one shown; see
@@ -870,13 +1138,6 @@ impl DocumentController {
         if let Some((choice, _)) = action {
             return select_action(document, choice);
         }
-        // IA-13, condition 4: a letter or digit alone acts only beside its
-        // drawn hint. An action's is drawn beside it; an item or standard
-        // command's will be in the row menu (CM-15, stage 3b), which lifts
-        // this.
-        if keys::bare(&shortcut) {
-            return Outcome::Continue;
-        }
         let Some(zone) = self.list_zone() else {
             return Outcome::Continue;
         };
@@ -894,7 +1155,14 @@ impl DocumentController {
                 || keys::standard_key(declared.command) == Some(shortcut)
         };
         let declared = document.standard_commands(widget).iter().find(binds);
-        match declared.map(|declared| declared.command) {
+        let declared = declared.map(|declared| declared.command);
+        // IA-13, condition 4: a letter or digit alone acts only beside its
+        // drawn hint. The row menu draws those of item commands, Copy, Cut
+        // and Paste (CM-15), not of the other standard commands.
+        if keys::bare(&shortcut) && !declared.is_some_and(in_menu) {
+            return Outcome::Continue;
+        }
+        match declared {
             Some(command @ (StandardCommand::Copy | StandardCommand::Cut)) => {
                 self.on_focused_item(document, widget, CommandName::Standard(command))
             }
@@ -971,7 +1239,8 @@ impl DocumentController {
             | DocumentKey::SortNext
             | DocumentKey::SortReverse
             | DocumentKey::Back
-            | DocumentKey::Shortcut(_) => return Ok(Outcome::Continue),
+            | DocumentKey::Shortcut(_)
+            | DocumentKey::Menu => return Ok(Outcome::Continue),
         };
         let intent = EntryIntent {
             screen_id: self.screen.id.clone(),
@@ -1048,6 +1317,14 @@ impl DocumentController {
     /// Shift with it; Ctrl with I, M, H or J, which arrive as Tab, Enter,
     /// Backspace and a line feed, is never a shortcut, nor is a modifier
     /// that the terminal did not report (MK-12).
+    ///
+    /// The row menu (MUI-068 CM-03, CM-09, CM-10): F10, Shift+F10 and the
+    /// Menu key, pressed, give [`DocumentKey::Menu`] while a tree, table or
+    /// tiles has the focus on a screen with a row menu, and decode as
+    /// before elsewhere. While the menu is open, only Up, Down, Home, End,
+    /// Enter, Escape, Tab and Shift+Tab are decoded, and Ctrl+C: a
+    /// printable key, a shortcut, and a repeated Enter or Escape give
+    /// nothing.
     #[cfg(feature = "crossterm")]
     pub fn decode_key(&self, event: &ratatui::crossterm::event::KeyEvent) -> Option<DocumentKey> {
         use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
@@ -1057,6 +1334,12 @@ impl DocumentController {
         // Interrupt first (SC-07, SC-08), as `decode_key` gives it.
         if event.modifiers == KeyModifiers::CONTROL && event.code == KeyCode::Char('c') {
             return Some(DocumentKey::Interrupt);
+        }
+        if self.menu.is_some() {
+            return menu_decode(event);
+        }
+        if self.opens_menu(event) {
+            return Some(DocumentKey::Menu);
         }
         if let Some(shortcut) = self.bound_shortcut(event) {
             return Some(DocumentKey::Shortcut(shortcut));
@@ -1087,6 +1370,16 @@ impl DocumentController {
         Some(DocumentKey::Edit(edit))
     }
 
+    /// Whether `event` opens the row menu, as [`Self::decode_key`] gives it.
+    #[cfg(feature = "crossterm")]
+    fn opens_menu(&self, event: &ratatui::crossterm::event::KeyEvent) -> bool {
+        use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+        let key = matches!(event.code, KeyCode::F(10) | KeyCode::Menu);
+        let modifiers = (event.modifiers - KeyModifiers::SHIFT).is_empty();
+        let pressed = event.kind == KeyEventKind::Press;
+        key && modifiers && pressed && self.menus && self.list_zone().is_some()
+    }
+
     /// The shortcut `event` names when the screen followed binds it and
     /// this controller receives it, as [`Self::decode_key`] gives it.
     #[cfg(feature = "crossterm")]
@@ -1104,6 +1397,31 @@ impl DocumentController {
         };
         (bound && self.receivable(&shortcut)).then_some(shortcut)
     }
+}
+
+/// A key while the row menu is open (MUI-068 CM-09, CM-10), as
+/// [`DocumentController::decode_key`] gives it.
+#[cfg(feature = "crossterm")]
+fn menu_decode(event: &ratatui::crossterm::event::KeyEvent) -> Option<DocumentKey> {
+    use ratatui::crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+    let once = event.kind != KeyEventKind::Repeat;
+    let modifiers = event.modifiers;
+    if event.code == KeyCode::BackTab && (modifiers - KeyModifiers::SHIFT).is_empty() {
+        return Some(DocumentKey::PreviousZone);
+    }
+    if !modifiers.is_empty() {
+        return None;
+    }
+    Some(match event.code {
+        KeyCode::Up => DocumentKey::Previous,
+        KeyCode::Down => DocumentKey::Next,
+        KeyCode::Home => DocumentKey::Top,
+        KeyCode::End => DocumentKey::Bottom,
+        KeyCode::Tab => DocumentKey::NextZone,
+        KeyCode::Enter if once => DocumentKey::Activate,
+        KeyCode::Esc if once => DocumentKey::Cancel,
+        _ => return None,
+    })
 }
 
 /// The document key of a printable scroll or sort key of
@@ -2300,3 +2618,6 @@ mod tests {
 
 #[cfg(test)]
 mod shortcut_tests;
+
+#[cfg(test)]
+mod menu_tests;

@@ -647,6 +647,46 @@ fn a_shortcut_belongs_to_one_command_or_action_of_a_screen() {
     assert!(declared().with_shortcut("quit", f2.with_shift()).is_ok());
 }
 
+/// MUI-061 IA-13, condition 3: a letter or digit alone, or with Shift,
+/// never gives a destructive command; Delete, Shift+Delete, Primary, Alt
+/// and function keys do, and a command that is not destructive keeps its
+/// letter.
+#[test]
+fn a_destructive_command_takes_no_letter_alone() {
+    let trash = |shortcut: Option<Shortcut>| ItemCommand {
+        destructive: true,
+        ..command("trash", shortcut)
+    };
+    let declare = |item: ItemCommand| files(Vec::new()).with_item_commands("files", vec![item]);
+    let bare = [
+        letter('d'),
+        letter('d').with_shift(),
+        key(ShortcutKey::Digit(3)),
+        key(ShortcutKey::Digit(3)).with_shift(),
+    ];
+    for shortcut in bare {
+        assert_eq!(
+            declare(trash(Some(shortcut))),
+            Err(shortcut_error("files", ShortcutProblem::BareDestructive)),
+            "{shortcut:?}"
+        );
+    }
+    let delete = key(ShortcutKey::Delete);
+    let kept = [
+        delete,
+        delete.with_shift(),
+        letter('d').with_primary(),
+        letter('d').with_alt(),
+        key(ShortcutKey::F(8)),
+    ];
+    for shortcut in kept {
+        assert!(declare(trash(Some(shortcut))).is_ok(), "{shortcut:?}");
+    }
+    // Without a shortcut, it is reached from the row menu.
+    assert!(declare(trash(None)).is_ok());
+    assert!(declare(command("delete", Some(letter('d')))).is_ok());
+}
+
 #[test]
 fn only_an_action_takes_a_shortcut_and_only_one() {
     let f1 = key(ShortcutKey::F(1));
