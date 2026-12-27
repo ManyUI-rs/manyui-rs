@@ -45,6 +45,14 @@
 //! never asked again. After `enter`, key events come through
 //! `KeyboardProtocol::read_event`, or `KeyboardProtocol::is_late_answer`,
 //! which drop an answer that comes after the wait (MK-15b).
+//!
+//! Copying public text (MUI-068 TC-01 to TC-10): a host's "Copy path"
+//! sends the text to the terminal's clipboard with OSC 52 through
+//! [`TerminalClipboard::copy_text`], public text only (MUI-018), up to
+//! [`OSC52_MAX_TEXT`] bytes, never while a private view is shown, and
+//! never where the terminal is not known to take it. `Ok` means sent,
+//! never copied: the terminal may ignore it.
+mod copy;
 mod input;
 mod keys;
 #[cfg(feature = "crossterm")]
@@ -55,6 +63,7 @@ mod present;
 mod private;
 mod tiles;
 
+pub use copy::{CopyError, CopySent, TerminalClipboard, OSC52_MAX_TEXT};
 #[cfg(feature = "crossterm")]
 pub use input::decode_key;
 pub use input::{DocumentController, DocumentKey, FocusError, Outcome};
@@ -252,6 +261,8 @@ pub fn render_focused(
         ),
         area,
     );
+    // A public frame replaces any private one (MUI-068 TC-06).
+    copy::public_frame_drawn();
     Ok(())
 }
 
@@ -356,6 +367,8 @@ pub fn render_document_with_labels(
         Paragraph::new(lines).block(paging::titled(&shown, block, title)),
         area,
     );
+    // A public frame replaces any private one (MUI-068 TC-06).
+    copy::public_frame_drawn();
     Ok(())
 }
 

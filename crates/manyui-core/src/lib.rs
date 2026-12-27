@@ -60,8 +60,8 @@ pub use menu::{
     menu_title, shortcut_hint, MenuEntry, MenuSection, MenuTitle,
 };
 pub use on_screen::{
-    is_bidi_control, qr_half_block, qr_half_block_size, Exposed, OnScreen, OnScreenError,
-    PrivateView, QR_QUIET_ZONE,
+    is_bidi_control, is_public_text, qr_half_block, qr_half_block_size, Exposed, OnScreen,
+    OnScreenError, PrivateView, QR_QUIET_ZONE,
 };
 pub use region::{RegionProblem, RegionRole, SplitHint, SplitIntent, SplitProblem};
 pub use shortcut::{acts_in_entry, route_shortcut, ShortcutFocus, ShortcutRoute};

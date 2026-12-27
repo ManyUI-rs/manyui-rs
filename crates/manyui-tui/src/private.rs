@@ -18,6 +18,9 @@ use ratatui::{backend::Backend, CompletedFrame, Frame, Terminal};
 /// while it lives, if `KeyboardProtocol` pushed it, and pushes it again
 /// when dropped or finished (MUI-068 MK-15): a private view takes no
 /// shortcut (MK-04), and its keys arrive as legacy ones.
+///
+/// While one lives, [`crate::TerminalClipboard`] sends nothing to the
+/// terminal's clipboard ([`crate::CopyError::PrivateView`], MUI-068 TC-06).
 pub struct PrivateTerminal<'a, B: Backend> {
     terminal: &'a mut Terminal<B>,
     cleared: bool,
@@ -28,6 +31,7 @@ pub struct PrivateTerminal<'a, B: Backend> {
 
 impl<'a, B: Backend> PrivateTerminal<'a, B> {
     pub fn new(terminal: &'a mut Terminal<B>) -> Self {
+        crate::copy::private_view_opened();
         Self {
             terminal,
             cleared: false,
@@ -63,6 +67,7 @@ impl<B: Backend> Drop for PrivateTerminal<'_, B> {
         // terminal.
         #[cfg(feature = "crossterm")]
         crate::kitty::resume_after_private(self.keys_paused && !std::thread::panicking());
+        crate::copy::private_view_closed();
     }
 }
 

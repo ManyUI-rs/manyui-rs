@@ -136,6 +136,22 @@ pub fn is_bidi_control(c: char) -> bool {
     )
 }
 
+/// Whether `text` is public text that may be copied as it reads (MUI-018):
+/// one line, with no control character (a line break included) and no
+/// bidirectional formatting character ([`is_bidi_control`]), so that what
+/// lands in a clipboard is what the person read. The empty text is public.
+///
+/// The one rule of every front end's copy of public text, such as a path
+/// or an ID the person asked for: `manyui-desktop`'s `Surface::copy_text`
+/// and `manyui-tui`'s `TerminalClipboard::copy_text` (MUI-068 TC-02). It
+/// says nothing of where the text came from: a secret or on-screen-only
+/// content is never copied, whatever its characters (MUI-018, MUI-073
+/// SI-22).
+#[must_use]
+pub fn is_public_text(text: &str) -> bool {
+    !text.chars().any(|c| c.is_control() || is_bidi_control(c))
+}
+
 /// Quiet zone around a QR matrix drawn in half blocks, in modules.
 pub const QR_QUIET_ZONE: usize = 2;
 
@@ -306,6 +322,28 @@ mod tests {
     assert_not_impl_any!(Exposed<'static>: Clone, Copy, fmt::Debug, fmt::Display);
 
     const MARKER: &str = "EXAMPLE-RECOVERY-KEY";
+
+    #[test]
+    fn public_text_is_one_line_without_controls() {
+        assert!(is_public_text("/home/été/docs"));
+        assert!(is_public_text("سجل.txt"));
+        assert!(is_public_text(""));
+        for text in [
+            "a\nb",
+            "a\r\nb",
+            "a\tb",
+            "\u{1b}[0m",
+            "\u{1b}]52;c;YQ==\u{7}",
+            "a\u{7f}",
+            "a\u{85}b",
+            "\u{202e}abc",
+            "a\u{2066}b",
+            "\u{200f}",
+            "\u{61c}",
+        ] {
+            assert!(!is_public_text(text), "{text:?}");
+        }
+    }
 
     fn document() -> Document {
         Document::new(
