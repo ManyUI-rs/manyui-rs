@@ -110,6 +110,14 @@ pub struct Labels<'a> {
     /// Why a row menu closed by itself, said once: a new revision of the
     /// screen no longer holds its row or its entries (MUI-068 CM-13).
     pub menu_closed: &'a str,
+    /// Line mode's entry that lists the regions, to make another one
+    /// active, and the heading of that list (MUI-070 LR-37): `"Regions"`.
+    pub regions: &'a str,
+    /// The accessible name of the footer on a screen with regions, a
+    /// labelled group rather than a landmark (MUI-070 §3, LR-34a):
+    /// `"Status"`. Graphical renderers name it; text renderers draw no
+    /// title for the footer.
+    pub status: &'a str,
 }
 
 impl<'a> Labels<'a> {
@@ -161,6 +169,8 @@ impl Labels<'static> {
             paste: "Paste",
             menu_hints: "Enter choose, Esc close",
             menu_closed: "Menu closed: the screen changed",
+            regions: "Regions",
+            status: "Status",
         }
     }
 }

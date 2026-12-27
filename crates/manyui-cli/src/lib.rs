@@ -1933,6 +1933,8 @@ mod tests {
             paste: "Coller",
             menu_hints: "Entrée choisir, Échap fermer",
             menu_closed: "Menu fermé : l’écran a changé",
+            regions: "Régions",
+            status: "État",
         };
         let doc = Document::new(
             "s".into(),
