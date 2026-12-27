@@ -837,7 +837,12 @@ impl DocumentController {
     /// revisions, another document of the screen is drawn, as after a
     /// shortcut: without a keyboard protocol a held Enter's repeats are
     /// presses, and would activate the row under the menu (CM-10). Enter is
-    /// not affected where no entry was chosen. A new revision keeps
+    /// not affected where no entry was chosen. A host that answers every
+    /// outcome with a new revision therefore sees a held Enter activate the
+    /// row once per revision, since a legacy terminal reports no release:
+    /// each activation is on a revision the person has seen, as CM-10
+    /// allows. A host that does not want this does not answer a command
+    /// with a revision until it has acted on it. A new revision keeps
     /// the menu open only with the same row and entries (CM-13); a key that
     /// arrives with the revision that closes it gives nothing, and the
     /// next frame says why ([`Labels::menu_closed`]).

@@ -11,6 +11,14 @@
 //! widget's Copy, Cut and Paste first (SC-11), then the host's commands
 //! that apply to the row (IA-02) in the host's order, then its destructive
 //! ones after a separator (IA-24).
+//!
+//! Once an entry is chosen, Enter and the shortcuts act again only on a
+//! new revision, or, without revisions, on another document drawn (CM-10):
+//! a held Enter's repeats are presses without a keyboard protocol. A host
+//! that answers every outcome with a new revision therefore sees a held
+//! Enter activate the row once per revision, each on a revision the person
+//! has seen, as CM-10 allows; a host that does not want this does not
+//! answer a command with a revision until it has acted on it.
 use crate::{
     keys,
     paging::{aligned, drawn_lines, Drawn},
