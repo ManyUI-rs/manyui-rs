@@ -32,9 +32,19 @@
 //! The row menu (MUI-068 §7): F10, Shift+F10 or the Menu key
 //! ([`DocumentKey::Menu`]) opens the commands of the focused row or tile
 //! in an overlay box, with their hints, and an entry chosen gives the
-//! [`Outcome::Command`] its shortcut gives. The kitty keyboard protocol
-//! (MK-15) comes in a later stage.
+//! [`Outcome::Command`] its shortcut gives.
+//!
+//! The kitty keyboard protocol (MUI-068 MK-15, MK-15a): with the
+//! `crossterm` feature, `KeyboardProtocol::enter` queries the terminal and
+//! pushes the protocol's disambiguation mode only if it answers, so that
+//! Alt with a letter, Ctrl with I, M, H and J, Ctrl with Shift, and Alt+Left
+//! and Alt+Right for Back and Forward ([`DocumentKey::Standard`]) are
+//! received ([`KeyInput::Kitty`]); it pops the mode on drop, on a panic,
+//! before a private view and on suspend. A terminal that does not answer
+//! keeps its legacy mode.
 mod input;
+#[cfg(feature = "crossterm")]
+mod kitty;
 mod keys;
 mod menu;
 mod paging;
@@ -46,6 +56,8 @@ mod tiles;
 pub use input::decode_key;
 pub use input::{DocumentController, DocumentKey, FocusError, Outcome};
 pub use keys::{shortcut_hint, KeyInput};
+#[cfg(feature = "crossterm")]
+pub use kitty::{KeyboardProtocol, KITTY_QUERY_TIMEOUT};
 pub use paging::{
     render_document_complete, render_document_complete_with, render_document_paged,
     render_document_paged_focus, render_document_paged_with, render_private_view, tiles_size,

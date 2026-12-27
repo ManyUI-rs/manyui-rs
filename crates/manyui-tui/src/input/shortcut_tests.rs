@@ -944,6 +944,136 @@ fn shift_with_a_scroll_letter_is_not_receivable() {
     }
 }
 
+/// MK-12 to MK-15: what the controller receives, by mode: the three
+/// legacy rows of MK-13's table and the kitty protocol's.
+#[test]
+fn the_receivable_table_by_mode() {
+    const MODES: [KeyInput; 4] = [
+        KeyInput::Legacy,
+        KeyInput::LegacyScreen,
+        KeyInput::LegacyXterm,
+        KeyInput::Kitty,
+    ];
+    let doc = plain_files();
+    let kitty = [false, false, false, true];
+    let ctrl_shift_f5 = f(5).with_primary().with_shift();
+    for (shortcut, expected) in [
+        (ctrl('r'), [true; 4]),
+        (ctrl('a'), [true, false, true, true]),
+        (ctrl('i'), kitty),
+        (ctrl('m'), kitty),
+        (ctrl('r').with_shift(), kitty),
+        (letter('r').with_alt(), kitty),
+        (ctrl_shift_f5, kitty),
+        (DELETE.with_shift(), [false, false, true, true]),
+        (letter('r').with_shift(), [true; 4]),
+        // Never: Interrupt, XOFF, the emulator's tab key, the terminal's
+        // paste, and Shift+B, which Caps Lock sends for `b` (MK-12).
+        (ctrl('c'), [false; 4]),
+        (ctrl('s'), [false; 4]),
+        (ctrl('t').with_shift(), [false; 4]),
+        (INSERT.with_shift(), [false; 4]),
+        (letter('b').with_shift(), [false; 4]),
+    ] {
+        let received = MODES.map(|input| {
+            let c = DocumentController::new(&doc).with_key_input(input);
+            c.receivable(&shortcut)
+        });
+        assert_eq!(received, expected, "{shortcut:?}");
+    }
+}
+
+/// MK-12, MK-15: with the kitty protocol, Alt with a letter and Ctrl with
+/// I, M, H and J are received, their hints drawn, and they act; Ctrl+S
+/// still is not. No legacy mode receives them.
+#[test]
+fn with_kitty_alt_letters_and_ctrl_i_act() {
+    let commands = vec![bound("info", ctrl('i')), bound("hide", ctrl('h'))];
+    let doc = screen(vec![table("files", &["a"]), choice("save"), choice("next")])
+        .with_item_commands("files", commands)
+        .unwrap()
+        .with_action("save")
+        .unwrap()
+        .with_shortcut("save", ctrl('s'))
+        .unwrap()
+        .with_action("next")
+        .unwrap()
+        .with_shortcut("next", letter('n').with_alt())
+        .unwrap();
+    let alt = letter('n').with_alt();
+    let mut c = DocumentController::new(&doc).with_key_input(KeyInput::Kitty);
+    assert!(c.receivable(&ctrl('i')));
+    assert!(c.receivable(&alt));
+    assert!(!c.receivable(&ctrl('s')));
+    let text = draw(&mut c, &doc);
+    assert!(text.contains("NEXT (next) [Alt+N]"), "{text}");
+    assert!(!text.contains("Ctrl+S"), "{text}");
+    assert_eq!(press(&mut c, &doc, ctrl('i')), on("a", host("info")));
+    assert_eq!(press(&mut c, &doc, ctrl('h')), on("a", host("hide")));
+    assert_eq!(press(&mut c, &doc, alt), select("next"));
+    assert_eq!(press(&mut c, &doc, ctrl('s')), Outcome::Continue);
+    for input in INPUTS {
+        c.set_key_input(input);
+        let text = draw(&mut c, &doc);
+        assert!(!text.contains("Alt+N"), "{text}");
+        assert_eq!(press(&mut c, &doc, ctrl('i')), Outcome::Continue);
+        assert_eq!(press(&mut c, &doc, alt), Outcome::Continue);
+    }
+}
+
+/// The item action `action` on the widget `files`.
+fn files_action(action: ItemAction) -> Outcome {
+    Outcome::Intent(ItemIntent {
+        screen_id: "files".into(),
+        revision: None,
+        widget: "files".into(),
+        action,
+    })
+}
+
+/// A table that declares Back and Forward, a text entry and a choice.
+fn browser() -> Document {
+    let standards = vec![
+        standard(StandardCommand::Back, None),
+        standard(StandardCommand::Forward, None),
+    ];
+    screen(vec![table("files", &["a"]), entry("name"), choice("go")])
+        .with_standard_commands("files", standards)
+        .unwrap()
+}
+
+/// SC-05, SC-09, MK-15: the renderer's Alt+Left and Alt+Right give Back
+/// and Forward on the focused widget that declares them, once drawn, and
+/// are guarded as a shortcut is (IA-15); never in a text entry.
+#[test]
+fn alt_arrows_give_back_and_forward() {
+    let doc = browser();
+    let mut c = DocumentController::new(&doc).with_key_input(KeyInput::Kitty);
+    let key = |c: &mut DocumentController, command| {
+        c.handle(&doc, DocumentKey::Standard(command)).unwrap()
+    };
+    let (back, forward) = (StandardCommand::Back, StandardCommand::Forward);
+    // Nothing before the screen is drawn (IA-15).
+    assert_eq!(key(&mut c, back), Outcome::Continue);
+    draw(&mut c, &doc);
+    assert_eq!(key(&mut c, back), files_action(ItemAction::Back));
+    // One outcome per revision (IA-15).
+    assert_eq!(key(&mut c, forward), Outcome::Continue);
+    c.given = None;
+    assert_eq!(key(&mut c, forward), files_action(ItemAction::Forward));
+    // Neither while the text entry has the focus (SC-09).
+    c.given = None;
+    c.handle(&doc, DocumentKey::NextZone).unwrap();
+    assert_eq!(c.focused_entry(), Some("name"));
+    assert_eq!(key(&mut c, back), Outcome::Continue);
+    // Nor on a widget that does not declare them.
+    let plain = plain_files();
+    let mut c = DocumentController::new(&plain).with_key_input(KeyInput::Kitty);
+    draw(&mut c, &plain);
+    let outcome = c.handle(&plain, DocumentKey::Standard(back)).unwrap();
+    assert_eq!(outcome, Outcome::Continue);
+}
+
 #[cfg(feature = "crossterm")]
 mod decoding {
     use super::*;
@@ -977,6 +1107,8 @@ mod decoding {
         }
         events.push(KeyEvent::new(KeyCode::Char('R'), SHIFT));
         events.push(KeyEvent::new(KeyCode::Char('r'), ALT));
+        events.push(KeyEvent::new(KeyCode::Left, ALT));
+        events.push(KeyEvent::new(KeyCode::Right, ALT));
         for code in [
             KeyCode::F(1),
             KeyCode::F(2),
@@ -1014,7 +1146,7 @@ mod decoding {
     #[test]
     fn a_screen_without_shortcuts_decodes_as_before() {
         for doc in [plain_files(), screen(vec![choice("ok")])] {
-            for input in INPUTS {
+            for input in INPUTS.into_iter().chain([KeyInput::Kitty]) {
                 let c = DocumentController::new(&doc).with_key_input(input);
                 for event in events() {
                     assert_eq!(c.decode_key(&event), decode_key(&event), "{event:?}");
@@ -1236,5 +1368,80 @@ mod decoding {
             let n = decode(&c, KeyCode::Char('N'), SHIFT);
             assert_eq!(n, shortcut(letter('n').with_shift()));
         }
+    }
+
+    /// MK-12, MK-15: with the kitty protocol, Ctrl with I, M, H and J, Alt
+    /// with a letter and Ctrl with Shift decode as the shortcuts they are,
+    /// while Tab, Enter and Backspace stay those keys; never on a repeat or
+    /// a release, and never in a legacy mode.
+    #[test]
+    fn kitty_decodes_alt_letters_and_ctrl_i_m_h_j() {
+        let commands = vec![
+            bound("info", ctrl('i')),
+            bound("mark", ctrl('m')),
+            bound("hide", ctrl('h')),
+            bound("jump", ctrl('j')),
+            bound("redo", ctrl('r').with_shift()),
+        ];
+        let doc = screen(vec![table("files", &["a"]), choice("next")])
+            .with_item_commands("files", commands)
+            .unwrap()
+            .with_action("next")
+            .unwrap()
+            .with_shortcut("next", letter('n').with_alt())
+            .unwrap();
+        let c = DocumentController::new(&doc).with_key_input(KeyInput::Kitty);
+        for letter in ['i', 'm', 'h', 'j'] {
+            let decoded = decode(&c, KeyCode::Char(letter), CONTROL);
+            assert_eq!(decoded, shortcut(ctrl(letter)), "{letter}");
+        }
+        let tab = decode(&c, KeyCode::Tab, NONE);
+        assert_eq!(tab, Some(DocumentKey::NextZone));
+        let enter = decode(&c, KeyCode::Enter, NONE);
+        assert_eq!(enter, Some(DocumentKey::Activate));
+        let backspace = decode(&c, KeyCode::Backspace, NONE);
+        assert_eq!(backspace, Some(DocumentKey::Back));
+        let alt_n = decode(&c, KeyCode::Char('n'), ALT);
+        assert_eq!(alt_n, shortcut(letter('n').with_alt()));
+        let redo = decode(&c, KeyCode::Char('r'), CONTROL | SHIFT);
+        assert_eq!(redo, shortcut(ctrl('r').with_shift()));
+        for kind in [KeyEventKind::Repeat, KeyEventKind::Release] {
+            let mut event = KeyEvent::new(KeyCode::Char('n'), ALT);
+            event.kind = kind;
+            assert_eq!(c.decode_key(&event), None, "{kind:?}");
+        }
+        for input in INPUTS {
+            let c = DocumentController::new(&doc).with_key_input(input);
+            assert_eq!(decode(&c, KeyCode::Char('i'), CONTROL), None);
+            assert_eq!(decode(&c, KeyCode::Char('n'), ALT), None);
+        }
+    }
+
+    /// SC-05, SC-09, MK-15: Alt+Left and Alt+Right decode as Back and
+    /// Forward with the kitty protocol only, while a widget that declares
+    /// them has the focus; never repeated, nor in a text entry.
+    #[test]
+    fn alt_arrows_decode_only_with_kitty() {
+        let doc = browser();
+        let mut c = DocumentController::new(&doc).with_key_input(KeyInput::Kitty);
+        let back = Some(DocumentKey::Standard(StandardCommand::Back));
+        let forward = Some(DocumentKey::Standard(StandardCommand::Forward));
+        assert_eq!(decode(&c, KeyCode::Left, ALT), back);
+        assert_eq!(decode(&c, KeyCode::Right, ALT), forward);
+        // The arrows alone or with other modifiers decode as before.
+        for modifiers in [NONE, ALT | SHIFT, CONTROL] {
+            let event = KeyEvent::new(KeyCode::Left, modifiers);
+            assert_eq!(c.decode_key(&event), decode_key(&event), "{modifiers:?}");
+        }
+        let mut held = KeyEvent::new(KeyCode::Left, ALT);
+        held.kind = KeyEventKind::Repeat;
+        assert_eq!(c.decode_key(&held), None);
+        for input in INPUTS {
+            let legacy = DocumentController::new(&doc).with_key_input(input);
+            assert_eq!(decode(&legacy, KeyCode::Left, ALT), None);
+        }
+        c.handle(&doc, DocumentKey::NextZone).unwrap();
+        assert_eq!(c.focused_entry(), Some("name"));
+        assert_eq!(decode(&c, KeyCode::Left, ALT), None);
     }
 }

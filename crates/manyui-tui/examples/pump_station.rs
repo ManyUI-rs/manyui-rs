@@ -14,7 +14,7 @@
 use manyui_core::{
     Choice, Document, EntryIntent, InstrumentKind, Labels, Range, RangeRole, TraitValue, Widget,
 };
-use manyui_tui::{DocumentController, Outcome};
+use manyui_tui::{DocumentController, KeyInput, KeyboardProtocol, Outcome};
 use ratatui::{
     crossterm::event::{self, Event},
     widgets::{Paragraph, Wrap},
@@ -260,8 +260,11 @@ fn act(station: &mut Station, document: &Document, outcome: Outcome) -> Option<E
 fn main() -> ExitCode {
     let mut station = Station::new();
     let mut document = station.document();
-    let mut controller = DocumentController::new(&document);
     let mut terminal = ratatui::init();
+    // The kitty keyboard protocol where the terminal answers its query,
+    // else the legacy row of `TERM` (MUI-068 MK-15, MK-15a).
+    let keys = KeyboardProtocol::enter(KeyInput::from_env());
+    let mut controller = DocumentController::new(&document).with_key_input(keys.input());
     let code = loop {
         let drawn = terminal.draw(|frame| {
             let area = frame.area();
@@ -314,6 +317,8 @@ fn main() -> ExitCode {
         }
         document = station.document();
     };
+    // Pop the protocol before leaving the alternate screen.
+    drop(keys);
     ratatui::restore();
     code
 }

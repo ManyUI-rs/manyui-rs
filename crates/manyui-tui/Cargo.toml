@@ -15,9 +15,16 @@ unicode-width = "0.2"
 # Zeroizes intermediate rows that held on-screen-only text (MIT OR Apache-2.0).
 zeroize = "1.8"
 
+# Polls the terminal for the kitty keyboard protocol's answers, with a
+# timeout (MUI-068 MK-15a); already in the tree through crossterm
+# (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "0.38.34", default-features = false, features = ["std", "event"], optional = true }
+
 [features]
-# Optional terminal key decoding and the interactive example.
-crossterm = ["ratatui/crossterm"]
+# Optional terminal key decoding, the kitty keyboard protocol and the
+# interactive example.
+crossterm = ["ratatui/crossterm", "dep:rustix"]
 
 [[example]]
 name = "paged_document"

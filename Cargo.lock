@@ -670,6 +670,7 @@ dependencies = [
  "manyui-cli",
  "manyui-core",
  "ratatui",
+ "rustix",
  "unicode-segmentation",
  "unicode-width 0.2.0",
  "zeroize",

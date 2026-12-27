@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 //! Shortcuts in a terminal (MUI-068 §4): which declared shortcuts
-//! `manyui-tui` receives (MK-12 to MK-14), how a crossterm key event names
+//! `manyui-tui` receives (MK-12 to MK-15), how a crossterm key event names
 //! one, and how its hint is written (MK-19).
 //!
 //! Without a keyboard protocol a terminal sends bytes, and some keys send
 //! the same ones: Ctrl+I is Tab, Ctrl+M is Enter, Ctrl+H is Backspace and
 //! Ctrl+J is a line feed, Ctrl+Shift+R is Ctrl+R, and Alt+R is Escape then
 //! `r`. A shortcut that cannot be told apart is never decoded and its hint
-//! is never shown (MK-12); it stays reachable from the menu (IA-16).
+//! is never shown (MK-12); it stays reachable from the menu (IA-16). With
+//! the kitty keyboard protocol ([`KeyInput::Kitty`], MK-15), these keys
+//! arrive as escape codes of their own.
 //!
 //! Ctrl with a letter reaches the TUI only while the terminal is in raw
 //! mode, with `ISIG` and `IEXTEN` off, as crossterm's `enable_raw_mode`
@@ -24,11 +26,11 @@ use manyui_core::{Document, Labels, Shortcut, ShortcutKey, StandardCommand, Widg
 /// shortcuts `manyui-tui` receives (MUI-068 MK-12, MK-13) and the hints it
 /// shows. Set it with [`crate::DocumentController::set_key_input`].
 ///
-/// These modes are without a keyboard protocol, and assume raw mode (see
-/// [`KeyInput::receives`]). MUI-068's stage 3c adds the kitty keyboard
-/// protocol's mode here, entered only once the terminal has answered its
-/// query (MK-15, MK-15a), in which every shortcut of the vocabulary but the
-/// reserved ones is received; match with a wildcard arm.
+/// Every mode assumes raw mode (see [`KeyInput::receives`]). The legacy
+/// ones are without a keyboard protocol; [`KeyInput::Kitty`] is entered
+/// only once the terminal has answered the protocol's query
+/// (`KeyboardProtocol`, with the `crossterm` feature, MK-15, MK-15a). More
+/// modes may come: match with a wildcard arm.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum KeyInput {
@@ -48,6 +50,16 @@ pub enum KeyInput {
     /// `ESC [ 3 ; 2 ~` for Shift+Delete: `xterm-256color` and the
     /// terminals that report it, and tmux.
     LegacyXterm,
+    /// The kitty keyboard protocol's disambiguation mode (MUI-068 MK-15),
+    /// pushed once the terminal has answered its query
+    /// (`KeyboardProtocol::enter`, MK-15a), never from `TERM`: a
+    /// key with Ctrl or Alt, Escape, and the function keys, Delete and
+    /// Insert with any modifier arrive as escape codes of their own, so Alt
+    /// with a letter, Ctrl with I, M, H and J, Ctrl with Shift and Ctrl with
+    /// a digit are told apart. A key that types text, a letter alone or
+    /// with Shift, still arrives as that text (see
+    /// [`Self::shift_from_case`]).
+    Kitty,
 }
 
 impl KeyInput {
@@ -93,6 +105,17 @@ impl KeyInput {
     ///   with a digit;
     /// - in [`Self::LegacyScreen`], never Ctrl+A, GNU screen's prefix key.
     ///
+    /// With the kitty protocol ([`Self::Kitty`], MK-15), every shortcut of
+    /// the vocabulary, the reserved ones aside, which the core refuses,
+    /// but:
+    ///
+    /// - Ctrl+C, Interrupt (SC-07), and Ctrl+S and Ctrl+Q, never received by
+    ///   `manyui-tui` (MK-12);
+    /// - Ctrl+Shift with T, N, W and F, which terminal emulators keep for
+    ///   their tabs, windows and search (MK-12);
+    /// - Shift with a digit, which types another character, sent as text;
+    /// - Shift+Insert, which the terminal takes for its own paste (MK-10a).
+    ///
     /// This assumes raw mode, with `ISIG` and `IEXTEN` off, as crossterm's
     /// `enable_raw_mode` sets it: outside it Ctrl+C sends SIGINT, Ctrl+Z
     /// suspends, Ctrl+V quotes the next key, and Ctrl+X, Ctrl+V, Ctrl+A
@@ -109,6 +132,7 @@ impl KeyInput {
                 !prefix && legacy_receives(shortcut, false)
             }
             Self::LegacyXterm => legacy_receives(shortcut, true),
+            Self::Kitty => kitty_receives(shortcut),
         }
     }
 
@@ -121,9 +145,18 @@ impl KeyInput {
     /// [`case_swapped`]). Ctrl with a letter sends one control byte whatever
     /// the case, so Caps Lock changes nothing there, and Ctrl with Shift is
     /// never received (MK-13).
+    ///
+    /// The kitty protocol's disambiguation mode ([`Self::Kitty`]) changes
+    /// nothing here: a key that types text, a letter alone or with Shift,
+    /// still arrives as that text, `X` with Shift or with Caps Lock alike.
+    /// It reports the real Shift, and Caps Lock apart, only on the keys it
+    /// sends as escape codes, with Ctrl or Alt, which this rule does not
+    /// cover. Only its mode that reports every key as an escape code would
+    /// tell them apart, and that mode would also send text keys as key
+    /// codes, which a text entry cannot take without the text they type.
     pub(crate) fn shift_from_case(self) -> bool {
         match self {
-            Self::Legacy | Self::LegacyScreen | Self::LegacyXterm => true,
+            Self::Legacy | Self::LegacyScreen | Self::LegacyXterm | Self::Kitty => true,
         }
     }
 }
@@ -157,13 +190,40 @@ fn legacy_receives(shortcut: &Shortcut, parameters: bool) -> bool {
     }
 }
 
+/// [`KeyInput::receives`] with the kitty keyboard protocol (MK-15).
+fn kitty_receives(shortcut: &Shortcut) -> bool {
+    let Shortcut {
+        primary,
+        shift,
+        alt,
+        key,
+    } = *shortcut;
+    match key {
+        ShortcutKey::Letter(letter) if letter.is_ascii_lowercase() => {
+            // Interrupt, XOFF and XON (SC-07, MK-12), and the terminal
+            // emulator's own keys (MK-12).
+            let never = matches!(letter, 'c' | 's' | 'q');
+            let emulator = shift && matches!(letter, 't' | 'n' | 'w' | 'f');
+            !primary || !(never || emulator)
+        }
+        // With Shift alone a digit types another character.
+        ShortcutKey::Digit(digit) => digit <= 9 && (!shift || primary || alt),
+        ShortcutKey::F(number) => (1..=12).contains(&number),
+        ShortcutKey::Delete => true,
+        ShortcutKey::Insert => !shift,
+        _ => false,
+    }
+}
+
 /// The shortcut a crossterm key event names, before [`KeyInput::receives`]
 /// says whether it can be told apart: Ctrl, Alt and Shift with a letter, a
 /// digit, F1 to F12, Delete or Insert. The character typed tells Shift on
 /// a letter, since some terminals report Shift with an upper-case
-/// character and some do not; Ctrl with Shift keeps it. A key with Super,
-/// Hyper or Meta, and every other key, names none. Never a raw key for the
-/// host: only a shortcut that the screen binds goes further (MK-01).
+/// character and some do not; Ctrl or Alt with Shift keeps it, since the
+/// kitty protocol reports the letter in lower case with Shift. A key with
+/// Super, Hyper or Meta, and every other key, names none. Never a raw key
+/// for the host: only a shortcut that the screen binds goes further
+/// (MK-01).
 #[cfg(feature = "crossterm")]
 pub(crate) fn decode_shortcut(event: &ratatui::crossterm::event::KeyEvent) -> Option<Shortcut> {
     use ratatui::crossterm::event::{KeyCode, KeyModifiers};
@@ -177,7 +237,7 @@ pub(crate) fn decode_shortcut(event: &ratatui::crossterm::event::KeyEvent) -> Op
     let (key, shift) = match event.code {
         KeyCode::Char(ch) if ch.is_ascii_alphabetic() => (
             ShortcutKey::Letter(ch.to_ascii_lowercase()),
-            ch.is_ascii_uppercase() || (primary && shift),
+            ch.is_ascii_uppercase() || (shift && (primary || alt)),
         ),
         KeyCode::Char(ch) if ch.is_ascii_digit() => (ShortcutKey::Digit(ch as u8 - b'0'), shift),
         KeyCode::F(number) if (1..=12).contains(&number) => (ShortcutKey::F(number), shift),
@@ -239,9 +299,9 @@ pub fn shortcut_hint(shortcut: &Shortcut, labels: &Labels<'_>) -> Option<String>
 /// (SC-07): it comes from the menu and from a shortcut the host gives it
 /// in its [`manyui_core::StandardDecl`], such as Ctrl+Insert. Back and
 /// Forward are Alt+Left and Alt+Right, which are outside
-/// [`ShortcutKey`]'s vocabulary and arrive only with a keyboard protocol
-/// (MK-14, MK-15): they have none here either, and also come from a host's
-/// shortcut.
+/// [`ShortcutKey`]'s vocabulary and are received only with the kitty
+/// protocol (MK-14, MK-15): they have none here, and come as
+/// [`crate::DocumentKey::Standard`] there, and from a host's shortcut.
 pub(crate) fn standard_key(command: StandardCommand) -> Option<Shortcut> {
     let letter = match command {
         StandardCommand::Cut => 'x',
@@ -498,6 +558,64 @@ mod tests {
         assert!(!screen.receives(&f2));
     }
 
+    /// MK-15: with the kitty protocol, every shortcut of the vocabulary is
+    /// received, every legacy mode's included, but Ctrl+C, Ctrl+S and
+    /// Ctrl+Q, the emulator's Ctrl+Shift keys, Shift with a digit and
+    /// Shift+Insert; and Shift on a letter is still read from its case.
+    #[test]
+    fn the_kitty_table() {
+        let f = |number| Shortcut::new(ShortcutKey::F(number));
+        let delete = Shortcut::new(ShortcutKey::Delete);
+        let insert = Shortcut::new(ShortcutKey::Insert);
+        let digit = |digit| Shortcut::new(ShortcutKey::Digit(digit));
+        let kitty = KeyInput::Kitty;
+        let received = [
+            // Tab, Enter, Backspace and a line feed are keys of their own.
+            ctrl('i'),
+            ctrl('m'),
+            ctrl('h'),
+            ctrl('j'),
+            ctrl('r').with_shift(),
+            ctrl('h').with_shift(),
+            letter('r').with_alt(),
+            letter('r').with_alt().with_shift(),
+            digit(1).with_primary(),
+            digit(1).with_primary().with_shift(),
+            digit(1).with_alt(),
+            f(5).with_primary().with_shift(),
+            delete.with_shift().with_primary(),
+        ];
+        for shortcut in received {
+            assert!(kitty.receives(&shortcut), "{shortcut:?}");
+        }
+        let never = [
+            ctrl('c'),
+            ctrl('s'),
+            ctrl('q'),
+            ctrl('t').with_shift(),
+            ctrl('n').with_shift(),
+            ctrl('w').with_shift(),
+            ctrl('f').with_shift(),
+            digit(1).with_shift(),
+            insert.with_shift(),
+            insert.with_shift().with_primary(),
+            f(13),
+            f(0),
+        ];
+        for shortcut in never {
+            assert!(!kitty.receives(&shortcut), "{shortcut:?}");
+        }
+        for (shortcut, legacy, xterm) in table() {
+            if legacy || xterm {
+                assert!(kitty.receives(&shortcut), "{shortcut:?}");
+            }
+        }
+        assert!(kitty.shift_from_case());
+        assert!(case_swapped(kitty, &[], &letter('b').with_shift()));
+        let alt_b = letter('b').with_alt().with_shift();
+        assert!(!case_swapped(kitty, &[], &alt_b));
+    }
+
     /// MK-12: Shift with a letter that is alone a printable scroll key of
     /// [`manyui_core::SCROLL_KEYS`] pairs with that key in every legacy mode,
     /// whatever the screen binds; the bare key, Ctrl with it and Shift with
@@ -695,5 +813,40 @@ mod tests {
             let event = KeyEvent::new(code, modifiers);
             assert_eq!(decode_shortcut(&event), expected, "{event:?}");
         }
+    }
+
+    /// The kitty protocol's escape codes, as crossterm parses them (MK-15):
+    /// `CSI 105 ; 5 u` is Ctrl+I, apart from Tab, and `CSI 114 ; 4 u`
+    /// Alt+Shift+R, its letter in lower case with Shift; `CSI 114 ; 67 u`
+    /// is Alt+R with Caps Lock, which crossterm reports as a state.
+    #[cfg(feature = "crossterm")]
+    #[test]
+    fn kitty_events_name_shortcuts() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventState, KeyModifiers};
+        let shift = KeyModifiers::SHIFT;
+        let control = KeyModifiers::CONTROL;
+        let alt = KeyModifiers::ALT;
+        let digit = |digit| Shortcut::new(ShortcutKey::Digit(digit));
+        for (code, modifiers, expected) in [
+            (KeyCode::Char('i'), control, ctrl('i')),
+            (KeyCode::Char('m'), control, ctrl('m')),
+            (KeyCode::Char('h'), control, ctrl('h')),
+            (KeyCode::Char('j'), control, ctrl('j')),
+            (KeyCode::Char('r'), alt, letter('r').with_alt()),
+            (
+                KeyCode::Char('r'),
+                alt | shift,
+                letter('r').with_alt().with_shift(),
+            ),
+            (KeyCode::Char('r'), control | shift, ctrl('r').with_shift()),
+            (KeyCode::Char('1'), control, digit(1).with_primary()),
+            (KeyCode::Char('1'), alt, digit(1).with_alt()),
+        ] {
+            let event = KeyEvent::new(code, modifiers);
+            assert_eq!(decode_shortcut(&event), Some(expected), "{event:?}");
+        }
+        let mut caps = KeyEvent::new(KeyCode::Char('r'), alt);
+        caps.state = KeyEventState::CAPS_LOCK;
+        assert_eq!(decode_shortcut(&caps), Some(letter('r').with_alt()));
     }
 }
