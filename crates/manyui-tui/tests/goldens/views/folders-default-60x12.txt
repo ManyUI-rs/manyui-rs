@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+┌Home──────────────────────────────────────────────────────┐
+│   Name             Items                                 │
+│1) [-] home             4                                 │
+│2)       Documents     12                                 │
+│3)   [+] Music        250                                 │
+│4)       latest                                           │
+│5)     usb              3                                 │
+│                                                          │
+│                                                          │
+│                                                          │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+-- reversed --
+4: 3)   [+] Music        250
