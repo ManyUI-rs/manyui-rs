@@ -120,6 +120,14 @@ impl Shortcut {
     ///
     /// The list may grow; a host that lets the person choose a key asks
     /// here rather than keeping its own copy.
+    ///
+    /// Not reserved does not mean that the key acts. Building the document
+    /// may still refuse it, such as a letter or digit alone on a
+    /// destructive item command ([`ShortcutProblem::BareDestructive`]),
+    /// and on a given screen it may never act: a letter or digit alone
+    /// beside literal or untrusted text ([`crate::bare_shortcut_refused`])
+    /// or away from its drawn hint (IA-13, condition 4), or on a screen
+    /// holding a secret entry or a slot ([`crate::commands_act`]).
     pub fn is_reserved(&self, standard: Option<StandardCommand>, table: bool) -> bool {
         reserved(self, standard, table)
     }
