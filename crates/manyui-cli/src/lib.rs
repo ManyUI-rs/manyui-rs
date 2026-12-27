@@ -2659,3 +2659,72 @@ mod full_view_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod region_tests {
+    use super::*;
+    use manyui_core::{Align, Choice, Column, RegionRole, TableRow};
+
+    fn group(id: &str, label: &str, children: Vec<Widget>) -> Widget {
+        Widget::Group {
+            id: id.into(),
+            label: label.into(),
+            children,
+        }
+    }
+
+    fn files() -> Widget {
+        let table = Widget::Table {
+            id: "file-list".into(),
+            columns: vec![Column {
+                header: "Name".into(),
+                align: Align::Start,
+            }],
+            sort: None,
+            rows: ["a1", "b7"]
+                .into_iter()
+                .map(|id| TableRow {
+                    id: id.into(),
+                    cells: vec![id.into()],
+                })
+                .collect(),
+            window: None,
+            focused: None,
+        };
+        let open = Widget::Choice(Choice {
+            id: "open".into(),
+            label: "Open".into(),
+            enabled: true,
+        });
+        group("files", "Files", vec![table, open])
+    }
+
+    /// MUI-070 LR-14: line mode prints the regions as it prints groups, in
+    /// document order under their labels, as without the marks, until it
+    /// numbers the active region only (LR-37).
+    #[test]
+    fn regions_are_printed_as_their_groups() {
+        let home = Widget::Text {
+            id: "home".into(),
+            text: "/home".into(),
+        };
+        let places = group("places", "Places", vec![home]);
+        let root = group("root", "", vec![places, files()]);
+        let plain = Document::new("browser".into(), "Home".into(), root).unwrap();
+        let main = ("files", RegionRole::Main);
+        let roles = [("places", RegionRole::Navigation), main];
+        let marked = plain.clone().with_regions(&roles).unwrap();
+        let labels = Labels::english();
+        for numbered in [false, true] {
+            let options = LineOptions {
+                numbered,
+                ..LineOptions::default()
+            };
+            let printed = render_document_lines(&marked, &labels, &options).unwrap();
+            let before = render_document_lines(&plain, &labels, &options).unwrap();
+            assert_eq!(printed, before);
+            let places = printed.find("Places").unwrap();
+            assert!(places < printed.find("Files").unwrap(), "{printed}");
+        }
+    }
+}

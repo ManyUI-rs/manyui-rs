@@ -391,7 +391,7 @@ fn enabled_entries(document: &Document) -> Vec<String> {
 impl DocumentController {
     pub fn new(document: &Document) -> Self {
         let screen = document.choice_screen();
-        let navigation = Navigation::new(&screen);
+        let mut navigation = Navigation::new(&screen);
         let lists: Vec<Zone> = document
             .entries()
             .into_iter()
@@ -408,7 +408,23 @@ impl DocumentController {
         let entries = enabled_entries(document);
         // Focus starts in the first tree, table or tiles, the screen's
         // content, or else in the first text entry.
-        let zone = (!lists.is_empty() || !entries.is_empty()).then_some(0);
+        let mut zone = (!lists.is_empty() || !entries.is_empty()).then_some(0);
+        // On a screen with regions, in `Main`'s first zone, not in the
+        // region that comes first, such as a path bar (MUI-070 LR-17).
+        if let Some(first) = document.first_focus() {
+            let list = lists.iter().position(|list| list.widget() == first);
+            let entry = entries.iter().position(|entry| entry == first);
+            let choice = screen
+                .choices
+                .iter()
+                .position(|choice| choice.id == first && choice.enabled);
+            if let Some(index) = list.or_else(|| entry.map(|index| lists.len() + index)) {
+                zone = Some(index);
+            } else if let Some(index) = choice {
+                zone = None;
+                navigation.focused = Some(index);
+            }
+        }
         let (action_keys, widget_keys) = bound_keys(document);
         let menus = has_menus(document);
         Self {
@@ -2729,3 +2745,6 @@ mod shortcut_tests;
 
 #[cfg(test)]
 mod menu_tests;
+
+#[cfg(test)]
+mod region_tests;
