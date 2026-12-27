@@ -96,6 +96,33 @@ impl Shortcut {
     pub fn is_bare(&self) -> bool {
         bare(self)
     }
+
+    /// Whether no document may bind this shortcut (MUI-061 IA-11, MUI-068
+    /// MK-10, MK-10a, MUI-070 LR-24), because the gate, text editing, a
+    /// terminal or a console keeps it on at least one renderer: what
+    /// [`DocumentError::ReservedShortcut`] refuses, asked before building
+    /// the document. `standard` is the standard command it would be
+    /// declared for, `None` for an item command or an action; `table` is
+    /// whether it is declared on a table, whose `s` and `S` sort.
+    ///
+    /// Reserved today:
+    ///
+    /// - Primary with Alt and any key: consoles switch on Ctrl+Alt with a
+    ///   function key, and AltGr may arrive as Ctrl+Alt;
+    /// - Primary with A, C, Q, V, X, Y or Z, with or without Shift (copy,
+    ///   paste, cut, select all, undo, redo, Interrupt);
+    /// - the letters a terminal scrolls with, alone or with Shift (`b`,
+    ///   `j`, `k`, `g`, `G`), and on a table `s` and `S`;
+    /// - Alt with a function key, F10 and Shift+F10 (the menu), F6 and
+    ///   Shift+F6 (regions), and Primary with Delete (delete a word);
+    /// - Shift+Insert and Primary+Insert, except as Paste's and Copy's own
+    ///   standard command shortcut.
+    ///
+    /// The list may grow; a host that lets the person choose a key asks
+    /// here rather than keeping its own copy.
+    pub fn is_reserved(&self, standard: Option<StandardCommand>, table: bool) -> bool {
+        reserved(self, standard, table)
+    }
 }
 
 /// The key of a [`Shortcut`] (MUI-068 MK-07).

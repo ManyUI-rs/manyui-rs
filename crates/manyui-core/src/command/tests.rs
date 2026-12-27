@@ -404,11 +404,16 @@ fn reserved_keys_are_refused() {
     for shortcut in keys {
         assert!(reserved(files(Vec::new()), shortcut), "{shortcut:?}");
         assert!(reserved(no_table(), shortcut), "{shortcut:?}");
+        // A host asks the same before building a document.
+        assert!(shortcut.is_reserved(None, true), "{shortcut:?}");
+        assert!(shortcut.is_reserved(None, false), "{shortcut:?}");
     }
     // `s` and `S` sort a table, so only a screen holding one reserves them.
     for shortcut in [letter('s'), letter('s').with_shift()] {
         assert!(reserved(files(Vec::new()), shortcut));
         assert!(!reserved(no_table(), shortcut));
+        assert!(shortcut.is_reserved(None, true));
+        assert!(!shortcut.is_reserved(None, false));
         assert!(no_table()
             .with_item_commands("files", vec![command("open", Some(shortcut))])
             .is_ok());
@@ -488,6 +493,7 @@ fn the_keys_file_manager_asked_for_are_accepted() {
                 .is_ok(),
             "{shortcut:?}"
         );
+        assert!(!shortcut.is_reserved(None, true), "{shortcut:?}");
     }
     // All at once: none is another's.
     let commands = accepted
