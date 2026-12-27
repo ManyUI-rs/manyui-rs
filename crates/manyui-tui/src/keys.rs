@@ -20,7 +20,7 @@
 //! the next key, and so on. The renderer's keys of Cut, Paste, Select all
 //! and Undo, Ctrl+X, Ctrl+V, Ctrl+A and Ctrl+Z (SC-05), and every
 //! Ctrl+letter shortcut of a host, need it.
-use manyui_core::{Document, Shortcut, ShortcutKey, StandardCommand, Widget};
+use manyui_core::{bare_shortcut_refused, Document, Shortcut, ShortcutKey, StandardCommand, Widget};
 
 /// What the terminal's keyboard input tells apart, which decides the
 /// shortcuts `manyui-tui` receives (MUI-068 MK-12, MK-13) and the hints it
@@ -314,23 +314,6 @@ pub(crate) fn bare(shortcut: &Shortcut) -> bool {
         && matches!(shortcut.key, ShortcutKey::Letter(_) | ShortcutKey::Digit(_))
 }
 
-/// MUI-061 IA-13, condition 3: a letter or digit alone, or with Shift, never
-/// acts on a screen holding text marked literal (UT-13) or untrusted
-/// (MUI-043), where what a person types may be read off the screen. The
-/// other part of the condition, never on a destructive command, is the
-/// core's: [`Document::with_item_commands`] refuses such a binding
-/// ([`manyui_core::ShortcutProblem::BareDestructive`]), so no document
-/// holds one to test here.
-fn bare_refused(document: &Document, shortcut: &Shortcut) -> bool {
-    let marked = !document.literals().is_empty()
-        || !document.literal_columns().is_empty()
-        || !document.untrusted_columns().is_empty()
-        || holds(document, |widget| {
-            matches!(widget, Widget::Untrusted { .. })
-        });
-    bare(shortcut) && marked
-}
-
 /// The letter of `shortcut` when it is a letter alone or with Shift, without
 /// Primary or Alt: the keys whose Shift Caps Lock swaps (MK-12).
 fn plain_letter(shortcut: &Shortcut) -> Option<char> {
@@ -399,7 +382,7 @@ pub(crate) fn acts(input: KeyInput, document: &Document, shortcut: &Shortcut) ->
     keys_allowed(document)
         && input.receives(shortcut)
         && !swapped
-        && !bare_refused(document, shortcut)
+        && !bare_shortcut_refused(document, shortcut)
 }
 
 /// Whether `shortcut` acts while a text entry has the focus (MUI-061

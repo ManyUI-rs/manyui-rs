@@ -189,7 +189,9 @@ pub(crate) fn draw(
     let title = target(document, &shown, &menu.widget, &menu.item);
     shown.check(&title)?;
     let unavailable = shown.console(&shown.field(labels.unavailable, false));
-    // An entry's hint is that of its first key that acts here (MK-12).
+    // An entry's hint is that of its first key that acts here (MK-12): the
+    // core refuses a letter alone on literal or untrusted text (IA-13), and
+    // `keys::acts`, which routes the keys, checks it again.
     let acts = |shortcut: &Shortcut| keys::acts(input, document, shortcut);
     let mut texts = Vec::with_capacity(menu.entries.len());
     for (index, entry) in menu.entries.iter().enumerate() {
@@ -204,7 +206,7 @@ pub(crate) fn draw(
         let label = shown.console(&shown.field(label, false));
         let left = format!("{marker}{label}{suffix}");
         let hint = entry
-            .hint(labels, keys::standard_key, acts)
+            .hint(document, labels, keys::standard_key, acts)
             .map(|hint| shown.console(&shown.field(&hint, false)));
         shown.check(&left)?;
         if let Some(hint) = &hint {
