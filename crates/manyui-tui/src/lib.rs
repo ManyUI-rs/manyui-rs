@@ -37,11 +37,13 @@
 //! The kitty keyboard protocol (MUI-068 MK-15, MK-15a): with the
 //! `crossterm` feature, `KeyboardProtocol::enter` queries the terminal and
 //! pushes the protocol's disambiguation mode only if it answers, so that
-//! Alt with a letter, Ctrl with I, M, H and J, Ctrl with Shift, and Alt+Left
-//! and Alt+Right for Back and Forward ([`DocumentKey::Standard`]) are
-//! received ([`KeyInput::Kitty`]); it pops the mode on drop, on a panic,
-//! before a private view and on suspend. A terminal that does not answer
-//! keeps its legacy mode.
+//! Alt with a letter, Ctrl with I, M, H and J, Ctrl with Shift on a
+//! function key, Delete or Insert, and Alt+Left and Alt+Right for Back and
+//! Forward ([`DocumentKey::Standard`]) are received ([`KeyInput::Kitty`]);
+//! it pops the mode on drop, on a panic, before a private view and on
+//! suspend. A terminal that does not answer keeps its legacy mode and is
+//! never asked again, and `KeyboardProtocol::is_late_answer` drops an
+//! answer that comes after the wait (MK-15b).
 mod input;
 #[cfg(feature = "crossterm")]
 mod kitty;

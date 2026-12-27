@@ -263,7 +263,7 @@ fn main() -> ExitCode {
     let mut terminal = ratatui::init();
     // The kitty keyboard protocol where the terminal answers its query,
     // else the legacy row of `TERM` (MUI-068 MK-15, MK-15a).
-    let keys = KeyboardProtocol::enter(KeyInput::from_env());
+    let mut keys = KeyboardProtocol::enter(KeyInput::from_env());
     let mut controller = DocumentController::new(&document).with_key_input(keys.input());
     let code = loop {
         let drawn = terminal.draw(|frame| {
@@ -291,6 +291,10 @@ fn main() -> ExitCode {
         match event::poll(Duration::from_millis(500)) {
             Ok(true) => match event::read() {
                 Ok(Event::Key(key)) => {
+                    // An answer to the query that came after the wait.
+                    if keys.is_late_answer(&key) {
+                        continue;
+                    }
                     let Some(key) = controller.decode_key(&key) else {
                         continue;
                     };

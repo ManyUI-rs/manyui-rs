@@ -13,10 +13,13 @@
 //! never reach the decoder: the reading stops at the end of the device
 //! attributes answer, or at the first byte that is not an answer. An
 //! answer the timeout cuts is read to its end, waiting at most as long
-//! again, so that its rest never arrives as keys; an answer that arrives
-//! whole after the timeout is read later by crossterm, which parses both
-//! answers as replies, never as keys. A key pressed during the query,
-//! before any frame is drawn, is lost.
+//! again, so that its rest never arrives as keys. An answer that arrives
+//! later still is read by crossterm, which parses it whole as a reply that
+//! its `read` and `poll` never return, except in two cases that
+//! [`KeyboardProtocol::is_late_answer`] recognises and drops (MK-15b). A
+//! terminal that answers neither query is not asked again, on resume or
+//! after a private view. A key pressed during the query, before any frame
+//! is drawn, is lost.
 //!
 //! Only the disambiguation mode is pushed (`DISAMBIGUATE_ESCAPE_CODES`),
 //! as MK-15 asks, not the mode that reports repeats and releases
@@ -27,10 +30,13 @@
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Once;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::{
-    event::{KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags},
+    event::{
+        KeyCode, KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags,
+        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    },
     ExecutableCommand,
 };
 
@@ -48,6 +54,15 @@ const QUERY: &[u8] = b"\x1b[?u\x1b[c";
 /// a few parameters, and more is malformed.
 #[cfg_attr(not(unix), allow(dead_code))]
 const MAX_ANSWERS: usize = 128;
+
+/// How long after the query an answer may still arrive and be dropped
+/// (MK-15b): ten times the wait, for a slow link.
+const LATE_WINDOW: Duration = Duration::from_secs(2);
+
+/// How long an Escape waits for more input, to tell the start of an answer
+/// that crossterm cut after its Escape from the Escape key: the rest of an
+/// answer comes in the same burst, and a person never types that fast.
+const LOOKAHEAD: Duration = Duration::from_millis(20);
 
 /// Whether the mode is pushed now, for the panic hook and private views.
 static PUSHED: AtomicBool = AtomicBool::new(false);
@@ -79,9 +94,16 @@ static PUSHED: AtomicBool = AtomicBool::new(false);
 /// exits without dropping the guard; on the alternate screen, the mode is
 /// popped by the guard, and by the panic hook it installs before the hook
 /// that was set, such as `ratatui::init`'s. One guard at a time.
+///
+/// A terminal that answers neither query falls back once the wait is over,
+/// with nothing pushed, and is never asked again: [`Self::resume`] and
+/// [`crate::PrivateTerminal`] push the mode again only after a query that
+/// succeeded. Its answers may still arrive later: give each key event
+/// read from crossterm to [`Self::is_late_answer`] before decoding it.
 #[derive(Debug)]
 pub struct KeyboardProtocol {
     input: KeyInput,
+    late: LateAnswers,
 }
 
 impl KeyboardProtocol {
@@ -89,18 +111,46 @@ impl KeyboardProtocol {
     /// otherwise push nothing and keep `fallback`, the legacy mode of
     /// MK-13's table, such as [`KeyInput::from_env`]. Nothing is sent
     /// without raw mode, where the terminal would echo the answers, when
-    /// standard output is not a terminal, or outside Unix.
+    /// standard output is not a terminal, or outside Unix. The query is sent
+    /// once: nothing here asks again.
     pub fn enter(fallback: KeyInput) -> Self {
-        let kitty = query(KITTY_QUERY_TIMEOUT).unwrap_or(false);
-        if kitty {
+        let answer = query(KITTY_QUERY_TIMEOUT).unwrap_or(Answer::legacy(Late::Whole));
+        let late = LateAnswers::after(answer.late, Instant::now());
+        if answer.kitty {
             pop_on_panic();
             if push().is_ok() {
                 return Self {
                     input: KeyInput::Kitty,
+                    late,
                 };
             }
         }
-        Self { input: fallback }
+        Self {
+            input: fallback,
+            late,
+        }
+    }
+
+    /// Whether `event`, a key event read from crossterm, belongs to an
+    /// answer to the query that arrived after the wait, and is to be
+    /// dropped before decoding (MK-15b), so that none of it is typed into a
+    /// text entry or acts as a shortcut.
+    ///
+    /// Crossterm 0.28 parses a whole kitty answer, `CSI ? flags u`, and a
+    /// whole device attributes answer, `CSI ? params c`, as replies that its
+    /// `read` and `poll` never return, and keeps an answer split across
+    /// reads in its buffer until it ends. Two paths still leak, and are what
+    /// this recognises: an Escape that ends a read with nothing after it
+    /// yet, which crossterm reads as the Escape key and the rest of the
+    /// answer as printable keys; and the rest of an answer that the wait cut
+    /// after reading its start, which arrives without it. So, for two
+    /// seconds after the query, and only if an answer may still arrive: an
+    /// Escape followed within 20 ms by more input, then `[`, `?`, digits and
+    /// `;` up to `u` or `c`; and first, after a cut answer, its rest. An
+    /// Escape pressed alone is kept, since nothing follows it at once.
+    pub fn is_late_answer(&mut self, event: &KeyEvent) -> bool {
+        let more = || ratatui::crossterm::event::poll(LOOKAHEAD).unwrap_or(false);
+        self.late.drops(event, Instant::now(), more)
     }
 
     /// What the terminal tells apart: [`KeyInput::Kitty`] when the mode was
@@ -118,8 +168,8 @@ impl KeyboardProtocol {
     }
 
     /// Push the mode again after [`Self::suspend`], once the host has put
-    /// the terminal back in raw mode on the alternate screen; nothing
-    /// without the protocol.
+    /// the terminal back in raw mode on the alternate screen; nothing, and
+    /// no new query, when the first query did not succeed.
     pub fn resume(&self) -> io::Result<()> {
         if self.input == KeyInput::Kitty {
             push()
@@ -190,15 +240,53 @@ fn pop_on_panic() {
     });
 }
 
-/// Send the query to the terminal of this process and read its answers:
-/// whether the kitty answer came first (MK-15a).
+/// What the query gave (MK-15a, MK-15b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Answer {
+    /// The kitty answer came first, within the wait.
+    kitty: bool,
+    /// What of the answers may still arrive.
+    late: Late,
+}
+
+impl Answer {
+    /// No kitty answer within the wait.
+    fn legacy(late: Late) -> Self {
+        Self { kitty: false, late }
+    }
+
+    /// The kitty answer, then the device attributes answer, within the wait.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    fn kitty() -> Self {
+        Self {
+            kitty: true,
+            late: Late::Nothing,
+        }
+    }
+}
+
+/// What of the answers may still arrive once the query is over.
+#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Late {
+    /// Nothing: the device attributes answer, the last one, was read, or no
+    /// query was sent.
+    Nothing,
+    /// Either answer, whole.
+    Whole,
+    /// First the rest of an answer that the wait cut, then either answer.
+    Tail,
+}
+
+/// Send the query to the terminal of this process and read its answers
+/// (MK-15a).
 #[cfg(unix)]
-fn query(timeout: Duration) -> io::Result<bool> {
+fn query(timeout: Duration) -> io::Result<Answer> {
     use std::io::IsTerminal;
     use std::os::fd::AsFd;
     let stdout = io::stdout();
     if !stdout.is_terminal() || !ratatui::crossterm::terminal::is_raw_mode_enabled()? {
-        return Ok(false);
+        return Ok(Answer::legacy(Late::Nothing));
     }
     // Where crossterm reads its keys: standard input when it is the
     // terminal, else the controlling terminal.
@@ -216,20 +304,20 @@ fn query(timeout: Duration) -> io::Result<bool> {
 
 /// No kitty protocol outside Unix: the Windows console has none.
 #[cfg(not(unix))]
-fn query(_timeout: Duration) -> io::Result<bool> {
-    Ok(false)
+fn query(_timeout: Duration) -> io::Result<Answer> {
+    Ok(Answer::legacy(Late::Nothing))
 }
 
 /// Write the query to `output`, then read the answers from `input` for at
 /// most `timeout`: whether the kitty answer came before the device
-/// attributes answer. Nothing past the end of the device attributes answer
-/// is read.
+/// attributes answer, and what may still arrive. Nothing past the end of
+/// the device attributes answer is read.
 #[cfg(unix)]
 fn negotiate(
     input: std::os::fd::BorrowedFd<'_>,
     output: &mut impl io::Write,
     timeout: Duration,
-) -> io::Result<bool> {
+) -> io::Result<Answer> {
     use rustix::event::{PollFd, PollFlags};
     use rustix::io::Errno;
     output.write_all(QUERY)?;
@@ -238,12 +326,17 @@ fn negotiate(
     let mut extended = false;
     let mut bytes = Vec::with_capacity(32);
     loop {
-        if let Some(kitty) = answered(&bytes) {
-            // An answer read to its end after the timeout is too late.
-            return Ok(kitty && !extended);
+        match answered(&bytes) {
+            // An answer read to its end after the wait is too late.
+            Some(Answered::Kitty) if !extended => return Ok(Answer::kitty()),
+            Some(Answered::Kitty | Answered::Attributes) => {
+                return Ok(Answer::legacy(Late::Nothing));
+            }
+            Some(Answered::Malformed) => return Ok(Answer::legacy(Late::Whole)),
+            None => {}
         }
         if bytes.len() >= MAX_ANSWERS {
-            return Ok(false);
+            return Ok(Answer::legacy(Late::Whole));
         }
         let mut left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() && !extended && inside_reply(&bytes) {
@@ -254,7 +347,12 @@ fn negotiate(
             left = timeout;
         }
         if left.is_zero() {
-            return Ok(false);
+            let late = if inside_reply(&bytes) {
+                Late::Tail
+            } else {
+                Late::Whole
+            };
+            return Ok(Answer::legacy(late));
         }
         let millis = i32::try_from(left.as_millis()).unwrap_or(i32::MAX).max(1);
         let mut fds = [PollFd::new(&input, PollFlags::IN)];
@@ -267,11 +365,12 @@ fn negotiate(
         // A terminal that cannot be polled, as macOS reports a device with
         // `POLLNVAL`, is never read, which could block: legacy mode.
         if !fds[0].revents().contains(PollFlags::IN) {
-            return Ok(false);
+            return Ok(Answer::legacy(Late::Whole));
         }
         let mut byte = [0u8; 1];
         match rustix::io::read(input, &mut byte) {
-            Ok(0) => return Ok(false),
+            // The terminal is gone.
+            Ok(0) => return Ok(Answer::legacy(Late::Nothing)),
             Ok(_) => bytes.push(byte[0]),
             Err(Errno::INTR | Errno::AGAIN) => {}
             Err(error) => return Err(error.into()),
@@ -291,13 +390,23 @@ fn inside_reply(bytes: &[u8]) -> bool {
     !rest.is_empty()
 }
 
-/// What the bytes read so far answer (MK-15a): `None` while an answer is
-/// still incomplete, `Some(true)` once a kitty answer, `CSI ? flags u`, is
-/// followed by the device attributes answer, `CSI ? params c`, and
-/// `Some(false)` for the device attributes answer alone or anything
-/// malformed.
+/// What the answers read so far say (MK-15a), once they say it.
 #[cfg_attr(not(unix), allow(dead_code))]
-fn answered(bytes: &[u8]) -> Option<bool> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answered {
+    /// A kitty answer, `CSI ? flags u`, then the device attributes answer,
+    /// `CSI ? params c`.
+    Kitty,
+    /// The device attributes answer alone.
+    Attributes,
+    /// Anything else.
+    Malformed,
+}
+
+/// What the bytes read so far answer: `None` while an answer is still
+/// incomplete.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn answered(bytes: &[u8]) -> Option<Answered> {
     let mut rest = bytes;
     let mut kitty = false;
     loop {
@@ -307,8 +416,9 @@ fn answered(bytes: &[u8]) -> Option<bool> {
                 kitty = true;
                 rest = &rest[length..];
             }
-            Reply::Attributes => return Some(kitty),
-            Reply::Kitty(_) | Reply::Malformed => return Some(false),
+            Reply::Attributes if kitty => return Some(Answered::Kitty),
+            Reply::Attributes => return Some(Answered::Attributes),
+            Reply::Kitty(_) | Reply::Malformed => return Some(Answered::Malformed),
         }
     }
 }
@@ -346,9 +456,98 @@ fn reply(bytes: &[u8]) -> Reply {
     Reply::Partial
 }
 
+/// Recognises, among crossterm's key events, the answers to the query
+/// that arrive after the wait (MK-15b); see
+/// [`KeyboardProtocol::is_late_answer`].
+#[derive(Debug)]
+struct LateAnswers {
+    /// Until when an answer may still arrive; `None` once none can.
+    until: Option<Instant>,
+    /// The rest of a cut answer may come first, without its start.
+    tail: bool,
+    /// Where in an answer the last key dropped was.
+    at: Within,
+}
+
+/// A place in an answer, `ESC [ ? params u` or `ESC [ ? params c`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Within {
+    Start,
+    Escape,
+    Bracket,
+    Params,
+}
+
+impl LateAnswers {
+    /// After a query that ended at `now`, leaving `late` to arrive.
+    fn after(late: Late, now: Instant) -> Self {
+        Self {
+            until: (late != Late::Nothing).then(|| now + LATE_WINDOW),
+            tail: late == Late::Tail,
+            at: Within::Start,
+        }
+    }
+
+    /// Whether `event`, read at `now`, is a key of a late answer, to be
+    /// dropped; `more` says whether more input follows at once, and is
+    /// asked only for an Escape that may start one.
+    fn drops(&mut self, event: &KeyEvent, now: Instant, more: impl FnOnce() -> bool) -> bool {
+        let Some(until) = self.until else {
+            return false;
+        };
+        if now >= until {
+            self.until = None;
+            return false;
+        }
+        let key = match event.code {
+            _ if event.kind != KeyEventKind::Press => None,
+            KeyCode::Esc if event.modifiers.is_empty() => Some('\u{1b}'),
+            KeyCode::Char(ch) if shift_at_most(event.modifiers) => Some(ch),
+            _ => None,
+        };
+        // Only the first key may be the rest of a cut answer.
+        let tail = std::mem::take(&mut self.tail);
+        let escape = self.at == Within::Start && key == Some('\u{1b}') && more();
+        let next = match (self.at, key) {
+            (Within::Start, Some('\u{1b}')) if escape => Within::Escape,
+            (Within::Escape, Some('[')) => Within::Bracket,
+            (Within::Bracket, Some('?')) => Within::Params,
+            (Within::Params, Some('0'..='9' | ';')) => Within::Params,
+            (Within::Params, Some('u' | 'c')) => self.ended(key),
+            // The rest of a cut answer, from any of its bytes on.
+            (Within::Start, Some('[')) if tail => Within::Bracket,
+            (Within::Start, Some('?')) if tail => Within::Params,
+            (Within::Start, Some('0'..='9' | ';')) if tail => Within::Params,
+            (Within::Start, Some('u' | 'c')) if tail => self.ended(key),
+            _ => {
+                self.at = Within::Start;
+                return false;
+            }
+        };
+        self.at = next;
+        true
+    }
+
+    /// An answer ended with `key`: after the device attributes answer, the
+    /// last one, nothing more can arrive.
+    fn ended(&mut self, key: Option<char>) -> Within {
+        if key == Some('c') {
+            self.until = None;
+        }
+        Within::Start
+    }
+}
+
+/// No modifier but Shift: how crossterm reports a printable byte.
+fn shift_at_most(modifiers: KeyModifiers) -> bool {
+    modifiers.difference(KeyModifiers::SHIFT).is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{DocumentController, DocumentKey};
+    use manyui_core::{Choice, Document, Shortcut, ShortcutKey, TextEdit, Widget};
 
     const KITTY: &[u8] = b"\x1b[?0u";
     const ATTRIBUTES: &[u8] = b"\x1b[?62;22c";
@@ -361,13 +560,15 @@ mod tests {
     /// attributes answer; waiting while either is incomplete.
     #[test]
     fn only_a_kitty_answer_first_enters_the_protocol() {
-        assert_eq!(answered(&joined(&[KITTY, ATTRIBUTES])), Some(true));
-        assert_eq!(answered(b"\x1b[?1u\x1b[?6c"), Some(true));
+        let kitty = Some(Answered::Kitty);
+        let attributes = Some(Answered::Attributes);
+        assert_eq!(answered(&joined(&[KITTY, ATTRIBUTES])), kitty);
+        assert_eq!(answered(b"\x1b[?1u\x1b[?6c"), kitty);
         // The device attributes alone: tmux and screen, or any terminal
         // without the protocol.
-        assert_eq!(answered(ATTRIBUTES), Some(false));
+        assert_eq!(answered(ATTRIBUTES), attributes);
         // The kitty answer after the device attributes is too late.
-        assert_eq!(answered(&joined(&[ATTRIBUTES, KITTY])), Some(false));
+        assert_eq!(answered(&joined(&[ATTRIBUTES, KITTY])), attributes);
         // Incomplete: still waiting, until the timeout.
         let both = joined(&[KITTY, ATTRIBUTES]);
         for cut in 0..both.len() {
@@ -385,8 +586,156 @@ mod tests {
             b"\x1b[?6;x",
             b"\x1b\x1b",
         ] {
-            assert_eq!(answered(bytes), Some(false), "{bytes:?}");
+            assert_eq!(answered(bytes), Some(Answered::Malformed), "{bytes:?}");
         }
+    }
+
+    /// Key events as crossterm makes them of `text` when an answer's
+    /// Escape ends a read: the Escape key, then printable characters.
+    fn keys(text: &str) -> Vec<KeyEvent> {
+        text.chars()
+            .map(|ch| match ch {
+                '\u{1b}' => KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+                ch => KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            })
+            .collect()
+    }
+
+    /// The events of `burst`, which arrives at once at `now`, that the
+    /// filter lets through.
+    fn passed(late: &mut LateAnswers, burst: &[KeyEvent], now: Instant) -> Vec<KeyEvent> {
+        let mut passed = Vec::new();
+        for (index, event) in burst.iter().enumerate() {
+            if !late.drops(event, now, || index + 1 < burst.len()) {
+                passed.push(*event);
+            }
+        }
+        passed
+    }
+
+    /// Both answers, as a terminal sends them.
+    const LATE: &str = "\u{1b}[?0u\u{1b}[?62;22c";
+
+    fn choice(id: &str) -> Widget {
+        Widget::Choice(Choice {
+            id: id.into(),
+            label: id.to_uppercase(),
+            enabled: true,
+        })
+    }
+
+    fn screen(children: Vec<Widget>) -> Document {
+        let root = Widget::Group {
+            id: "root".into(),
+            label: String::new(),
+            children,
+        };
+        Document::new("late".into(), "Late".into(), root).unwrap()
+    }
+
+    /// MK-15b: answers that arrive after the wait, the Escape of each cut
+    /// from the rest as crossterm may read them, then a real key: only the
+    /// key reaches the controller, typed into a text entry or acting as a
+    /// bare-letter shortcut, and no Escape, `u`, `c` or digit does.
+    /// Crossterm's parser is private, so this tests our own layer, given
+    /// the events that parser makes of such answers.
+    #[test]
+    fn a_late_answer_then_a_key_reaches_only_the_key() {
+        let entry = Widget::TextEntry {
+            id: "name".into(),
+            label: "Name".into(),
+            value: String::new(),
+            caret: 0,
+            max_length: 63,
+            enabled: true,
+            error: None,
+        };
+        let typing = screen(vec![entry, choice("go")])
+            .with_action("go")
+            .unwrap();
+        let mut acting = screen(vec![choice("u"), choice("c"), choice("o")]);
+        for id in ["u", "c", "o"] {
+            let key = ShortcutKey::Letter(id.chars().next().unwrap());
+            acting = acting
+                .with_action(id)
+                .unwrap()
+                .with_shortcut(id, Shortcut::new(key))
+                .unwrap();
+        }
+        let typed = DocumentKey::Edit(TextEdit::Insert("o".into()));
+        let acted = DocumentKey::Shortcut(Shortcut::new(ShortcutKey::Letter('o')));
+        for (doc, key) in [(typing, typed), (acting, acted)] {
+            let c = DocumentController::new(&doc);
+            let now = Instant::now();
+            let mut late = LateAnswers::after(Late::Whole, now);
+            let mut events = passed(&mut late, &keys(LATE), now);
+            events.extend(passed(&mut late, &keys("o"), now));
+            let decoded: Vec<_> = events
+                .iter()
+                .filter_map(|event| c.decode_key(event))
+                .collect();
+            assert_eq!(decoded, [key]);
+        }
+    }
+
+    /// MK-15b: an Escape pressed alone passes, as does anything once no
+    /// answer can arrive: the wait is long over, the device attributes
+    /// answer, the last one, was dropped, or the query ended without
+    /// leaving one to arrive.
+    #[test]
+    fn only_answers_that_may_still_arrive_are_dropped() {
+        let now = Instant::now();
+        let escape = keys("\u{1b}");
+        let mut late = LateAnswers::after(Late::Whole, now);
+        assert_eq!(passed(&mut late, &escape, now), escape);
+        // The kitty answer alone keeps the filter, for the other one.
+        assert!(passed(&mut late, &keys("\u{1b}[?1u"), now).is_empty());
+        assert_eq!(passed(&mut late, &escape, now), escape);
+        // Not an answer: what differs passes.
+        let other = keys("\u{1b}[A");
+        assert_eq!(passed(&mut late, &other, now), &other[2..]);
+        assert!(passed(&mut late, &keys("\u{1b}[?6c"), now).is_empty());
+        let answer = keys(LATE);
+        assert_eq!(passed(&mut late, &answer, now), answer);
+        let mut late = LateAnswers::after(Late::Whole, now);
+        assert_eq!(passed(&mut late, &answer, now + LATE_WINDOW), answer);
+        let mut late = LateAnswers::after(Late::Nothing, now);
+        assert_eq!(passed(&mut late, &answer, now), answer);
+        // A digit or `u` typed by the person, with no answer before it.
+        let mut late = LateAnswers::after(Late::Whole, now);
+        let typed = keys("2u");
+        assert_eq!(passed(&mut late, &typed, now), typed);
+    }
+
+    /// MK-15b: the rest of an answer that the wait cut arrives first,
+    /// without its start, and is dropped with the answer after it; a key
+    /// first means no rest is coming.
+    #[test]
+    fn the_rest_of_a_cut_answer_is_dropped() {
+        let now = Instant::now();
+        for rest in ["0u\u{1b}[?62;22c", "?0u\u{1b}[?6c", "2;22c", ";22c", "c"] {
+            let mut late = LateAnswers::after(Late::Tail, now);
+            assert!(passed(&mut late, &keys(rest), now).is_empty(), "{rest:?}");
+        }
+        let mut late = LateAnswers::after(Late::Tail, now);
+        let typed = keys("j2c");
+        assert_eq!(passed(&mut late, &typed, now), typed);
+    }
+
+    /// MK-15b: a terminal that answers neither query is never asked again,
+    /// and nothing is pushed on resume or after a private view.
+    #[test]
+    fn a_failed_query_pushes_nothing_later() {
+        let protocol = KeyboardProtocol {
+            input: KeyInput::Legacy,
+            late: LateAnswers::after(Late::Whole, Instant::now()),
+        };
+        protocol.suspend().unwrap();
+        protocol.resume().unwrap();
+        assert!(!PUSHED.load(Ordering::SeqCst));
+        assert!(!pause_for_private());
+        resume_after_private(false);
+        assert!(!PUSHED.load(Ordering::SeqCst));
     }
 
     #[cfg(unix)]
@@ -395,49 +744,53 @@ mod tests {
         use std::io::{Read, Write};
         use std::os::fd::AsFd;
         use std::os::unix::net::UnixStream;
-        use std::time::Instant;
 
         /// Negotiate over a socket pair, the terminal having written
         /// `answers`: the result, what the terminal received, and the bytes
         /// left unread.
-        fn over(answers: &[u8], timeout: Duration) -> (bool, Vec<u8>, Vec<u8>) {
+        fn over(answers: &[u8], timeout: Duration) -> (Answer, Vec<u8>, Vec<u8>) {
             let (mut terminal, app) = UnixStream::pair().unwrap();
             terminal.write_all(answers).unwrap();
             let mut sent = Vec::new();
-            let kitty = negotiate(app.as_fd(), &mut sent, timeout).unwrap();
+            let answer = negotiate(app.as_fd(), &mut sent, timeout).unwrap();
             app.set_nonblocking(true).unwrap();
             let mut left = vec![0; 64];
             let read = (&app).read(&mut left).unwrap_or(0);
             left.truncate(read);
-            (kitty, sent, left)
+            (answer, sent, left)
         }
 
         #[test]
         fn the_query_is_sent_and_only_the_answers_are_read() {
             let answers = joined(&[KITTY, ATTRIBUTES, b"j"]);
-            let (kitty, sent, left) = over(&answers, KITTY_QUERY_TIMEOUT);
-            assert!(kitty);
+            let (answer, sent, left) = over(&answers, KITTY_QUERY_TIMEOUT);
+            assert_eq!(answer, Answer::kitty());
             assert_eq!(sent, QUERY);
             // A key after the answers is left for the decoder.
             assert_eq!(left, b"j");
             let answers = joined(&[ATTRIBUTES, KITTY]);
-            let (kitty, _, left) = over(&answers, KITTY_QUERY_TIMEOUT);
-            assert!(!kitty);
-            // Left for crossterm, which parses it as a reply.
+            let (answer, _, left) = over(&answers, KITTY_QUERY_TIMEOUT);
+            assert_eq!(answer, Answer::legacy(Late::Nothing));
+            // Left for crossterm, which parses it whole as a reply.
             assert_eq!(left, KITTY);
         }
 
-        /// MK-15a: a terminal that never answers, or answers in part,
-        /// keeps the legacy mode once the timeout is over; an answer the
-        /// timeout cuts is waited for once more, at most as long.
+        /// MK-15a, MK-15b: a terminal that never answers, or answers in
+        /// part, keeps the legacy mode once the timeout is over, and its
+        /// answers may still arrive; an answer the timeout cuts is waited
+        /// for once more, at most as long, and then its rest may arrive.
         #[test]
         fn a_terminal_that_does_not_answer_falls_back() {
             let timeout = Duration::from_millis(30);
             let cut: &[u8] = b"\x1b[?62;";
-            for (answers, waits) in [(&b""[..], 1), (KITTY, 1), (cut, 2)] {
+            for (answers, waits, late) in [
+                (&b""[..], 1, Late::Whole),
+                (KITTY, 1, Late::Whole),
+                (cut, 2, Late::Tail),
+            ] {
                 let start = Instant::now();
-                let (kitty, _, left) = over(answers, timeout);
-                assert!(!kitty, "{answers:?}");
+                let (answer, _, left) = over(answers, timeout);
+                assert_eq!(answer, Answer::legacy(late), "{answers:?}");
                 assert!(left.is_empty(), "{answers:?}");
                 assert!(start.elapsed() >= timeout * waits, "{answers:?}");
             }
@@ -457,7 +810,8 @@ mod tests {
                 terminal
             });
             let mut sent = Vec::new();
-            assert!(!negotiate(app.as_fd(), &mut sent, timeout).unwrap());
+            let answer = negotiate(app.as_fd(), &mut sent, timeout).unwrap();
+            assert_eq!(answer, Answer::legacy(Late::Nothing));
             let _terminal = late.join().unwrap();
             app.set_nonblocking(true).unwrap();
             let mut left = [0; 8];
@@ -473,8 +827,9 @@ mod tests {
                 ("screen-256color", KeyInput::LegacyScreen),
                 ("vt100", KeyInput::Legacy),
             ] {
-                let (kitty, _, left) = over(ATTRIBUTES, KITTY_QUERY_TIMEOUT);
-                assert!(!kitty && left.is_empty(), "{term}");
+                let (answer, _, left) = over(ATTRIBUTES, KITTY_QUERY_TIMEOUT);
+                assert_eq!(answer, Answer::legacy(Late::Nothing), "{term}");
+                assert!(left.is_empty(), "{term}");
                 assert_eq!(KeyInput::from_term(term), input);
             }
         }
