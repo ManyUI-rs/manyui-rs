@@ -138,10 +138,11 @@ pub enum FocusError {
 /// Scroll keys are clamped to the bounds reported by the last successful
 /// [`DocumentController::render`]; before that, they are ignored.
 ///
-/// The zones, reached with `NextZone` and `PreviousZone`, are those of the
-/// document the controller was made for: each tree, table or tiles, then
-/// each enabled text entry of the body and then of the footer, in document
-/// order, then the choices.
+/// The zones, reached with `NextZone` and `PreviousZone`, are each tree,
+/// table or tiles of the document the controller was made for, then each
+/// enabled text entry of the body and then of the footer, in document
+/// order, then the choices; the entries and the choices are those of the
+/// latest revision of the screen followed (MUI-027).
 ///
 /// Shortcuts (MUI-068) are decoded with the controller's `decode_key` and
 /// handed back as [`DocumentKey::Shortcut`]. Ctrl with a letter, the
@@ -162,7 +163,7 @@ pub struct DocumentController {
     /// One focus per tree, table or tiles, in document order.
     lists: Vec<Zone>,
     /// The IDs of the enabled text entries, body then footer, in document
-    /// order (MUI-048).
+    /// order (MUI-048), of the revision followed.
     entries: Vec<String>,
     /// The zone that has focus, an index into the lists then the entries;
     /// `None` for the choices.
@@ -541,6 +542,7 @@ impl DocumentController {
             for list in &mut self.lists {
                 list.rebase(document);
             }
+            self.follow_choices(document);
             self.bindings = ShortcutBindings::new(document, keys::standard_key);
             self.case_pairs = keys::case_pairs(document);
             // A new revision lifts the guard against repeats (IA-15).
@@ -552,6 +554,64 @@ impl DocumentController {
             self.drawn_item = None;
             self.follow_menu(document);
             self.follow_view(document);
+        }
+    }
+
+    /// The choices and the enabled text entries of a new revision (MUI-027),
+    /// so that Tab and Enter reach those it adds. The focused choice, or the
+    /// one Enter takes from an entry, is kept by its ID, wherever the
+    /// revision moves it, and so is the focused entry, and the entry each
+    /// region remembers (LR-19). A choice the revision removes or disables
+    /// is focused no more, and neither is such an entry: then nothing has
+    /// the focus, and the person's next key moves it as from a host's
+    /// `None` ([`Self::set_focused_choice`]). The focus never goes by
+    /// itself to another choice or entry, nor to a choice the revision
+    /// adds, so that a revision never makes Enter act on a choice the
+    /// person did not choose.
+    fn follow_choices(&mut self, document: &Document) {
+        let screen = document.choice_screen();
+        let focused = self
+            .navigation
+            .focused()
+            .and_then(|index| self.screen.choices.get(index))
+            .and_then(|kept| {
+                screen
+                    .choices
+                    .iter()
+                    .position(|choice| choice.id == kept.id && choice.enabled)
+            });
+        let before = std::mem::replace(&mut self.entries, enabled_entries(document));
+        let lists = self.lists.len();
+        // A zone: a tree, table or tiles keeps its index; an entry is
+        // found again by its ID, or is gone.
+        let entries = &self.entries;
+        let remap = |zone: usize| match zone.checked_sub(lists) {
+            None => Some(zone),
+            Some(index) => {
+                let id = before.get(index)?;
+                let index = entries.iter().position(|entry| entry == id)?;
+                Some(lists + index)
+            }
+        };
+        let zone = self.zone.map(remap);
+        for slot in &mut self.memory {
+            if let Some(Remembered::Zone(zone)) = *slot {
+                *slot = remap(zone).map(Remembered::Zone);
+            }
+        }
+        self.navigation = Navigation {
+            screen_id: screen.id.clone(),
+            focused,
+        };
+        self.screen = screen;
+        match zone {
+            Some(Some(zone)) => self.zone = Some(zone),
+            // The focused entry is gone or disabled: no focus.
+            Some(None) => {
+                self.zone = None;
+                self.navigation.focused = None;
+            }
+            None => {}
         }
     }
 
@@ -3148,3 +3208,6 @@ mod menu_tests;
 
 #[cfg(test)]
 mod region_tests;
+
+#[cfg(test)]
+mod follow_tests;
