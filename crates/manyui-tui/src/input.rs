@@ -138,10 +138,11 @@ pub enum FocusError {
 /// Scroll keys are clamped to the bounds reported by the last successful
 /// [`DocumentController::render`]; before that, they are ignored.
 ///
-/// The zones, reached with `NextZone` and `PreviousZone`, are those of the
-/// document the controller was made for: each tree, table or tiles, then
-/// each enabled text entry of the body and then of the footer, in document
-/// order, then the choices.
+/// The zones, reached with `NextZone` and `PreviousZone`, are each tree,
+/// table or tiles of the document the controller was made for, then each
+/// enabled text entry of the body and then of the footer, in document
+/// order, then the choices; the entries and the choices are those of the
+/// latest revision of the screen followed (MUI-027).
 ///
 /// Shortcuts (MUI-068) are decoded with the controller's `decode_key` and
 /// handed back as [`DocumentKey::Shortcut`]. Ctrl with a letter, the
@@ -162,11 +163,24 @@ pub struct DocumentController {
     /// One focus per tree, table or tiles, in document order.
     lists: Vec<Zone>,
     /// The IDs of the enabled text entries, body then footer, in document
-    /// order (MUI-048).
+    /// order (MUI-048), of the revision followed.
     entries: Vec<String>,
     /// The zone that has focus, an index into the lists then the entries;
     /// `None` for the choices.
     zone: Option<usize>,
+    /// The focused text entry that a revision removed or disabled, by ID,
+    /// until the person or the host moves the focus (MUI-027): nothing has
+    /// the focus meanwhile, the shortcuts are routed as in an entry
+    /// (IA-13, IA-14), and a revision that holds it enabled again gives it
+    /// the focus back.
+    kept_entry: Option<String>,
+    /// The same for the focused choice, or the one Enter takes from an
+    /// entry: a revision that holds it enabled again focuses it again, or,
+    /// while an entry, a tree, table or tiles has the focus, gives it back
+    /// to Enter there. Forgotten once the person lands on a choice, another
+    /// region is shown read-only, or the host gives a focus; a move
+    /// between entries or lists keeps it.
+    kept_choice: Option<String>,
     revision: Option<u64>,
     /// Entry intents given whose answer has not been seen yet: the host
     /// answers each edit with exactly one new revision of the screen, and
@@ -408,6 +422,8 @@ impl DocumentController {
             lists,
             entries,
             zone,
+            kept_entry: None,
+            kept_choice: None,
             revision: document.revision(),
             edits_in_flight: 0,
             held: None,
@@ -541,6 +557,7 @@ impl DocumentController {
             for list in &mut self.lists {
                 list.rebase(document);
             }
+            self.follow_choices(document);
             self.bindings = ShortcutBindings::new(document, keys::standard_key);
             self.case_pairs = keys::case_pairs(document);
             // A new revision lifts the guard against repeats (IA-15).
@@ -553,6 +570,104 @@ impl DocumentController {
             self.follow_menu(document);
             self.follow_view(document);
         }
+    }
+
+    /// The choices and the enabled text entries of a new revision (MUI-027),
+    /// so that Tab and Enter reach those it adds. The focused choice, or the
+    /// one Enter takes from an entry, is kept by its ID, wherever the
+    /// revision moves it, and so is the focused entry, and the entry each
+    /// region remembers (LR-19). A choice the revision removes or disables
+    /// is focused no more, and neither is such an entry: then nothing has
+    /// the focus, and the person's next key moves it as from a host's
+    /// `None` ([`Self::set_focused_choice`]). The focus never goes by
+    /// itself to another choice or entry, nor to a choice the revision
+    /// adds, so that a revision never makes Enter act on a choice the
+    /// person did not choose.
+    ///
+    /// The ID of what was lost is kept ([`Self::kept_entry`],
+    /// [`Self::kept_choice`]), and a later revision that holds it enabled
+    /// again gives the focus back to it, as long as neither the person nor
+    /// the host has moved the focus in between: a field greyed during a
+    /// connection and given back, or OK disabled then enabled again by live
+    /// validation, is where the person left it. A move between entries,
+    /// trees, tables or tiles keeps the choice Enter takes: only landing on
+    /// a choice, another region shown read-only, or the host's focus
+    /// replaces it ([`Self::kept_choice`]).
+    fn follow_choices(&mut self, document: &Document) {
+        let screen = document.choice_screen();
+        // Nothing focused: only what was kept can be given back.
+        let restoring = self.zone.is_none() && self.navigation.focused().is_none();
+        let choice = self
+            .navigation
+            .focused()
+            .and_then(|index| self.screen.choices.get(index))
+            .map(|choice| choice.id.clone())
+            .or_else(|| self.kept_choice.take());
+        let before = std::mem::replace(&mut self.entries, enabled_entries(document));
+        let lists = self.lists.len();
+        let entry = match self.zone.and_then(|zone| zone.checked_sub(lists)) {
+            Some(index) => before.get(index).cloned(),
+            None => self.kept_entry.take(),
+        };
+        // A zone: a tree, table or tiles keeps its index; an entry is
+        // found again by its ID, or is gone.
+        let entries = &self.entries;
+        let remap = |zone: usize| match zone.checked_sub(lists) {
+            None => Some(zone),
+            Some(index) => {
+                let id = before.get(index)?;
+                let index = entries.iter().position(|entry| entry == id)?;
+                Some(lists + index)
+            }
+        };
+        for slot in &mut self.memory {
+            if let Some(Remembered::Zone(zone)) = *slot {
+                *slot = remap(zone).map(Remembered::Zone);
+            }
+        }
+        if let Some(id) = entry {
+            match self.entries.iter().position(|entry| *entry == id) {
+                Some(index) => self.zone = Some(lists + index),
+                // Gone or disabled: no focus, its ID kept.
+                None => {
+                    self.zone = None;
+                    self.kept_entry = Some(id);
+                }
+            }
+        }
+        let index = choice.as_deref().and_then(|id| {
+            screen
+                .choices
+                .iter()
+                .position(|choice| choice.id == id && choice.enabled)
+        });
+        self.navigation = Navigation {
+            screen_id: screen.id.clone(),
+            focused: None,
+        };
+        self.screen = screen;
+        match (choice, index) {
+            // Not while the focus is on a lost entry: the choices would be
+            // drawn focused.
+            (Some(_), Some(index)) if self.kept_entry.is_none() => {
+                self.navigation.focused = Some(index);
+            }
+            (Some(id), _) => self.kept_choice = Some(id),
+            (None, _) => {}
+        }
+        // A focus given back may be in a region the frame does not show:
+        // shown first (MUI-070 LR-20).
+        let back = self.zone.is_some() || self.navigation.focused().is_some();
+        if restoring && back && self.has_regions() {
+            self.unrevealed = true;
+        }
+    }
+
+    /// Forget what [`Self::follow_choices`] kept: the person or the host
+    /// moved the focus.
+    fn forget_kept(&mut self) {
+        self.kept_entry = None;
+        self.kept_choice = None;
     }
 
     /// The region shown read-only on a new revision (MUI-070 LR-18): still
@@ -655,6 +770,8 @@ impl DocumentController {
             ),
         };
         self.follow(document);
+        // The host's focus: what a revision took away is not given back.
+        self.forget_kept();
         self.navigation = Navigation {
             screen_id: screen.id.clone(),
             focused,
@@ -989,7 +1106,31 @@ impl DocumentController {
             self.held = Some(key);
             return Ok(Outcome::Continue);
         }
+        let focus = (self.zone, self.navigation.focused(), self.viewing.clone());
         let outcome = self.key_outcome(document, key)?;
+        if (self.zone, self.navigation.focused(), self.viewing.clone()) != focus {
+            // The person moved the focus: the entry a revision took away is
+            // not given back. The choice Enter takes is, unless the person
+            // landed on a choice or another region is shown read-only:
+            // moving from one entry to the next does not replace it.
+            self.kept_entry = None;
+            if self.navigation.focused().is_some() || self.viewing != focus.2 {
+                self.kept_choice = None;
+            }
+            // Off a lost entry into another zone: the choice it hid, still
+            // enabled here, is again the one Enter takes there.
+            if self.zone.is_some() {
+                if let Some(index) = self.kept_choice.as_deref().and_then(|id| {
+                    self.screen
+                        .choices
+                        .iter()
+                        .position(|choice| choice.id == id && choice.enabled)
+                }) {
+                    self.navigation.focused = Some(index);
+                    self.kept_choice = None;
+                }
+            }
+        }
         if matches!(outcome, Outcome::Entry(_)) && document.revision().is_some() {
             self.edits_in_flight = self.edits_in_flight.saturating_add(1);
             self.held = None;
@@ -1297,9 +1438,13 @@ impl DocumentController {
 
     /// Where the focus is, as the core routes a shortcut or a standard
     /// command's key from it: a text entry, a tree, table or tiles on its
-    /// focused row or selected tile, or elsewhere.
+    /// focused row or selected tile, or elsewhere. A text entry too while
+    /// the one a revision took away is kept ([`Self::kept_entry`]): the
+    /// person may still be typing, so that a letter alone is never an
+    /// action's shortcut there (IA-13, IA-14), and a function key or Ctrl
+    /// with a letter acts as in an entry.
     fn shortcut_focus(&self) -> ShortcutFocus<'_> {
-        if self.entry_zone().is_some() {
+        if self.entry_zone().is_some() || self.kept_entry.is_some() {
             return ShortcutFocus::Entry;
         }
         let Some(zone) = self.list_zone() else {
@@ -1424,11 +1569,17 @@ impl DocumentController {
         let focusable = self.lists.len() + self.entries.len();
         let choices = self.navigation.focused().is_some() || self.has_enabled_choice();
         let zones = focusable + usize::from(choices);
-        let current = self.zone.unwrap_or(focusable);
-        let next = if forward {
-            (current + 1) % zones
-        } else {
-            (current + zones - 1) % zones
+        // With no zone focused and no choices to stand on, Tab starts from
+        // the first zone and Shift+Tab from the last.
+        let current = match self.zone {
+            Some(zone) => Some(zone),
+            None => choices.then_some(focusable),
+        };
+        let next = match current {
+            Some(current) if forward => (current + 1) % zones,
+            Some(current) => (current + zones - 1) % zones,
+            None if forward => 0,
+            None => zones - 1,
         };
         self.zone = (next < focusable).then_some(next);
         if self.zone.is_none() && self.navigation.focused().is_none() {
@@ -3148,3 +3299,6 @@ mod menu_tests;
 
 #[cfg(test)]
 mod region_tests;
+
+#[cfg(test)]
+mod follow_tests;
