@@ -1,5 +1,6 @@
 //! A small ordered widget tree, independent of presentation and execution.
-use std::collections::HashSet;
+
+use alloc::{borrow::ToOwned, collections::BTreeSet, format, string::String, vec, vec::Vec};
 
 use crate::collections::{
     check_focused, check_table, check_tiles, check_tree, CollectionProblem, Column, Shading, Sort,
@@ -549,7 +550,7 @@ fn secret_entry_joined(
         text.push_str(separator);
     }
     let drawn = length.min(SECRET_MASK_DRAWN) as usize;
-    text.extend(std::iter::repeat_n('*', drawn));
+    text.extend(core::iter::repeat_n('*', drawn));
     if length > SECRET_MASK_DRAWN {
         text.push('+');
     }
@@ -932,10 +933,10 @@ const ERROR_ID_BYTES: usize = 64;
 
 struct ShortId<'a>(&'a str);
 
-impl std::fmt::Debug for ShortId<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for ShortId<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         if self.0.len() <= ERROR_ID_BYTES {
-            return std::fmt::Debug::fmt(self.0, f);
+            return core::fmt::Debug::fmt(self.0, f);
         }
         let mut end = ERROR_ID_BYTES;
         while !self.0.is_char_boundary(end) {
@@ -945,8 +946,8 @@ impl std::fmt::Debug for ShortId<'_> {
     }
 }
 
-impl std::fmt::Debug for DocumentError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for DocumentError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::EmptyScreenId => f.write_str("EmptyScreenId"),
             Self::EmptyWidgetId => f.write_str("EmptyWidgetId"),
@@ -1139,8 +1140,8 @@ pub struct Document {
 /// As derived, with the revision, the untrusted columns, the actions and
 /// every later member only when set, so that a document without them prints
 /// as before they existed.
-impl std::fmt::Debug for Document {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for Document {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let mut out = f.debug_struct("Document");
         out.field("screen_id", &self.screen_id)
             .field("title", &self.title)
@@ -1217,7 +1218,7 @@ impl Document {
         if screen_id.is_empty() {
             return Err(DocumentError::EmptyScreenId);
         }
-        validate_ids(std::iter::once(&root))?;
+        validate_ids(core::iter::once(&root))?;
         Ok(Self {
             screen_id,
             title,
@@ -1370,7 +1371,7 @@ impl Document {
     /// [`Self::with_regions`] refuses regions on a marked document: a
     /// screen seen whole is never split into regions.
     pub fn with_requires_full_view(mut self) -> Result<Self, DocumentError> {
-        check_full_view(std::iter::once(&self.root).chain(&self.footer))?;
+        check_full_view(core::iter::once(&self.root).chain(&self.footer))?;
         if let Some((group, _)) = self.regions.first() {
             return Err(DocumentError::InvalidRegion {
                 widget: group.clone(),
@@ -1521,7 +1522,7 @@ impl Document {
         let Some(&(first, _)) = icons.first() else {
             return Ok(self);
         };
-        let held: HashSet<&str> = match self
+        let held: BTreeSet<&str> = match self
             .entries()
             .into_iter()
             .find(|entry| commandable(entry.widget) && entry.widget.id() == widget)
@@ -1534,7 +1535,7 @@ impl Document {
             }
             _ => return Err(invalid(first, IconProblem::Widget)),
         };
-        let mut marked: HashSet<&str> = self
+        let mut marked: BTreeSet<&str> = self
             .icons(widget)
             .iter()
             .map(|(item, _)| item.as_str())
@@ -1864,7 +1865,7 @@ impl Document {
         if self.has_secret_entry() {
             return Err(DocumentError::ShortcutWithSecretEntry);
         }
-        self.check_new_shortcuts(choice, std::iter::once((&shortcut, None)))?;
+        self.check_new_shortcuts(choice, core::iter::once((&shortcut, None)))?;
         self.shortcuts.push((choice.to_owned(), shortcut));
         Ok(self)
     }
@@ -2210,7 +2211,7 @@ impl Document {
         if texts > 0 && texts + secrets > 1 {
             return Err(DocumentError::EntriesInFooter);
         }
-        validate_ids(std::iter::once(&self.root).chain(footer.iter()))?;
+        validate_ids(core::iter::once(&self.root).chain(footer.iter()))?;
         // A secret entry added after commands or shortcuts is refused as
         // one there before them is (MUI-068 MK-05, MK-05a).
         if secrets > 0 {
@@ -2241,7 +2242,7 @@ impl Document {
     /// Body nodes to display, in preorder. A group with an empty label is
     /// purely structural: it produces no row and adds no indentation.
     pub fn display_entries(&self) -> Vec<Entry<'_>> {
-        display(std::slice::from_ref(&self.root))
+        display(core::slice::from_ref(&self.root))
     }
 
     /// Footer nodes to display, with the same rule as `display_entries`.
@@ -2265,7 +2266,7 @@ impl Document {
     /// speaking adapter keeps key, character and word echo off while such
     /// a document is on screen (MUI-047, UI-012).
     pub fn has_secret_entry(&self) -> bool {
-        let mut pending: Vec<&Widget> = std::iter::once(&self.root)
+        let mut pending: Vec<&Widget> = core::iter::once(&self.root)
             .chain(self.footer.iter())
             .collect();
         while let Some(widget) = pending.pop() {
@@ -2395,8 +2396,8 @@ fn is_marked(marks: &[(String, usize)], widget: &str, column: usize) -> bool {
 }
 
 fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), DocumentError> {
-    let mut ids = HashSet::new();
-    let mut collections = HashSet::new();
+    let mut ids = BTreeSet::new();
+    let mut collections = BTreeSet::new();
     let mut tiles = Vec::new();
     let mut controls = Vec::new();
     let mut points = 0;
@@ -2464,7 +2465,7 @@ fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), Docum
                 selected,
                 ..
             } => {
-                let mut seen = HashSet::new();
+                let mut seen = BTreeSet::new();
                 for option in options {
                     if option.id.is_empty()
                         || option.id.len() > ITEM_ID_BYTES
@@ -3461,7 +3462,7 @@ mod instrument_tests {
             label: String::new(),
             children: (0..16)
                 .map(|index| tank(&format!("t{index}"), crate::MAX_INSTRUMENT_ITEMS))
-                .chain(std::iter::once(tank("last", extra)))
+                .chain(core::iter::once(tank("last", extra)))
                 .collect(),
         };
         assert!(Document::new("s".into(), "T".into(), root(0)).is_ok());

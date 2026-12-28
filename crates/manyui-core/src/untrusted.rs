@@ -2,7 +2,7 @@
 //! record, such as a run log or a note, escaped totally and visibly, the
 //! same way in every adapter.
 
-use std::borrow::Cow;
+use alloc::{borrow::Cow, string::String, vec::Vec};
 
 /// The Unicode version of the Cf, Zl and Zp ranges that untrusted text
 /// escapes.
@@ -67,7 +67,7 @@ pub fn escape_untrusted(text: &str) -> String {
 /// `c` written visibly, as untrusted text writes it: `<NUL>`, `<TAB>`,
 /// `<LF>`, `<CR>`, `<ESC>`, `<DEL>`, or `<U+XXXX>`.
 fn push_escape(out: &mut String, c: char) {
-    use std::fmt::Write;
+    use core::fmt::Write;
     match c {
         '\0' => out.push_str("<NUL>"),
         '\t' => out.push_str("<TAB>"),

@@ -2,6 +2,8 @@
 //! MUI-027): keys move focus over absolute row positions, ask for rows the
 //! window does not hold, and follow the host across revisions. It emits
 //! intents and executes nothing.
+use alloc::{borrow::ToOwned, string::String, vec::Vec};
+
 use crate::{
     Document, ItemAction, ItemIntent, Sort, SortDirection, TableRow, Tile, TreeRow, Widget, Window,
     WINDOW_ROWS,
@@ -419,7 +421,7 @@ fn neighbour<'a>(tiles: &'a [Tile], from: &Tile, key: TileKey) -> Option<&'a Til
                 TileKey::Down if ty.0 >= fy.1 => (ty.0 - fy.1, overlap(fx, tx)),
                 _ => return None,
             };
-            (shared > 0).then_some((std::cmp::Reverse(shared), distance, index, tile))
+            (shared > 0).then_some((core::cmp::Reverse(shared), distance, index, tile))
         })
         .min_by_key(|&(shared, distance, index, _)| (shared, distance, index))
         .map(|(_, _, _, tile)| tile)

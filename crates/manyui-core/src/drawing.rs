@@ -5,6 +5,8 @@
 //! or sends them. Coordinates are the area's own, from 0 to 1, so that the
 //! same document draws at any size.
 
+use alloc::{format, string::String, vec::Vec};
+
 use crate::Labels;
 
 /// The most strokes a drawing area holds.
@@ -126,7 +128,7 @@ mod tests {
         let ok = Stroke {
             points: vec![point(0.0, 0.0, 0.0), point(1.0, 1.0, 1.0)],
         };
-        assert_eq!(check(std::slice::from_ref(&ok)), Ok(()));
+        assert_eq!(check(core::slice::from_ref(&ok)), Ok(()));
         assert_eq!(check(&[]), Ok(()), "an empty area is valid");
         for bad in [
             point(-0.1, 0.5, 0.5),
@@ -172,7 +174,7 @@ mod tests {
         let long = Stroke {
             points: vec![point(0.5, 0.5, 0.5); MAX_DRAWING_POINTS],
         };
-        assert_eq!(check(std::slice::from_ref(&long)), Ok(()));
+        assert_eq!(check(core::slice::from_ref(&long)), Ok(()));
         // The limit is per document: points seen in an earlier area count.
         let mut seen = 1;
         assert_eq!(

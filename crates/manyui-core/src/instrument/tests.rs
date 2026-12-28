@@ -420,3 +420,48 @@ fn debug_shortens_a_long_trait_name() {
         "Value { name: \"min\" }"
     );
 }
+
+#[test]
+fn exact_whole_matches_fract() {
+    // `is_exact_whole` replaces `fract`, which `core` lacks; it must give
+    // what the old check gave, bit for bit, at every edge.
+    let old = |v: f64| v.is_finite() && v.fract() == 0.0 && v.abs() <= MAX_EXACT;
+    let mut values = vec![
+        0.0,
+        -0.0,
+        0.5,
+        -0.5,
+        1.0,
+        -1.0,
+        f64::MIN_POSITIVE,
+        -f64::MIN_POSITIVE,
+        f64::from_bits(1),
+        1.0 - f64::EPSILON,
+        1.0 + f64::EPSILON,
+        MAX_EXACT,
+        -MAX_EXACT,
+        MAX_EXACT - 0.5,
+        MAX_EXACT + 1.0,
+        -(MAX_EXACT + 1.0),
+        MAX_EXACT + 2.0,
+        i64::MAX as f64,
+        i64::MIN as f64,
+        f64::MAX,
+        f64::MIN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+        -f64::NAN,
+    ];
+    let mut bits = 0x9E37_79B9_7F4A_7C15_u64;
+    for _ in 0..100_000 {
+        bits ^= bits << 13;
+        bits ^= bits >> 7;
+        bits ^= bits << 17;
+        values.push(f64::from_bits(bits));
+        values.push((bits % 20_000_000_000_000_000) as f64 / 1000.0 - 1e13);
+    }
+    for v in values {
+        assert_eq!(is_exact_whole(v), old(v), "{v:e} ({:#x})", v.to_bits());
+    }
+}

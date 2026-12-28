@@ -10,7 +10,9 @@
 //! example with Clippy `disallowed-methods`. Rust cannot restrict a public
 //! method to some crates; this is the honest limit of the type.
 
-use std::fmt;
+use alloc::{borrow::ToOwned, string::String, vec::Vec};
+
+use core::fmt;
 
 use zeroize::Zeroizing;
 

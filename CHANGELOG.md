@@ -4,6 +4,12 @@
 
 ### Changed
 
+- `manyui-core` is `no_std` with `alloc`, so that documents can be built and checked on a microcontroller without an operating system, such as `riscv32imafc-unknown-none-elf` (an ESP32-S31: no 64-bit atomics, single-precision floats in hardware only); the owner agreed to the order core, gate, then JSON. Only the crate's own unit tests link `std`, for the test harness. No API change, and every output is unchanged.
+  - The ID and icon checks keep their sets of IDs in a `BTreeSet` instead of a `HashSet`, and a collection's lines look their row icons up in a `BTreeMap` instead of a `HashMap`: they only ask whether an ID is there and what it maps to, so the answers are the same, and no random hasher state is needed.
+  - An integer trait of an instrument was checked with `f64::fract`, which `core` lacks. It is now checked by casting to `i64` and back within the bound of 2^53 - 1, where both casts are exact, so that a value passes exactly when it passed before (NaN and the infinities fail, `-0.0` passes); a test compares both checks on the edges and on 200,000 other values.
+  - `unicode-bidi` is used without its default `std` feature, with its `hardcoded-data` tables as before; `unicode-segmentation` and `zeroize` were already `no_std`.
+
+  Assisted-by: AI.
 - A destructive item command takes no letter or digit alone, or with Shift, as its shortcut (MUI-061 IA-13, condition 3; Installer's review of the row menu). `Document::with_item_commands`, and the JSON decoder through it, refuse such a binding with the new `ShortcutProblem::BareDestructive`, JSON code `shortcut.bare-destructive`; the schema says so. A destructive command keeps Delete, Shift+Delete, keys with Primary or Alt, function keys and its entry in the row menu; a command that is not destructive keeps its letter. `manyui-tui` therefore has nothing of its own to test for that part of the condition.
   - **Breaking:** `ShortcutProblem` gains `BareDestructive` (`non_exhaustive`); a document binding a letter alone to a destructive command is now refused.
 

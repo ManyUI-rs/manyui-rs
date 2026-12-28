@@ -8,6 +8,8 @@
 //! under its label, which is the stacked arrangement (LR-14). A split hint
 //! gives a sidebar's width back to the renderer, and a [`SplitIntent`]
 //! reports a width the person chose. Nothing here lays anything out.
+use alloc::{borrow::ToOwned, string::String, vec, vec::Vec};
+
 use crate::{Document, IntentError, Widget};
 
 /// The role of a region (MUI-070 §3), marked on a group with

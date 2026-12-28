@@ -10,8 +10,9 @@ rust-version.workspace = true
 # Apache-2.0); already in the lock through ratatui.
 unicode-segmentation = "1.12"
 # The first-strong direction of a text field, UAX #9 P2 and P3 (MUI-057;
-# MIT OR Apache-2.0).
-unicode-bidi = "0.3.18"
+# MIT OR Apache-2.0). Without `std`, so that the core stays `no_std`; the
+# hardcoded tables are the default's data.
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
 # Zeroizes on-screen-only content on drop (MIT OR Apache-2.0).
 zeroize = "1.8"
 
