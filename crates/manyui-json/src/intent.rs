@@ -33,7 +33,9 @@ pub const INTENT_SCHEMA: &str = include_str!("../schema/manyui-intent-1.schema.j
 /// document: no valid event is deeper, and [`decode_event`] refuses deeper
 /// JSON as `json.depth` before anything parses it. A later version of the
 /// format may raise it, for MUI-069's `{"selection": …}` target, say; its
-/// changelog will say so.
+/// changelog will say so. Since the depth is checked before the version, a
+/// later version's event nested deeper is refused by this one as
+/// `json.depth`, not `version`.
 pub const MAX_INTENT_DEPTH: usize = 3;
 
 /// An event for the host.

@@ -3212,7 +3212,6 @@ fn safe_whole_matches_fract() {
 
 mod depth {
     use super::*;
-    use crate::depth::within;
     use manyui_core::{CaretMove, EntryIntent, TextEdit};
 
     /// How deep `value` nests, each array and object one level.
@@ -3467,26 +3466,34 @@ mod depth {
 
     #[test]
     fn brackets_in_strings_and_escaped_quotes_are_not_counted() {
-        assert_eq!(within(br#"["[[[{{{"]"#, 1), Ok(()));
-        assert_eq!(within(br#"["\"[[[", "]]"]"#, 1), Ok(()));
-        assert_eq!(within(br#"{"[": "\u005b", "\"{": "{"}"#, 1), Ok(()));
-        assert_eq!(within("[\"é[\\\"\", \"日本[\"]".as_bytes(), 1), Ok(()));
+        assert_eq!(check_depth_within(br#"["[[[{{{"]"#, 1), Ok(()));
+        assert_eq!(check_depth_within(br#"["\"[[[", "]]"]"#, 1), Ok(()));
+        assert_eq!(
+            check_depth_within(br#"{"[": "\u005b", "\"{": "{"}"#, 1),
+            Ok(())
+        );
+        assert_eq!(
+            check_depth_within("[\"é[\\\"\", \"日本[\"]".as_bytes(), 1),
+            Ok(())
+        );
         // A closer too many is left to the parser.
-        assert_eq!(within(b"]]]][", 1), Ok(()));
+        assert_eq!(check_depth_within(b"]]]][", 1), Ok(()));
         // An escaped backslash ends the escape: the quote closes the string.
-        let error = within(br#"["\\", []]"#, 1).unwrap_err();
+        let error = check_depth_within(br#"["\\", []]"#, 1).unwrap_err();
         assert_eq!(
             (error.code(), error.position()),
             ("json.depth", Some((1, 8)))
         );
-        let error = within(br#"["\\\"", []]"#, 1).unwrap_err();
+        let error = check_depth_within(br#"["\\\"", []]"#, 1).unwrap_err();
         assert_eq!(error.position(), Some((1, 10)));
         // Lines as serde_json counts them, a line feed in a string too.
-        let error = within(b"[\"a\nb\",\n  [1]]", 1).unwrap_err();
+        let error = check_depth_within(b"[\"a\nb\",\n  [1]]", 1).unwrap_err();
         assert_eq!(error.position(), Some((3, 3)));
-        assert_eq!(within(b"[[]]", 2), Ok(()));
+        assert_eq!(check_depth_within(b"[[]]", 2), Ok(()));
         assert_eq!(
-            within(b"{\"a\": [{}]}", 2).unwrap_err().position(),
+            check_depth_within(b"{\"a\": [{}]}", 2)
+                .unwrap_err()
+                .position(),
             Some((1, 8))
         );
 
@@ -3504,6 +3511,48 @@ mod depth {
         let json = encode(&document).unwrap();
         assert!(json.matches('[').count() > MAX_JSON_DEPTH);
         assert_eq!(decode(&json).unwrap(), document);
+    }
+
+    #[test]
+    fn a_firmware_may_check_a_lower_depth_of_its_own() {
+        let json = encode(&deepest()).unwrap();
+        assert_eq!(check_depth_within(json.as_bytes(), MAX_JSON_DEPTH), Ok(()));
+        assert!(decode(&json).is_ok());
+        // At 40 levels, the valid document is refused at its 41st: the
+        // `children` array of the 20th group (2 × 20 + 1).
+        let children = "\"children\":";
+        let (index, _) = json.match_indices(children).nth(19).unwrap();
+        let error = check_depth_within(json.as_bytes(), 40).unwrap_err();
+        assert_eq!(error.code(), "json.depth");
+        assert_eq!(error.position(), Some((1, index + children.len() + 1)));
+        assert_eq!(json.as_bytes()[index + children.len()], b'[');
+        assert_eq!(error.widget_id(), None);
+        // Not clamped: 0 refuses any array or object, and more than
+        // `MAX_JSON_DEPTH` lets through what `decode` still refuses.
+        assert_eq!(
+            check_depth_within(b"  {}", 0).unwrap_err().position(),
+            Some((1, 3))
+        );
+        assert_eq!(check_depth_within(b"1", 0), Ok(()));
+        let deeper = document_with(arrays(MAX_JSON_DEPTH));
+        let deeper = deeper.to_string();
+        assert_eq!(
+            check_depth_within(deeper.as_bytes(), MAX_JSON_DEPTH + 1),
+            Ok(())
+        );
+        assert_eq!(decode(&deeper).unwrap_err().code(), "json.depth");
+        // The public checks are this scan at their depth.
+        for input in [json.as_str(), "[[[[]]]]", "{\"a\": [[]]}"] {
+            let input = input.as_bytes();
+            assert_eq!(
+                check_depth(input),
+                check_depth_within(input, MAX_JSON_DEPTH)
+            );
+            assert_eq!(
+                check_intent_depth(input),
+                check_depth_within(input, MAX_INTENT_DEPTH)
+            );
+        }
     }
 
     #[test]

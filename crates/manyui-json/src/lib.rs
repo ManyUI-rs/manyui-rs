@@ -75,7 +75,10 @@ pub const GROUP_DEPTH: usize = 32;
 /// refuses deeper JSON as `json.depth` before anything parses it, so that
 /// its recursion is bounded by this depth, whatever the input. There is no
 /// margin: the deepest valid document is exactly this deep. A later
-/// version of the format may raise it; its changelog will say so.
+/// version of the format may raise it; its changelog will say so. Since
+/// the depth is checked before the version, a later version's document
+/// nested deeper is refused by this one as `json.depth`, not `version`.
+/// [`check_depth_within`] checks a lower depth of the caller's choice.
 ///
 /// The deepest document is a drawing in the innermost of [`GROUP_DEPTH`]
 /// nested groups of the root:
@@ -416,8 +419,10 @@ fn json_error(error: serde_json::Error) -> JsonError {
 /// before anything parses it, so that decoding recurses at most that deep.
 pub fn decode(json: &str) -> Result<Document, JsonError> {
     check_depth(json.as_bytes())?;
-    // The version first, so that a later version is named as such rather
-    // than as a shape this one does not know.
+    // The version before the shape, so that a later version is named as
+    // such rather than as a shape this one does not know; only the depth
+    // comes before it, so that a later version nested deeper than
+    // `MAX_JSON_DEPTH` is `json.depth`.
     #[derive(Deserialize)]
     struct Probe {
         version: Option<String>,
@@ -2103,7 +2108,7 @@ mod depth;
 mod intent;
 mod region;
 mod view;
-pub use depth::{check_depth, check_intent_depth};
+pub use depth::{check_depth, check_depth_within, check_intent_depth};
 pub use intent::{
     decode_event, encode_event, Event, INTENT_SCHEMA, INTENT_VERSION, MAX_INTENT_DEPTH,
 };
