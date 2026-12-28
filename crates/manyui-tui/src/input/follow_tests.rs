@@ -430,3 +430,191 @@ fn a_region_remembers_its_entry_by_id_across_revisions() {
     c.handle(&second, DocumentKey::NextRegion).unwrap();
     assert_eq!(c.focused_entry(), Some("path"));
 }
+
+/// A field greyed during a connection and given back after the error, with
+/// no key in between: the focus is given back to it, and so is the choice
+/// Enter takes from it (Installer's review).
+#[test]
+fn an_entry_disabled_then_enabled_again_gets_the_focus_back() {
+    let first = screen(1, vec![entry("user", true), choice("ok", true)]);
+    let mut c = DocumentController::new(&first);
+    assert_eq!(c.focused_entry(), Some("user"));
+    let second = screen(2, vec![entry("user", false), choice("ok", true)]);
+    draw(&mut c, &second);
+    assert_eq!(c.focused_entry(), None);
+    assert_eq!(c.focused_choice(), None);
+    let third = screen(3, vec![entry("user", true), choice("ok", true)]);
+    draw(&mut c, &third);
+    assert_eq!(c.focused_entry(), Some("user"));
+    assert_eq!(c.focused_choice(), None);
+    assert_eq!(c.handle(&third, DocumentKey::Activate), select("ok"));
+    match c.handle(&third, insert("x")) {
+        Ok(Outcome::Entry(intent)) => assert_eq!(intent.widget, "user"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The same entry, but the person moved the focus while it was disabled:
+/// it stays where the person put it.
+#[test]
+fn an_entry_enabled_again_after_a_focus_move_stays_unfocused() {
+    let first = screen(1, vec![entry("user", true), choice("ok", true)]);
+    let mut c = DocumentController::new(&first);
+    let second = screen(2, vec![entry("user", false), choice("ok", true)]);
+    draw(&mut c, &second);
+    c.handle(&second, DocumentKey::Next).unwrap();
+    assert_eq!(c.focused_choice(), Some("ok"));
+    let third = screen(3, vec![entry("user", true), choice("ok", true)]);
+    draw(&mut c, &third);
+    assert_eq!(c.focused_entry(), None);
+    assert_eq!(c.focused_choice(), Some("ok"));
+    // Nor when the host gave the focus.
+    let mut c = DocumentController::new(&first);
+    draw(&mut c, &second);
+    c.set_focused_choice(&second, None).unwrap();
+    draw(&mut c, &third);
+    assert_eq!(c.focused_entry(), None);
+}
+
+/// OK disabled then enabled again by live validation while the person is
+/// in an entry: Enter there selects nothing while it is disabled, and OK
+/// again once it is enabled.
+#[test]
+fn the_choice_enter_takes_is_given_back_when_enabled_again() {
+    let first = screen(1, vec![entry("user", true), choice("ok", true)]);
+    let mut c = DocumentController::new(&first);
+    assert_eq!(c.focused_entry(), Some("user"));
+    let second = screen(2, vec![entry("user", true), choice("ok", false)]);
+    draw(&mut c, &second);
+    assert_eq!(
+        c.handle(&second, DocumentKey::Activate),
+        Ok(Outcome::Continue)
+    );
+    let third = screen(3, vec![entry("user", true), choice("ok", true)]);
+    draw(&mut c, &third);
+    assert_eq!(c.focused_entry(), Some("user"));
+    assert_eq!(c.handle(&third, DocumentKey::Activate), select("ok"));
+    // A focused choice, disabled then enabled again, is focused again.
+    let first = screen(1, vec![choice("a", true), choice("b", true)]);
+    let mut c = DocumentController::new(&first);
+    c.set_focused_choice(&first, Some("b")).unwrap();
+    let second = screen(2, vec![choice("a", true), choice("b", false)]);
+    draw(&mut c, &second);
+    assert_eq!(c.focused_choice(), None);
+    let third = screen(3, vec![choice("a", true), choice("b", true)]);
+    draw(&mut c, &third);
+    assert_eq!(c.focused_choice(), Some("b"));
+}
+
+/// Tab with no enabled choice, from no focus: the first zone, and
+/// Shift+Tab the last one.
+#[test]
+fn tab_from_no_focus_without_choices_starts_from_the_first_zone() {
+    let all = || {
+        vec![
+            entry("e1", true),
+            entry("e2", true),
+            entry("e3", true),
+            choice("off", false),
+        ]
+    };
+    let without = screen(
+        2,
+        vec![entry("e1", true), entry("e2", true), choice("off", false)],
+    );
+    for (key, expected) in [
+        (DocumentKey::NextZone, "e1"),
+        (DocumentKey::PreviousZone, "e2"),
+    ] {
+        let first = screen(1, all());
+        let mut c = DocumentController::new(&first);
+        c.handle(&first, DocumentKey::NextZone).unwrap();
+        c.handle(&first, DocumentKey::NextZone).unwrap();
+        assert_eq!(c.focused_entry(), Some("e3"));
+        draw(&mut c, &without);
+        assert_eq!(c.focused_entry(), None);
+        c.handle(&without, key.clone()).unwrap();
+        assert_eq!(c.focused_entry(), Some(expected), "{key:?}");
+    }
+}
+
+/// The focused entry removed, or disabled: a letter alone is still the
+/// entry's, never an action's shortcut, while a function key or Ctrl with a
+/// letter acts as in an entry (Installer's review, IA-13, IA-14). Once the
+/// person moves the focus, the letter acts.
+#[test]
+fn a_letter_alone_is_no_shortcut_after_the_focused_entry_is_lost() {
+    use manyui_core::ShortcutKey;
+    let letter = |letter: char| Shortcut::new(ShortcutKey::Letter(letter));
+    let shortcut = |shortcut: Shortcut| DocumentKey::Shortcut(shortcut);
+    // The form at `revision`, with `user` enabled, disabled or removed.
+    let form = |revision: u64, user: Option<bool>| {
+        let mut children = vec![entry("server", true)];
+        children.extend(user.map(|enabled| entry("user", enabled)));
+        children.extend([
+            choice("reset", true),
+            choice("help", true),
+            choice("go", true),
+        ]);
+        screen(revision, children)
+            .with_action("reset")
+            .unwrap()
+            .with_shortcut("reset", letter('r'))
+            .unwrap()
+            .with_action("help")
+            .unwrap()
+            .with_shortcut("help", Shortcut::new(ShortcutKey::F(1)))
+            .unwrap()
+            .with_action("go")
+            .unwrap()
+            .with_shortcut("go", letter('g').with_primary())
+            .unwrap()
+    };
+    for user in [None, Some(false)] {
+        let first = form(1, Some(true));
+        let mut c = DocumentController::new(&first);
+        c.handle(&first, DocumentKey::NextZone).unwrap();
+        assert_eq!(c.focused_entry(), Some("user"));
+        draw(&mut c, &first);
+        assert_eq!(
+            c.handle(&first, shortcut(letter('r'))),
+            Ok(Outcome::Continue)
+        );
+        let second = form(2, user);
+        draw(&mut c, &second);
+        assert_eq!(c.focused_entry(), None, "{user:?}");
+        assert_eq!(
+            c.handle(&second, shortcut(letter('r'))),
+            Ok(Outcome::Continue),
+            "{user:?}"
+        );
+        #[cfg(feature = "crossterm")]
+        {
+            use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+            let r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE);
+            assert_ne!(c.decode_key(&r), Some(shortcut(letter('r'))), "{user:?}");
+        }
+        assert_eq!(
+            c.handle(&second, shortcut(Shortcut::new(ShortcutKey::F(1)))),
+            select("help"),
+            "{user:?}"
+        );
+        let third = form(3, user);
+        draw(&mut c, &third);
+        assert_eq!(
+            c.handle(&third, shortcut(letter('g').with_primary())),
+            select("go"),
+            "{user:?}"
+        );
+        // The person moves the focus: the letter is the action's.
+        let fourth = form(4, user);
+        draw(&mut c, &fourth);
+        c.handle(&fourth, DocumentKey::Next).unwrap();
+        assert_eq!(c.focused_choice(), Some("reset"));
+        assert_eq!(
+            c.handle(&fourth, shortcut(letter('r'))),
+            select("reset"),
+            "{user:?}"
+        );
+    }
+}
