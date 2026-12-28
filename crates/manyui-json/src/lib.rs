@@ -101,14 +101,18 @@ pub const GROUP_DEPTH: usize = 32;
 /// most.
 ///
 /// As an indication only, not a guarantee: the reference integration
-/// measured `decode`'s stack on `riscv32imafc` (in an emulator, a release
-/// build, before this bound) at about 6.1 KB plus about 424 bytes per
-/// level of nested groups, 34,064 bytes for 32 groups (66 levels), and
-/// about 240 bytes per level of arrays, 144 per level of objects, in an
-/// unknown member of a widget. 62 groups (126 levels), which only
-/// serde_json's limit refused, after parsing them all, took 59,536 bytes;
-/// such input is now refused before parsing. The stack depends on the
-/// target, the compiler, its options and the input: measure your own.
+/// measured `decode`'s stack on an emulated ESP32-S31 (`riscv32imafc`,
+/// a release build, before this bound) for nested groups at 6,112 bytes
+/// plus 424 bytes per JSON level (each `{` or `[`, so 848 bytes a
+/// group), within 32 bytes from 8 to 126 levels: 19,680 bytes at 32
+/// levels, 34,064 bytes for 32 groups (66 levels), 59,536 bytes for 62
+/// groups (126 levels), which only serde_json's limit refused, after
+/// parsing them all, and which is now refused before parsing. That puts
+/// this depth at about 35.8 KB; a drawing's last five levels are typed
+/// and were not measured, and groups bound them from above. An unknown
+/// member of a widget costs about 240 bytes per level of arrays and 144
+/// per level of objects. The stack depends on the target, the compiler,
+/// its options and the input: measure your own.
 pub const MAX_JSON_DEPTH: usize = 1 + 2 * GROUP_DEPTH + 5;
 
 // serde_json refuses JSON nested 128 levels deep on its own (as
