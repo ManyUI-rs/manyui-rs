@@ -6,11 +6,18 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# The crate itself is `no_std` with `alloc`; `std` only turns on serde's
+# and serde_json's own `std` features. Off, it builds for microcontrollers
+# without an operating system, such as `riscv32imafc-unknown-none-elf`.
+default = ["std"]
+std = ["serde/std", "serde_json/std"]
+
 [dependencies]
 manyui-core.workspace = true
 # MIT OR Apache-2.0.
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 # MIT; only to check that the published schema accepts what `encode`

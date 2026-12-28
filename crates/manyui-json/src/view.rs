@@ -5,6 +5,8 @@
 //! top-level objects by widget ID, `{"files": {"docs": "folder"}}` and
 //! `{"files": {"grid": {"detail": 1}}}` or `{"files": "grid"}`, read and
 //! written in their members' order.
+use alloc::{borrow::ToOwned, string::String};
+
 use manyui_core::{Icon, Presentation};
 use serde::{Deserialize, Serialize};
 
