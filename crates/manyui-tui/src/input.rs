@@ -391,9 +391,13 @@ impl DocumentController {
         // Focus starts in the first tree, table or tiles, the screen's
         // content, or else in the first text entry.
         let mut zone = (!lists.is_empty() || !entries.is_empty()).then_some(0);
-        // On a screen with regions, in `Main`'s first zone, not in the
-        // region that comes first, such as a path bar (MUI-070 LR-17).
-        if let Some(first) = document.first_focus() {
+        // The host's initial focus, the zone of a new screen (MUI-075
+        // IF-11, IF-25); else, on a screen with regions, `Main`'s first
+        // zone, not the region that comes first, such as a path bar
+        // (MUI-070 LR-17). Within a tree or table, the row stays its
+        // `focused`; the frame shows the region that holds it (IF-16).
+        let marked = document.initial_focus();
+        for first in marked.into_iter().chain(document.first_focus()) {
             let list = lists.iter().position(|list| list.widget() == first);
             let entry = entries.iter().position(|entry| entry == first);
             let choice = screen
@@ -402,9 +406,11 @@ impl DocumentController {
                 .position(|choice| choice.id == first && choice.enabled);
             if let Some(index) = list.or_else(|| entry.map(|index| lists.len() + index)) {
                 zone = Some(index);
+                break;
             } else if let Some(index) = choice {
                 zone = None;
                 navigation.focused = Some(index);
+                break;
             }
         }
         let menus = has_menus(document);
@@ -441,7 +447,9 @@ impl DocumentController {
             offsets: vec![0; regions],
             scrolled: None,
             arrangement: None,
-            unrevealed: false,
+            // Arriving on the host's initial focus acts on nothing: a key
+            // acts there once a frame has shown it (IF-19).
+            unrevealed: marked.is_some(),
             viewing: None,
             linux_console: false,
         }
@@ -866,10 +874,23 @@ impl DocumentController {
             .as_ref()
             .filter(|(_, drawn, revision)| *drawn == size && *revision == document.revision())
             .map(|(arrangement, _, _)| arrangement);
+        // A focused tree, table or tiles that holds no row or tile has no
+        // row to place the focus by: its region is drawn as the focus's
+        // (MUI-075 IF-06, IF-16; MUI-070 LR-21, LR-25).
+        let empty = match (self.list_zone(), self.focused_item()) {
+            (Some(zone), None) if viewing.is_none() => {
+                let ordered = regions::ordered(document);
+                match regions::place_of(document, &ordered, self.lists[zone].widget()) {
+                    Place::Region(index) => Some(index),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         let state = RegionState {
             previous,
             offsets: (!self.offsets.is_empty()).then_some(self.offsets.as_slice()),
-            shown: viewing,
+            shown: viewing.or(empty),
         };
         let rendered = render_document_paged_hints(
             frame,
@@ -3293,6 +3314,9 @@ mod tests {
 
 #[cfg(test)]
 mod shortcut_tests;
+
+#[cfg(test)]
+mod initial_focus_tests;
 
 #[cfg(test)]
 mod menu_tests;

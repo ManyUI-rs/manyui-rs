@@ -143,7 +143,10 @@ pub struct LineOptions<'a> {
     /// (MUI-070 LR-37), by its group ID: line mode's own state, which the
     /// front end keeps for the screen shown and gives no intent for. `None`,
     /// or an ID that names no region, leaves the region holding the host's
-    /// focus active, else `Main`. Nothing on a screen without regions.
+    /// focus active, else the one holding the document's initial focus
+    /// (MUI-075 IF-26), else `Main` ([`active_region`]). The front end sets
+    /// it, for every later revision of a screen, to the region of the
+    /// screen's first display. Nothing on a screen without regions.
     pub active_region: Option<&'a str>,
 }
 
@@ -294,7 +297,16 @@ fn holds_focus(widget: &Widget, focused: &str) -> bool {
 /// The active region of `document` printed with `options` (MUI-070 LR-37),
 /// by its group ID: the one the person chose ([`LineOptions::active_region`]),
 /// else the one holding the host's focus ([`LineOptions::focused_choice`]),
-/// else `Main`. `None` on a screen without regions.
+/// else the one holding the document's initial focus
+/// ([`Document::initial_focus`], MUI-075 IF-26) when it has an item a
+/// number can name, else `Main`. An initial focus in the footer, which is
+/// not a region, leaves `Main`. `None` on a screen without regions. No
+/// number is added, moved or removed for the initial focus.
+///
+/// This is stateless, and cannot tell a new screen from a revision: the
+/// front end keeps the region of the screen's first display in
+/// [`LineOptions::active_region`] for every later revision of that
+/// screen, so that a mark changed in a revision never moves it (IF-12).
 pub fn active_region<'d>(document: &'d Document, options: &LineOptions<'_>) -> Option<&'d str> {
     let groups = region_groups(document);
     let chosen = options
@@ -306,6 +318,12 @@ pub fn active_region<'d>(document: &'d Document, options: &LineOptions<'_>) -> O
             .iter()
             .find(|(group, _, _, _)| holds_focus(group, focused))
     };
+    let marked = || {
+        let marked = document.initial_focus()?;
+        groups
+            .iter()
+            .find(|(group, _, _, _)| holds_widget(group, marked) && has_items(group))
+    };
     let main = || {
         groups
             .iter()
@@ -313,8 +331,23 @@ pub fn active_region<'d>(document: &'d Document, options: &LineOptions<'_>) -> O
     };
     chosen
         .or_else(focused)
+        .or_else(marked)
         .or_else(main)
         .map(|(_, id, _, _)| *id)
+}
+
+/// Whether `widget` is the widget `id` or holds it.
+fn holds_widget(widget: &Widget, id: &str) -> bool {
+    let mut pending = vec![widget];
+    while let Some(widget) = pending.pop() {
+        if widget.id() == id {
+            return true;
+        }
+        if let Widget::Group { children, .. } = widget {
+            pending.extend(children.iter());
+        }
+    }
+    false
 }
 
 /// The regions of `document` that have items (choices or rows), in
@@ -3377,3 +3410,6 @@ mod region_tests {
         assert_eq!(listed_region(&document, 2), Some("files"));
     }
 }
+
+#[cfg(test)]
+mod initial_focus_tests;
