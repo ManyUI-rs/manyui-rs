@@ -23,6 +23,8 @@
 //! mouse's buttons ([`route_standard`]), and for which keys a renderer
 //! decodes as shortcuts at all ([`ShortcutBindings`]), so that a key
 //! bound to nothing keeps its own meaning on every renderer alike.
+use alloc::{borrow::ToOwned, vec::Vec};
+
 use crate::command::bare;
 use crate::{
     bare_shortcut_refused, commands_act, CommandIntent, CommandName, CommandTarget, Document,

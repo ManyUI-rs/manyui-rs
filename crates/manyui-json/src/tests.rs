@@ -3164,3 +3164,48 @@ mod views {
         }
     }
 }
+
+#[test]
+fn safe_whole_matches_fract() {
+    // `is_safe_whole` replaces `fract`, which `core` lacks; it must give
+    // what the old check gave, so that numbers encode to the same bytes.
+    let max = MAX_SAFE_INTEGER as f64;
+    let old = |v: f64| v.fract() == 0.0 && v.abs() <= max;
+    let mut values = vec![
+        0.0,
+        -0.0,
+        0.5,
+        -0.5,
+        1.0,
+        -1.0,
+        f64::MIN_POSITIVE,
+        f64::from_bits(1),
+        1.0 - f64::EPSILON,
+        1.0 + f64::EPSILON,
+        max,
+        -max,
+        max - 0.5,
+        max + 1.0,
+        -(max + 1.0),
+        max + 2.0,
+        i64::MAX as f64,
+        i64::MIN as f64,
+        f64::MAX,
+        f64::MIN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+        -f64::NAN,
+    ];
+    let mut bits = 0x9E37_79B9_7F4A_7C15_u64;
+    for _ in 0..100_000 {
+        bits ^= bits << 13;
+        bits ^= bits >> 7;
+        bits ^= bits << 17;
+        values.push(f64::from_bits(bits));
+        values.push((bits % 20_000_000_000_000_000) as f64 / 1000.0 - 1e13);
+    }
+    for v in values {
+        assert_eq!(is_safe_whole(v), old(v), "{v:e} ({:#x})", v.to_bits());
+    }
+}

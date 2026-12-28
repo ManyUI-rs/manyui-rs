@@ -16,6 +16,22 @@
 //! both ways. Integers stay within what a JavaScript number holds exactly
 //! ([`MAX_SAFE_INTEGER`]), and groups nest at most [`GROUP_DEPTH`] deep, so
 //! that every document [`encode`] writes, [`decode`] reads back.
+//!
+//! `no_std` with `alloc`, as `manyui-core` is: the default `std` feature
+//! only turns on serde's and serde_json's own, so that without it the crate
+//! builds for microcontrollers without an operating system, such as
+//! `riscv32imafc-unknown-none-elf`. Only its own unit tests link `std`, for
+//! the test harness.
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+use alloc::{
+    borrow::ToOwned,
+    string::{String, ToString},
+    vec::Vec,
+};
+
 use manyui_core::{
     Align, CheckState, Choice, Column, CommandProblem, CommandSetProblem, ControlProblem,
     Direction, Document, DocumentError, DrawingProblem, EntryProblem, FieldValue, FilterOption,
@@ -103,8 +119,8 @@ impl JsonError {
     }
 }
 
-impl std::fmt::Display for JsonError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Display for JsonError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str(self.code)?;
         if let Some((line, column)) = self.position {
             write!(f, " at line {line}, column {column}")?;
@@ -113,7 +129,7 @@ impl std::fmt::Display for JsonError {
     }
 }
 
-impl std::error::Error for JsonError {}
+impl core::error::Error for JsonError {}
 
 impl From<DocumentError> for JsonError {
     fn from(error: DocumentError) -> Self {
@@ -881,14 +897,24 @@ struct RangeJson {
     role: RangeRoleJson,
 }
 
+/// Whether `value` is a whole number within [`MAX_SAFE_INTEGER`]: what
+/// `value.fract() == 0.0 && value.abs() <= MAX_SAFE_INTEGER as f64` gives,
+/// without `fract`, which `core` lacks. Within the bound the cast to `i64`
+/// truncates exactly and casting back is exact, so the round trip changes
+/// `value` only when it has a fraction; NaN and the infinities fail the
+/// bound, and `-0.0` passes, as before.
+fn is_safe_whole(value: f64) -> bool {
+    let max = MAX_SAFE_INTEGER as f64;
+    (-max..=max).contains(&value) && (value as i64) as f64 == value
+}
+
 /// A number as JSON: a whole one within [`MAX_SAFE_INTEGER`] as an
 /// integer (`5`, not `5.0`), so that an instrument read back re-encodes
 /// to the same bytes whichever way a host wrote it; `-0.0` stays a float,
 /// so its sign survives (Installer's review).
 fn number<S: serde::Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
     let value = *value;
-    let whole = value.fract() == 0.0 && value.abs() <= MAX_SAFE_INTEGER as f64;
-    if whole && !(value == 0.0 && value.is_sign_negative()) {
+    if is_safe_whole(value) && !(value == 0.0 && value.is_sign_negative()) {
         serializer.serialize_i64(value as i64)
     } else {
         serializer.serialize_f64(value)
@@ -948,7 +974,7 @@ impl<'de> Deserialize<'de> for TraitsJson {
         struct Visitor;
         impl<'de> serde::de::Visitor<'de> for Visitor {
             type Value = TraitsJson;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 f.write_str("an object of traits")
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(
@@ -971,7 +997,7 @@ impl<'de> Deserialize<'de> for TraitJson {
         struct Visitor;
         impl<'de> serde::de::Visitor<'de> for Visitor {
             type Value = TraitJson;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 f.write_str("a trait value")
             }
             fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<TraitJson, E> {

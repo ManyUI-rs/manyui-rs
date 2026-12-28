@@ -1,6 +1,13 @@
 //! Toolkit-independent read-only choice interaction.
 //!
 //! This prototype does not execute the chosen intent or handle secrets.
+//!
+//! `no_std` with `alloc`: the core builds for microcontrollers without an
+//! operating system, such as `riscv32imafc-unknown-none-elf`. Only its own
+//! unit tests link `std`, for the test harness.
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
 
 mod collections;
 mod command;
@@ -78,7 +85,7 @@ pub use untrusted::{
     UNTRUSTED_UNICODE_VERSION,
 };
 
-use std::collections::HashSet;
+use alloc::{collections::BTreeSet, string::String, vec::Vec};
 
 /// One action presented to the user. IDs are distinct from display labels.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,7 +142,7 @@ impl Interaction {
         if screen.id.is_empty() {
             return Err(Error::InvalidScreen);
         }
-        let mut ids = HashSet::new();
+        let mut ids = BTreeSet::new();
         if screen
             .choices
             .iter()

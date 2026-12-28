@@ -6,6 +6,8 @@
 //! `Document::check_item_intent`, `Document::check_entry_intent`,
 //! `Document::check_command_intent`, `Document::check_split_intent`) and
 //! decides.
+use alloc::{borrow::ToOwned, string::String};
+
 use manyui_core::{
     CaretMove, CommandIntent, CommandName, CommandTarget, EntryIntent, ItemAction, ItemIntent,
     PageStep, Select, SortDirection, SplitIntent, TextEdit,

@@ -15,6 +15,14 @@
 //! chosen (IA-23); choosing one gives a [`crate::CommandIntent`] with the
 //! entry's command and target, checked by
 //! [`Document::check_command_intent`] (CM-02).
+use alloc::{
+    borrow::ToOwned,
+    format,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
+
 use crate::command::{bare, commandable};
 use crate::intent::holds_item;
 use crate::{

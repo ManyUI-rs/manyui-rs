@@ -1,6 +1,6 @@
 //! Trees, tables and tiles (MUI-024 to MUI-030): what to show of a
 //! collection the host owns. Every text here is public (MUI-018).
-use std::collections::HashSet;
+use alloc::{borrow::ToOwned, collections::BTreeSet, string::String, vec::Vec};
 
 /// How a column's cells are aligned (MUI-025, MUI-071 §7). Cells stay text
 /// the host has formatted: no renderer parses, rounds or reformats a
@@ -219,7 +219,7 @@ fn check_columns(columns: &[Column]) -> Result<(), (CollectionProblem, String)> 
 /// document holds; only an error owns one.
 fn check_id<'a>(
     id: &'a str,
-    seen: &mut HashSet<&'a str>,
+    seen: &mut BTreeSet<&'a str>,
 ) -> Result<(), (CollectionProblem, String)> {
     if id.is_empty() {
         return Err((CollectionProblem::EmptyItemId, String::new()));
@@ -272,7 +272,7 @@ pub(crate) fn check_tree(
     {
         return Err((CollectionProblem::Depth, first_id()));
     }
-    let mut seen = HashSet::new();
+    let mut seen = BTreeSet::new();
     let mut previous: Option<&TreeRow> = None;
     for row in rows {
         check_id(&row.id, &mut seen)?;
@@ -319,7 +319,7 @@ pub(crate) fn check_table(
     if sort.is_some_and(|sort| sort.column >= columns.len()) {
         return Err((CollectionProblem::SortColumn, String::new()));
     }
-    let mut seen = HashSet::new();
+    let mut seen = BTreeSet::new();
     for row in rows {
         check_id(&row.id, &mut seen)?;
         if row.cells.len() != columns.len() {
@@ -338,7 +338,7 @@ pub(crate) fn check_tiles(
     if tiles.len() > MAX_TILES {
         return Err((CollectionProblem::TooManyTiles, String::new()));
     }
-    let mut seen = HashSet::new();
+    let mut seen = BTreeSet::new();
     // The frames enclosing the current tile, outermost first.
     let mut frames: Vec<&Tile> = Vec::new();
     for tile in tiles {

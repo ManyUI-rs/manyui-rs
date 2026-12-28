@@ -10,6 +10,8 @@
 //! host's, stated in the text. An instrument is a visualization, never a
 //! safety function.
 
+use alloc::{format, string::String, vec::Vec};
+
 use crate::Labels;
 
 #[rustfmt::skip]
@@ -259,10 +261,10 @@ const DEBUG_NAME_BYTES: usize = 64;
 
 struct ShortName<'a>(&'a str);
 
-impl std::fmt::Debug for ShortName<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl core::fmt::Debug for ShortName<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         if self.0.len() <= DEBUG_NAME_BYTES {
-            return std::fmt::Debug::fmt(self.0, f);
+            return core::fmt::Debug::fmt(self.0, f);
         }
         let mut end = DEBUG_NAME_BYTES;
         while !self.0.is_char_boundary(end) {
@@ -272,9 +274,9 @@ impl std::fmt::Debug for ShortName<'_> {
     }
 }
 
-impl std::fmt::Debug for InstrumentProblem {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        fn named(f: &mut std::fmt::Formatter<'_>, variant: &str, name: &str) -> std::fmt::Result {
+impl core::fmt::Debug for InstrumentProblem {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        fn named(f: &mut core::fmt::Formatter<'_>, variant: &str, name: &str) -> core::fmt::Result {
             f.debug_struct(variant)
                 .field("name", &ShortName(name))
                 .finish()
@@ -351,6 +353,16 @@ fn string_ok(text: &str) -> bool {
 /// The largest integer an `f64` holds exactly, and a JavaScript number.
 const MAX_EXACT: f64 = 9_007_199_254_740_991.0;
 
+/// Whether `v` is a whole number within [`MAX_EXACT`]: what
+/// `v.is_finite() && v.fract() == 0.0 && v.abs() <= MAX_EXACT` gives,
+/// without `fract`, which `core` lacks. Within that bound the cast to
+/// `i64` truncates exactly and casting back is exact, so the round trip
+/// changes `v` only when it has a fraction; NaN and the infinities fail
+/// the bound, and `-0.0` passes, as before.
+fn is_exact_whole(v: f64) -> bool {
+    (-MAX_EXACT..=MAX_EXACT).contains(&v) && (v as i64) as f64 == v
+}
+
 /// Check one value against its type; counts what it holds.
 /// `Err(true)`: too large; `Err(false)`: does not match.
 fn check_value(
@@ -381,7 +393,7 @@ fn check_value(
         }
         (Ty::Integer { min, max }, TraitValue::Number(v)) => {
             totals.numbers += 1;
-            let whole = v.is_finite() && v.fract() == 0.0 && v.abs() <= MAX_EXACT;
+            let whole = is_exact_whole(*v);
             (whole && in_bounds(*v, min, max))
                 .then_some(())
                 .ok_or(false)

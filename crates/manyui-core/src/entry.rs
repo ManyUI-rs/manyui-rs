@@ -13,6 +13,8 @@
 //! right-to-left text, which an entry holds since MUI-057 (UT-06). There
 //! is no selection in this stage.
 
+use alloc::{borrow::ToOwned, format, string::String, vec, vec::Vec};
+
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{Document, IntentError, Widget};

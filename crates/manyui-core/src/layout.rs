@@ -2,7 +2,13 @@
 //! TUI so that both show the same rows (MUI-026, MUI-031). Nothing here
 //! checks text for control characters: each renderer checks the lines it
 //! prints.
-use std::collections::HashMap;
+use alloc::{
+    borrow::ToOwned,
+    collections::BTreeMap,
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
 
 use crate::{Align, Column, Direction, Icon, Sort, SortDirection, Widget, Window};
 
@@ -97,7 +103,7 @@ pub fn collection_lines<'a>(
 ) -> Option<Vec<CollectionLine<'a>>> {
     let mut lines = Vec::new();
     // Each row's icon marker, indexed once (GV-11); none without icons.
-    let icons: HashMap<&str, Icon> = layout
+    let icons: BTreeMap<&str, Icon> = layout
         .icons
         .iter()
         .map(|(item, icon)| (item.as_str(), *icon))
@@ -235,7 +241,7 @@ fn tree_indent(
             // `(depth N) ` can be longer than the levels it replaces.
             indents(true)
                 .chain(indents(false))
-                .min_by_key(|indent| (lead(*indent), std::cmp::Reverse(indent.levels)))
+                .min_by_key(|indent| (lead(*indent), core::cmp::Reverse(indent.levels)))
         })
         .unwrap_or(INDENT)
 }

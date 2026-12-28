@@ -1,6 +1,8 @@
 //! Intents on the items of a tree, table or tiles (MUI-024 to MUI-029), and
 //! their check against the document shown (MUI-027). Nothing here executes
 //! an intent: the application decides, after its own checks.
+use alloc::string::String;
+
 use crate::{Document, LinkTarget, PageStep, SortDirection, StandardCommand, Widget, WINDOW_ROWS};
 
 /// An action on a collection, made against one revision of one screen.

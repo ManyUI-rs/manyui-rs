@@ -7,6 +7,8 @@
 //! executes a command, reads a key or touches a clipboard: a renderer
 //! matches its own input against these declarations and gives an intent,
 //! and the application decides, after its own checks (MUI-004).
+use alloc::{borrow::ToOwned, string::String, vec::Vec};
+
 use crate::intent::holds_item;
 use crate::{Document, DocumentError, IntentError, Widget};
 

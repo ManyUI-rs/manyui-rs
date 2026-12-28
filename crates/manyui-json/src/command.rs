@@ -5,8 +5,15 @@
 //! (MUI-061, MUI-068 §8): top-level objects by widget or choice ID, read
 //! and written in their members' order, so that decoding then encoding
 //! gives back the same bytes.
-use std::fmt;
-use std::marker::PhantomData;
+use alloc::{
+    borrow::ToOwned,
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
+
+use core::fmt;
+use core::marker::PhantomData;
 
 use manyui_core::{ItemCommand, Shortcut, ShortcutKey, StandardCommand, StandardDecl};
 use serde::de::{MapAccess, Visitor};
