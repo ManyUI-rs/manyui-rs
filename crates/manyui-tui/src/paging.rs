@@ -2,7 +2,7 @@
 use std::borrow::Cow;
 
 use crate::{
-    present::{self, drawn_width, Focus, Presentation, Row, RowKind, Shown},
+    present::{self, drawn_width, Deferred, Focus, Presentation, Row, RowKind, Shown},
     regions::{self, Arrangement, Place, Plan, Region},
     KeyInput, RenderError,
 };
@@ -490,8 +490,10 @@ fn draw_layout(
     let entries = document.display_entries();
     let footer_entries = document.footer_entries();
     let untrusted = document.untrusted_columns();
+    // Tree and table rows formatted once a page shows them (MUI-026).
+    let mut deferred = Vec::new();
     let rows = if ordered.is_empty() {
-        present::shown_rows(
+        present::shown_rows_in(
             &entries,
             presentation,
             focus,
@@ -499,6 +501,7 @@ fn draw_layout(
             width,
             untrusted,
             &shown,
+            Some(&mut deferred),
         )?
     } else {
         regions::stacked_rows(
@@ -510,6 +513,7 @@ fn draw_layout(
             width,
             untrusted,
             &shown,
+            &mut deferred,
         )?
     };
     let footer_rows = present::shown_rows(
@@ -563,6 +567,7 @@ fn draw_layout(
         tiles_focus,
         entry_line,
         caret: body_caret,
+        deferred: deferred_lines,
     } = body_lines(
         &rows,
         &qr,
@@ -659,6 +664,14 @@ fn draw_layout(
         .take(body_height)
         .cloned()
         .collect();
+    fill(
+        &mut lines,
+        offset,
+        &deferred_lines,
+        &deferred,
+        &shown,
+        width,
+    )?;
     let mut focus_line = None;
     if let Some(focus) = focused_line {
         // In reading order when its position is on this page, otherwise
@@ -785,6 +798,7 @@ fn draw_arranged(
             width,
             untrusted,
             shown,
+            None,
         )?);
     }
     // The regions of the row: each one's title, pinned above what it holds.
@@ -797,6 +811,8 @@ fn draw_arranged(
         })
         .collect();
     let mut pane_rows = Vec::with_capacity(plan.row.len());
+    // Tree and table rows formatted once a pane shows them (MUI-026).
+    let mut deferred = Vec::new();
     for &(index, cells) in &plan.row {
         pane_rows.push(regions::region_rows(
             &entries,
@@ -807,6 +823,7 @@ fn draw_arranged(
             usize::from(cells),
             untrusted,
             shown,
+            Some(&mut deferred),
         )?);
     }
     let footer_rows = present::shown_rows(
@@ -948,7 +965,7 @@ fn draw_arranged(
         .checked_sub(above + below)
         .filter(|&rows| rows > 0)
         .ok_or(RenderError::AreaTooSmall)?;
-    let toolbar = window(toolbar, toolbar_height, 0, toolbar_focus)?;
+    let toolbar = window(toolbar, toolbar_height, 0, toolbar_focus, |_, _, _| Ok(()))?;
     // The region scrolled: the one that holds the focus, else `Main`.
     let scroll = plan
         .row
@@ -962,7 +979,7 @@ fn draw_arranged(
         .unwrap_or(0);
     let mut drawn_offsets = offsets.map_or_else(|| vec![0; ordered.len()], <[usize]>::to_vec);
     let mut panes = Vec::with_capacity(bodies.len());
-    for (position, (body, &(index, _))) in bodies.into_iter().zip(&plan.row).enumerate() {
+    for (position, (body, &(index, cells))) in bodies.into_iter().zip(&plan.row).enumerate() {
         let requested = match offsets {
             Some(offsets) => offsets.get(index).copied().unwrap_or(0),
             None if position == scroll => requested_offset,
@@ -972,7 +989,22 @@ fn draw_arranged(
         let room = row_height
             .checked_sub(heads[position].len())
             .ok_or(RenderError::AreaTooSmall)?;
-        let pane = window(body, room, requested, focus_in(index))?;
+        let pane = window(
+            body,
+            room,
+            requested,
+            focus_in(index),
+            |lines, offset, deferred_lines| {
+                fill(
+                    lines,
+                    offset,
+                    deferred_lines,
+                    &deferred,
+                    shown,
+                    usize::from(cells),
+                )
+            },
+        )?;
         if let Some(offset) = drawn_offsets.get_mut(index) {
             *offset = pane.page.offset;
         }
@@ -1093,12 +1125,14 @@ struct Pane<'t> {
 /// [`draw_layout`] pages a body (MUI-070 LR-20): a focused row and a
 /// caret scrolled into view, focused tiles scrolled whole into view when
 /// they fit, a focused choice in reading order or pinned at the nearest
-/// edge.
+/// edge. `fill` formats the deferred rows the page shows ([`fill`]),
+/// given its lines, its offset and the body's deferred rows.
 fn window<'t>(
     body: Body<'t>,
     height: usize,
     requested_offset: usize,
     focus: Option<Focus<'_>>,
+    fill: impl FnOnce(&mut [Line<'t>], usize, &[(usize, usize, usize)]) -> Result<(), RenderError>,
 ) -> Result<Pane<'t>, RenderError> {
     let Body {
         lines: body,
@@ -1107,6 +1141,7 @@ fn window<'t>(
         tiles_focus,
         entry_line,
         caret,
+        deferred,
         ..
     } = body;
     let body_height = height
@@ -1148,6 +1183,7 @@ fn window<'t>(
     let content_rows = body.len();
     let visible_content_rows = content_rows.saturating_sub(offset).min(body_height);
     let mut lines: Vec<Line<'t>> = body.into_iter().skip(offset).take(body_height).collect();
+    fill(&mut lines, offset, &deferred)?;
     let mut focus_line = None;
     if let Some(focus) = focused_line {
         let at = if focus_position < offset {
@@ -1192,6 +1228,45 @@ struct Body<'t> {
     /// line, and the line and column of its caret cell.
     entry_line: Option<usize>,
     caret: Option<(usize, usize)>,
+    /// The deferred rows (MUI-026), each one blank line until a page shows
+    /// it: its line, then its collection and row in the [`Deferred`] list,
+    /// in line order.
+    deferred: Vec<(usize, usize, usize)>,
+}
+
+/// Format the deferred rows that `lines`, the body's lines from `offset`,
+/// show, in place of their blank lines (MUI-026): each exactly as the row
+/// would have been formatted with the others, and checked as every row of
+/// a page is. `deferred` is a [`Body`]'s, in line order; `store` the list
+/// its rows were deferred into.
+fn fill(
+    lines: &mut [Line<'_>],
+    offset: usize,
+    deferred: &[(usize, usize, usize)],
+    store: &[Deferred],
+    shown: &Shown<'_>,
+    width: usize,
+) -> Result<(), RenderError> {
+    let first = deferred.partition_point(|&(line, _, _)| line < offset);
+    for &(line, at, row) in &deferred[first..] {
+        let Some(slot) = lines.get_mut(line - offset) else {
+            break;
+        };
+        let Some(text) = store.get(at).and_then(|rows| rows.text(row, shown)) else {
+            continue;
+        };
+        if text.chars().any(|ch| ch != '\n' && ch.is_control()) {
+            return Err(RenderError::UnsupportedControl);
+        }
+        shown.check(&text)?;
+        // One line, by construction (`present::shown_rows_in`).
+        let wrapped = drawn_lines(shown, &text, width)?;
+        debug_assert_eq!(wrapped.len(), 1, "a deferred row is one line");
+        if let Some(drawn) = wrapped.into_iter().next() {
+            *slot = aligned(shown, Line::styled(drawn.into_owned(), Style::default()));
+        }
+    }
+    Ok(())
 }
 
 /// The lines of a body's rows before it is paged, and where its focus is
@@ -1221,7 +1296,14 @@ fn body_lines<'t>(
     // line, and the line and column of its caret cell in the body.
     let mut entry_line = None;
     let mut body_caret = None;
+    let mut deferred = Vec::new();
     for (index, row) in rows.iter().enumerate() {
+        // One blank line, until a page shows it.
+        if let RowKind::Deferred { at, row } = row.kind {
+            deferred.push((body.len(), at, row));
+            body.push(Line::default());
+            continue;
+        }
         if let RowKind::Tiles {
             widget,
             tiles,
@@ -1343,6 +1425,7 @@ fn body_lines<'t>(
         tiles_focus,
         entry_line,
         caret: body_caret,
+        deferred,
     })
 }
 

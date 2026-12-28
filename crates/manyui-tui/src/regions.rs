@@ -15,7 +15,7 @@
 //! one, and any frame where a region that must not be collapsed cannot
 //! stand beside `Main` (LR-13), draws the regions stacked, as groups are
 //! drawn (LR-14). `Toolbar` stays on top, and the footer pinned below.
-use crate::present::{self, Focus, Presentation, Row, RowKind, Shown};
+use crate::present::{self, Deferred, Focus, Presentation, Row, RowKind, Shown};
 use crate::RenderError;
 use manyui_core::{Document, Entry, Labels, RegionRole, StatusTone, Widget};
 
@@ -343,7 +343,9 @@ pub(crate) fn title_row<'a>(
 
 /// The rows of what the group of `region` holds, drawn apart, `width`
 /// columns wide, `focus` marked when the region holds it (`focused`): its
-/// title is drawn above them, pinned ([`title_row`]).
+/// title is drawn above them, pinned ([`title_row`]). Rows of its trees
+/// and tables are deferred into `deferred` when given
+/// ([`present::shown_rows_in`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn region_rows<'a>(
     entries: &[Entry<'a>],
@@ -354,8 +356,9 @@ pub(crate) fn region_rows<'a>(
     width: usize,
     untrusted: &[(String, usize)],
     shown: &Shown<'_>,
+    deferred: Option<&mut Vec<Deferred>>,
 ) -> Result<Vec<Row<'a>>, RenderError> {
-    present::shown_rows(
+    present::shown_rows_in(
         &region_entries(entries, region.id),
         presentation,
         focus.filter(|_| focused),
@@ -363,12 +366,14 @@ pub(crate) fn region_rows<'a>(
         width,
         untrusted,
         shown,
+        deferred,
     )
 }
 
 /// The rows of the body drawn stacked (LR-14): as [`present::shown_rows`]
 /// gives them, each region's heading being its title, marked when the
-/// region is `place`, where the focus is (LR-25).
+/// region is `place`, where the focus is (LR-25). Rows of trees and tables
+/// are deferred into `deferred` ([`present::shown_rows_in`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn stacked_rows<'a>(
     entries: &[Entry<'a>],
@@ -379,6 +384,7 @@ pub(crate) fn stacked_rows<'a>(
     width: usize,
     untrusted: &[(String, usize)],
     shown: &Shown<'_>,
+    deferred: &mut Vec<Deferred>,
 ) -> Result<Vec<Row<'a>>, RenderError> {
     let mut rows = Vec::with_capacity(entries.len());
     let mut start = 0;
@@ -387,7 +393,7 @@ pub(crate) fn stacked_rows<'a>(
         let Some(region) = regions.iter().position(|region| region.id == id) else {
             continue;
         };
-        rows.extend(present::shown_rows(
+        rows.extend(present::shown_rows_in(
             &entries[start..index],
             presentation,
             focus,
@@ -395,12 +401,13 @@ pub(crate) fn stacked_rows<'a>(
             width,
             untrusted,
             shown,
+            Some(deferred),
         )?);
         let focused = place == Place::Region(region);
         rows.push(title_row(shown, &regions[region], entry.depth, focused));
         start = index + 1;
     }
-    rows.extend(present::shown_rows(
+    rows.extend(present::shown_rows_in(
         &entries[start..],
         presentation,
         focus,
@@ -408,6 +415,7 @@ pub(crate) fn stacked_rows<'a>(
         width,
         untrusted,
         shown,
+        Some(deferred),
     )?);
     Ok(rows)
 }

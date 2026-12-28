@@ -70,6 +70,15 @@ fn console_map(text: &str, keep_bidi: bool, missing: Missing) -> String {
 /// cluster after another: a bidirectional formatting character takes none.
 /// The same as its width for text without a right-to-left ligature.
 pub(crate) fn drawn_width(text: &str) -> usize {
+    // Printable ASCII: one column per character, each its own cluster.
+    if text.bytes().all(|byte| (0x20..0x7f).contains(&byte)) {
+        return text.len();
+    }
+    clusters_width(text)
+}
+
+/// [`drawn_width`], cluster by cluster.
+fn clusters_width(text: &str) -> usize {
     text.graphemes(true).map(UnicodeWidthStr::width).sum()
 }
 
@@ -546,6 +555,14 @@ pub(crate) enum RowKind<'a> {
     Region {
         focused: bool,
     },
+    /// A tree or table row not formatted yet (MUI-026): row `row` of the
+    /// collection `at` of a [`Deferred`] list, drawn as an `Item` once a
+    /// page shows it ([`Deferred::text`]). Its text is empty, and it is
+    /// exactly one line: see [`shown_rows_in`].
+    Deferred {
+        at: usize,
+        row: usize,
+    },
 }
 
 /// What has focus on a screen: a choice, a row of a tree or table, or a
@@ -594,6 +611,7 @@ impl Row<'_> {
         match self.kind {
             RowKind::Normal
             | RowKind::Item
+            | RowKind::Deferred { .. }
             | RowKind::Detail
             | RowKind::Tiles { .. }
             | RowKind::Choice { enabled: true }
@@ -607,6 +625,75 @@ impl Row<'_> {
                 Style::default().add_modifier(Modifier::DIM)
             }
         }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The rows of trees and tables formatted on this thread (tests only).
+    pub(crate) static LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Whether rows may be deferred, so that tests compare frames drawn
+    /// with and without deferring (tests only).
+    pub(crate) static DEFER: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// The rows of a tree or table whose formatting waits until a page shows
+/// them (MUI-026): measured once, then only the rows drawn are laid out,
+/// so that the cost of a frame does not grow with the rows held.
+pub(crate) struct Deferred {
+    /// The widget as laid out: public text, prepared.
+    copy: Widget,
+    plan: manyui_core::CollectionPlan,
+    indent: String,
+}
+
+impl Deferred {
+    /// The text of row `row`, exactly as [`shown_rows`] gives it.
+    pub(crate) fn text(&self, row: usize, shown: &Shown<'_>) -> Option<String> {
+        let line = self.plan.row_line(&self.copy, row)?;
+        #[cfg(test)]
+        LAID_OUT.with(|count| count.set(count.get() + 1));
+        let text = bidi::marker_inside(&line.text, '~');
+        Some(shown.console(&format!("{}{text}", self.indent)))
+    }
+}
+
+/// Whether `cell`, a cell as laid out, is measured alone exactly as it is
+/// drawn among the others: no control (a line feed would break its row), no
+/// character refused as missing, and a grapheme cluster boundary before it
+/// and after each of its clusters, so that no part joins the space, the
+/// padding or the cut marker beside it. Then a row of such cells is as wide
+/// as the sum of its parts.
+fn joins_nothing(cell: &str) -> bool {
+    if cell.bytes().all(|byte| (0x20..0x7f).contains(&byte)) {
+        return true;
+    }
+    if cell.chars().any(|c| c.is_control() || c == MISSING) {
+        return false;
+    }
+    let after_space = format!(" {cell}");
+    if after_space.graphemes(true).next() != Some(" ") {
+        return false;
+    }
+    // A cluster ending in a prepended character would join what follows.
+    cell.graphemes(true)
+        .all(|cluster| match cluster.chars().next_back() {
+            Some(last) if !last.is_ascii() => {
+                let mut pair = String::with_capacity(last.len_utf8() + 1);
+                pair.push(last);
+                pair.push('~');
+                pair.graphemes(true).count() == 2
+            }
+            _ => true,
+        })
+}
+
+/// The cells of row `index` of a tree or table.
+fn cells_at(widget: &Widget, index: usize) -> Option<&[String]> {
+    match widget {
+        Widget::Tree { rows, .. } => rows.get(index).map(|row| row.cells.as_slice()),
+        Widget::Table { rows, .. } => rows.get(index).map(|row| row.cells.as_slice()),
+        _ => None,
     }
 }
 
@@ -681,6 +768,12 @@ pub(crate) fn balance(lines: Vec<String>) -> Vec<String> {
             bidi::balanced(&whole)
         })
         .collect()
+}
+
+/// A line of a tree or table, or a row deferred (see [`shown_rows_in`]).
+enum Laid<'w> {
+    Line(manyui_core::CollectionLine<'w>),
+    Deferred { at: usize, row: usize },
 }
 
 /// The item IDs of a tree's or table's rows, in order.
@@ -785,6 +878,43 @@ pub(crate) fn shown_rows<'a>(
     untrusted: &[(String, usize)],
     shown: &Shown<'_>,
 ) -> Result<Vec<Row<'a>>, RenderError> {
+    shown_rows_in(
+        entries,
+        presentation,
+        focus,
+        view,
+        columns,
+        untrusted,
+        shown,
+        None,
+    )
+}
+
+/// [`shown_rows`], the rows of a tree or table of public text deferred
+/// into `deferred` when given (MUI-026): each such row is a
+/// [`RowKind::Deferred`] without text, formatted only once a page shows it
+/// ([`Deferred::text`]), so that what a frame lays out does not grow with
+/// the rows held. A row is deferred only when it is exactly one line, as
+/// it would be formatted: every row of its widget fits `columns` as the sum
+/// of its parts ([`manyui_core::CollectionPlan::max_row_width`]), and none
+/// of its cells joins what is beside it ([`joins_nothing`]), which also
+/// keeps controls and missing glyphs to the rows checked as before. The
+/// focused row, and the full text pinned for it, are formatted as before.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shown_rows_in<'a>(
+    entries: &[Entry<'a>],
+    presentation: &Presentation<'_>,
+    focus: Option<Focus<'_>>,
+    view: Option<&'a PrivateView>,
+    columns: usize,
+    untrusted: &[(String, usize)],
+    shown: &Shown<'_>,
+    mut deferred: Option<&mut Vec<Deferred>>,
+) -> Result<Vec<Row<'a>>, RenderError> {
+    #[cfg(test)]
+    if !DEFER.with(std::cell::Cell::get) {
+        deferred = None;
+    }
     let focused_choice = match focus {
         Some(Focus::Choice(id)) => Some(id),
         _ => None,
@@ -1035,13 +1165,57 @@ pub(crate) fn shown_rows<'a>(
                 .map_or(&[], |document| document.icons(entry.widget.id())),
         };
         let laid_out = copy.as_ref().unwrap_or(entry.widget);
-        if let Some(lines) = manyui_core::collection_lines(laid_out, &layout) {
+        // Public text, deferred when every row fits as its parts measure.
+        let plan = match (&deferred, &copy) {
+            (Some(_), Some(_)) => manyui_core::CollectionPlan::new(laid_out, &layout)
+                .filter(|plan| indent.len() + plan.max_row_width() <= columns),
+            _ => None,
+        };
+        let laid: Option<Vec<Laid<'_>>> = match &plan {
+            Some(plan) => {
+                let at = deferred.as_ref().map_or(0, |deferred| deferred.len());
+                let ids = item_ids(entry.widget);
+                let mut laid: Vec<Laid<'_>> = plan.head().into_iter().map(Laid::Line).collect();
+                laid.reserve(plan.rows() + 1);
+                for row in 0..plan.rows() {
+                    let plain = focused != ids.get(row).copied()
+                        && cells_at(laid_out, row)
+                            .is_some_and(|cells| cells.iter().all(|cell| joins_nothing(cell)));
+                    if plain {
+                        laid.push(Laid::Deferred { at, row });
+                    } else if let Some(line) = plan.row_line(laid_out, row) {
+                        laid.push(Laid::Line(line));
+                    }
+                }
+                laid.extend(plan.tail().map(Laid::Line));
+                Some(laid)
+            }
+            None => manyui_core::collection_lines(laid_out, &layout)
+                .map(|lines| lines.into_iter().map(Laid::Line).collect()),
+        };
+        if let Some(laid) = laid {
             let widget = entry.widget.id();
             // Lines hold the rows in order: their item IDs, borrowed from
             // the document.
             let mut items = item_ids(entry.widget).into_iter();
-            for line in lines {
+            for line in laid {
+                let line = match line {
+                    Laid::Line(line) => line,
+                    Laid::Deferred { at, row } => {
+                        result.push(Row {
+                            text: String::new(),
+                            choice: None,
+                            item: items.next().map(|item| (widget, item)),
+                            kind: RowKind::Deferred { at, row },
+                        });
+                        continue;
+                    }
+                };
                 let item = line.item.and_then(|_| items.next());
+                #[cfg(test)]
+                if item.is_some() {
+                    LAID_OUT.with(|count| count.set(count.get() + 1));
+                }
                 let text = if shown.public() {
                     // The cut marker at the cut field's logical end (UT-21).
                     bidi::marker_inside(&line.text, '~')
@@ -1120,6 +1294,9 @@ pub(crate) fn shown_rows<'a>(
                         }
                     }
                 }
+            }
+            if let (Some(plan), Some(copy), Some(deferred)) = (plan, copy, deferred.as_mut()) {
+                deferred.push(Deferred { copy, plan, indent });
             }
             continue;
         }
@@ -1394,6 +1571,43 @@ pub(crate) fn shown_rows<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printable_ascii_is_measured_as_it_was() {
+        let printable: String = (0x20u8..0x7f).map(char::from).collect();
+        for text in [printable.as_str(), "", " ", "a  b", "file-00012.txt"] {
+            assert_eq!(drawn_width(text), clusters_width(text));
+        }
+        // And text that is not printable ASCII still takes the clusters.
+        for text in ["e\u{301}", "照片", "a\tb", "\u{7f}"] {
+            assert_eq!(drawn_width(text), clusters_width(text));
+        }
+    }
+
+    #[test]
+    fn a_cell_joins_nothing_unless_a_cluster_crosses_its_edges() {
+        for cell in [
+            "",
+            "notes.txt",
+            "résumé",
+            "照片",
+            "ملف",
+            "\u{2066}a\u{2069}",
+            "e\u{301}",
+        ] {
+            assert!(joins_nothing(cell), "{cell:?}");
+        }
+        for cell in [
+            "\u{301}x",
+            "\u{200d}x",
+            "a\u{0600}",
+            "two\nlines",
+            "a\tb",
+            "x\u{fffd}",
+        ] {
+            assert!(!joins_nothing(cell), "{cell:?}");
+        }
+    }
 
     #[test]
     fn failed_step_is_a_warning_and_elapsed_time_is_text() {
