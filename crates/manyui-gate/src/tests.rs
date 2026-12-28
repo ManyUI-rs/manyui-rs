@@ -52,7 +52,11 @@ impl Controller for Fake {
 
     fn new(document: &Document) -> Self {
         let choices = enabled_choices(document);
-        let focus = (!choices.is_empty()).then_some(0);
+        // The initial focus first (MUI-075 IF-11), as a renderer does.
+        let marked = document
+            .initial_focus()
+            .and_then(|id| choices.iter().position(|choice| choice == id));
+        let focus = marked.or((!choices.is_empty()).then_some(0));
         Self {
             screen: document.screen_id().to_owned(),
             choices,
@@ -543,3 +547,5 @@ fn an_exhausted_frame_counter_closes_the_gate() {
     assert_eq!(gate.presented(last), Err(GateError::Exhausted));
     assert_eq!(gate.handle(Key::Activate), Err(GateError::Exhausted));
 }
+
+mod initial_focus;
