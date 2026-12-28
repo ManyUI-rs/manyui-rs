@@ -126,7 +126,7 @@ pub fn collection_lines<'a>(
                 });
             }
             let offset = window.map_or(0, |window| window.offset);
-            let levels = indent_levels(rows, columns.len(), offset, layout);
+            let indent = tree_indent(rows, columns.len(), offset, layout);
             let rows = rows
                 .iter()
                 .map(|row| {
@@ -135,7 +135,7 @@ pub fn collection_lines<'a>(
                         (true, false) => "[+] ",
                         (false, _) => "    ",
                     };
-                    let lead = indentation(row.depth, levels);
+                    let lead = indentation(row.depth, indent);
                     let icon = icon_marker(&row.id);
                     (row.id.as_str(), lead + marker + &icon, &row.cells[..])
                 })
@@ -161,34 +161,53 @@ pub fn collection_lines<'a>(
     Some(lines)
 }
 
+/// How a tree indents its rows: up to `levels` levels, a deeper row then
+/// showing its depth, `(depth 17) ` in full or `(7) ` short. One form for
+/// the whole tree, never mixed.
+#[derive(Clone, Copy)]
+struct Indent {
+    levels: usize,
+    full: bool,
+}
+
+/// [`TREE_INDENT_LEVELS`] levels, then `(depth N) `: as before MUI-071.
+const INDENT: Indent = Indent {
+    levels: TREE_INDENT_LEVELS,
+    full: true,
+};
+
 /// A tree row's indentation at `depth`: two spaces per level up to
-/// `levels`, then, for a deeper row, `(depth N) ` after them, so that two
-/// depths never share an indentation.
-fn indentation(depth: usize, levels: usize) -> String {
-    let spaces = "  ".repeat(depth.min(levels));
-    if depth <= levels {
-        spaces
-    } else {
-        format!("{spaces}(depth {depth}) ")
+/// `indent.levels`, then, for a deeper row, its depth after them, so that
+/// two depths never share an indentation.
+fn indentation(depth: usize, indent: Indent) -> String {
+    let spaces = "  ".repeat(depth.min(indent.levels));
+    match (depth <= indent.levels, indent.full) {
+        (true, _) => spaces,
+        (false, true) => format!("{spaces}(depth {depth}) "),
+        (false, false) => format!("{spaces}({depth}) "),
     }
 }
 
-/// How many levels a tree indents (MUI-071 GV-11): [`TREE_INDENT_LEVELS`],
-/// unless rows are fitted and carry icons, whose markers a cut keeps with
-/// the lead before them. Then the indentation shrinks first, down to none:
-/// the most levels with which the deepest row's lead (indentation, its
-/// `(depth N) ` if deeper, `[+] ` and marker) leaves [`NAME_COLUMNS`] of
-/// its name once every other column is dropped; else the levels giving the
-/// shortest lead, and the name is cut like any cell (MUI-031). A tree
-/// without icons is indented as before.
-fn indent_levels(
+/// How a tree indents (MUI-071 GV-11): [`INDENT`], unless rows are fitted
+/// and carry icons, whose markers a cut keeps with the lead before them.
+/// Then the indentation shrinks first, down to none, the deepest row's
+/// lead (indentation, depth, `[+] ` and marker) deciding, once every
+/// other column is dropped:
+/// 1. `(depth N) ` with the most levels that leave [`NAME_COLUMNS`] of
+///    its name;
+/// 2. else `(N) ` with the most levels that leave them;
+/// 3. else the shortest lead of either form, the most levels among equals;
+///    the name is then cut like any cell (MUI-031).
+///
+/// A tree without icons, or not fitted, is indented as before.
+fn tree_indent(
     rows: &[crate::TreeRow],
     columns: usize,
     offset: u64,
     layout: &CollectionLayout<'_>,
-) -> usize {
+) -> Indent {
     let (Some(fit), false) = (layout.fit, layout.icons.is_empty()) else {
-        return TREE_INDENT_LEVELS;
+        return INDENT;
     };
     let number_width = (offset + rows.len() as u64).max(1).to_string().len();
     let hidden = match columns.saturating_sub(1) {
@@ -199,17 +218,26 @@ fn indent_levels(
     let room = fit
         .columns
         .saturating_sub(marker + number_width + 2 + hidden);
-    // The lead grows with depth at any number of levels: the deepest row
+    // The lead grows with depth whatever the levels: the deepest row
     // decides. `[+] ` and the icon's marker take 6 columns.
     let deepest = rows.iter().map(|row| row.depth).max().unwrap_or(0);
-    let lead = |levels: usize| indentation(deepest, levels).len() + 6;
-    (0..=TREE_INDENT_LEVELS)
-        .rev()
-        .find(|levels| lead(*levels) + NAME_COLUMNS <= room)
-        // Else the shortest lead, the most levels among equals: `(depth N) `
-        // can be longer than the levels it replaces.
-        .or_else(|| (0..=TREE_INDENT_LEVELS).min_by_key(|levels| lead(*levels)))
-        .unwrap_or(0)
+    let lead = |indent: Indent| indentation(deepest, indent).len() + 6;
+    let indents = |full: bool| {
+        (0..=TREE_INDENT_LEVELS)
+            .rev()
+            .map(move |levels| Indent { levels, full })
+    };
+    let fits = |indent: &Indent| lead(*indent) + NAME_COLUMNS <= room;
+    indents(true)
+        .find(fits)
+        .or_else(|| indents(false).find(fits))
+        .or_else(|| {
+            // `(depth N) ` can be longer than the levels it replaces.
+            indents(true)
+                .chain(indents(false))
+                .min_by_key(|indent| (lead(*indent), std::cmp::Reverse(indent.levels)))
+        })
+        .unwrap_or(INDENT)
 }
 
 fn rows_lines<'a>(
@@ -1054,13 +1082,31 @@ mod tests {
     /// A chain of folders `folder0` to `folder{deepest}`, each expanded,
     /// with a size and an item count, every row a folder when `icons`.
     fn deep_tree(deepest: usize, columns: usize, icons: bool) -> Vec<String> {
+        deep_tree_in(deepest, columns, icons, &["Name", "Size", "Items"], false)
+    }
+
+    /// A tree of `deepest` + 1 folders, each the parent of the next, with
+    /// `headers` (`Name` then end-aligned ones), fitted to `columns`, the
+    /// last row focused when `marker`.
+    fn deep_tree_in(
+        deepest: usize,
+        columns: usize,
+        icons: bool,
+        headers: &[&str],
+        marker: bool,
+    ) -> Vec<String> {
         let rows: Vec<crate::TreeRow> = (0..=deepest)
             .map(|depth| crate::TreeRow {
                 id: format!("folder{depth}"),
                 depth,
                 expandable: depth < deepest,
                 expanded: depth < deepest,
-                cells: vec![format!("folder{depth}"), "4 KB".into(), "12".into()],
+                cells: std::iter::once(format!("folder{depth}"))
+                    .chain(headers[1..].iter().map(|header| match *header {
+                        "Size" => "4 KB".into(),
+                        _ => "12".into(),
+                    }))
+                    .collect(),
             })
             .collect();
         let marks: Vec<(String, Icon)> = match icons {
@@ -1072,19 +1118,23 @@ mod tests {
         };
         let tree = Widget::Tree {
             id: "folders".into(),
-            columns: vec![
-                column("Name", Align::Start),
-                column("Size", Align::End),
-                column("Items", Align::End),
-            ],
+            columns: headers
+                .iter()
+                .enumerate()
+                .map(|(index, header)| match index {
+                    0 => column(header, Align::Start),
+                    _ => column(header, Align::End),
+                })
+                .collect(),
             rows,
             window: None,
             ancestors: Vec::new(),
-            focused: None,
+            focused: marker.then(|| format!("folder{deepest}")),
         };
+        let focused = format!("folder{deepest}");
         let layout = CollectionLayout {
-            marker: false,
-            focused: None,
+            marker,
+            focused: marker.then_some(focused.as_str()),
             width: |text| text.chars().count(),
             fit: Some(Fit {
                 columns,
@@ -1102,11 +1152,49 @@ mod tests {
             .collect()
     }
 
+    /// A deep tree's rows checked (GV-11): none wider than `columns`, each
+    /// lead showing its row's depth, by its indentation or its depth text,
+    /// one form of depth text for the whole tree. Gives each row's name
+    /// after its marker, or `None` for a row whose first column is hidden.
+    fn deep_names(lines: &[String], deepest: usize, columns: usize) -> Vec<Option<String>> {
+        assert!(
+            lines.iter().all(|line| line.chars().count() <= columns),
+            "{lines:#?}"
+        );
+        let mut forms = std::collections::HashSet::new();
+        let names = lines[1..]
+            .iter()
+            .enumerate()
+            .map(|(depth, line)| {
+                let line = line.strip_prefix("> ").unwrap_or(line);
+                let (_, rest) = line.trim_start().split_once(") ").unwrap();
+                if rest == "~" {
+                    return None;
+                }
+                let (lead, name) = rest.split_once("/ ").unwrap();
+                let expansion = if depth == deepest { "    " } else { "[-] " };
+                let levels = lead.strip_suffix(expansion).unwrap();
+                let full = format!("(depth {depth}) ");
+                let short = format!("({depth}) ");
+                if levels.ends_with(&full) {
+                    forms.insert("full");
+                } else if levels.ends_with(&short) {
+                    forms.insert("short");
+                } else {
+                    assert_eq!(levels, "  ".repeat(depth), "{lines:#?}");
+                }
+                Some(name.to_owned())
+            })
+            .collect();
+        assert!(forms.len() <= 1, "{lines:#?}");
+        names
+    }
+
     /// GV-11, Installer's probe: in a narrow tree with icons, one deep row
     /// no longer leaves every row with only its cut marker. The
-    /// indentation shrinks first, rows deeper than it show `(depth N) `,
-    /// each marker is kept and the name is cut after; without icons, as
-    /// before.
+    /// indentation shrinks first, rows deeper than it showing `(depth N) `,
+    /// else `(N) `; each marker is kept and the name cut after; without
+    /// icons, as before.
     #[test]
     fn a_deep_narrow_tree_indents_fewer_levels_and_keeps_its_names() {
         assert_eq!(
@@ -1114,12 +1202,12 @@ mod tests {
             [
                 "   Name +2",
                 "1) [-] / folder0",
-                "2) (depth 1) [-] / fol~",
-                "3) (depth 2) [-] / fol~",
-                "4) (depth 3) [-] / fol~",
-                "5) (depth 4) [-] / fol~",
-                "6) (depth 5) [-] / fol~",
-                "7) (depth 6)     / fol~",
+                "2)   [-] / folder1",
+                "3)   (2) [-] / folder2",
+                "4)   (3) [-] / folder3",
+                "5)   (4) [-] / folder4",
+                "6)   (5) [-] / folder5",
+                "7)   (6)     / folder6",
             ]
         );
         assert_eq!(
@@ -1135,6 +1223,17 @@ mod tests {
                 "7)                 fol~",
             ]
         );
+        // Room for `(depth N) ` and eight columns of the name.
+        assert_eq!(deep_tree(6, 30, true)[7], "7) (depth 6)     / folder6");
+        // Beyond 16 levels, rows switch to `(N) ` too when room is short.
+        let lines = deep_tree(20, 26, true);
+        assert_eq!(lines[21], "21) (20)     / folder20");
+        for name in deep_names(&lines, 20, 26) {
+            assert!(
+                name.is_some_and(|name| name.starts_with("fol")),
+                "{lines:#?}"
+            );
+        }
         // Shallow enough, the levels are kept and only names are cut.
         assert_eq!(
             deep_tree(2, 20, true),
@@ -1148,30 +1247,10 @@ mod tests {
         for deepest in [2, 6, 9] {
             for columns in [40, 26, 20] {
                 let lines = deep_tree(deepest, columns, true);
-                assert!(
-                    lines.iter().all(|line| line.chars().count() <= columns),
-                    "{lines:#?}"
-                );
-                for (depth, line) in lines[1..].iter().enumerate() {
-                    let (_, rest) = line.trim_start().split_once(") ").unwrap();
-                    // `(depth 5) ` and its marker do not fit in 20 columns
-                    // with ` +2`: the first column is hidden, as any.
-                    if rest == "~" {
-                        assert!(columns == 20 && deepest >= 6, "{lines:#?}");
-                        continue;
-                    }
-                    // The marker, then the name, cut or not, but never to
-                    // its cut marker alone...
-                    let (lead, name) = rest.split_once("/ ").unwrap();
-                    assert!(name.starts_with("fo"), "{depth}: {lines:#?}");
-                    // ...after a lead that shows the row's depth.
-                    let expansion = if depth == deepest { "    " } else { "[-] " };
-                    let levels = lead.strip_suffix(expansion).unwrap();
+                for name in deep_names(&lines, deepest, columns) {
                     assert!(
-                        levels == "  ".repeat(depth)
-                            || levels.ends_with(&format!("(depth {depth}) "))
-                                && levels.len() < 2 * depth + 10,
-                        "{depth}: {lines:#?}"
+                        name.is_some_and(|name| name.starts_with("fo")),
+                        "{lines:#?}"
                     );
                 }
             }
@@ -1183,6 +1262,55 @@ mod tests {
         let deepest = deep_tree(20, 120, true);
         assert!(
             deepest[21].starts_with(&format!("21) {}(depth 20)     / folder20", "  ".repeat(16)))
+        );
+    }
+
+    /// GV-11, Installer's prototype: a `Name` and `Items` tree, its last
+    /// row focused. The name the last row keeps at each width; below about
+    /// 20 columns, rows may keep only their number (an accepted limit).
+    #[test]
+    fn a_deep_focused_tree_keeps_its_names_down_to_twenty_columns() {
+        let tree =
+            |deepest, columns| deep_tree_in(deepest, columns, true, &["Name", "Items"], true);
+        for (columns, deepest, last) in [
+            (26, 6, Some("folder6")),
+            (26, 9, Some("folder9")),
+            (24, 6, Some("folde~")),
+            (24, 9, Some("fold~")),
+            (20, 6, Some("f~")),
+            (20, 9, Some("~")),
+            (18, 6, None),
+        ] {
+            let lines = tree(deepest, columns);
+            let names = deep_names(&lines, deepest, columns);
+            assert_eq!(names[deepest].as_deref(), last, "{lines:#?}");
+            assert!(lines[deepest + 1].starts_with("> "), "{lines:#?}");
+        }
+        assert!(deep_names(&tree(6, 18), 6, 18).iter().all(Option::is_none));
+        // At 26 and 24 columns, no row is reduced to its cut marker.
+        for deepest in [6, 9, 12] {
+            for columns in [26, 24] {
+                let lines = tree(deepest, columns);
+                for name in deep_names(&lines, deepest, columns) {
+                    assert!(
+                        name.is_some_and(|name| name.starts_with("fol")),
+                        "{lines:#?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            tree(6, 26),
+            [
+                "     Name +1",
+                "  1) [-] / folder0",
+                "  2) (1) [-] / folder1",
+                "  3) (2) [-] / folder2",
+                "  4) (3) [-] / folder3",
+                "  5) (4) [-] / folder4",
+                "  6) (5) [-] / folder5",
+                "> 7) (6)     / folder6",
+            ]
         );
     }
 }

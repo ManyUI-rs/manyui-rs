@@ -3,14 +3,14 @@
 ┌Home────────────────────┐
 │   Name +1              │
 │1) [-] / folder0        │
-│2) (depth 1) [-] / f~   │
-│3) (depth 2) [-] / f~   │
-│4) (depth 3) [-] / f~   │
-│5) (depth 4) [-] / f~   │
-│6) (depth 5) [-] / f~   │
-│7) (depth 6)     / f~   │
+│2) (1) [-] / folder1    │
+│3) (2) [-] / folder2    │
+│4) (3) [-] / folder3    │
+│5) (4) [-] / folder4    │
+│6) (5) [-] / folder5    │
+│7) (6)     / folder6    │
 │                        │
 │7) folder6  12          │
 └────────────────────────┘
 -- reversed --
-8: 7) (depth 6)     / f~
+8: 7) (6)     / folder6
