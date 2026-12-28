@@ -383,8 +383,7 @@
         },
         "decimal_mark": {
           "type": "string",
-          "minLength": 1,
-          "maxLength": 1
+          "pattern": "^[!-/:-@\\[-`{-~\u00b7\u2019\u066b]$"
         }
       },
       "required": [
@@ -411,7 +410,7 @@
           ]
         }
       },
-      "description": "A column (MUI-025, MUI-071 §7). start and end as before; center pads both sides; number is drawn at the end, with tabular figures where the font has them; decimal aligns the cells on the first decimal_mark, else after their last run of decimal digits, else at their end. decimal_mark is one character that is not a digit, a letter, a space, a control or a bidirectional formatting character, present for decimal only (column.align). Cells stay text the host formatted: no renderer parses a number."
+      "description": "A column (MUI-025, MUI-071 §7). start and end as before; center pads both sides; number is drawn at the end, with tabular figures where the font has them; decimal aligns the cells on the first decimal_mark next to a decimal digit, else after their last run of decimal digits, else at their end. decimal_mark is one ASCII punctuation character, U+00B7, U+2019 or U+066B, present for decimal only (column.align). Cells stay text the host formatted: no renderer parses a number."
     },
     "window": {
       "type": "object",

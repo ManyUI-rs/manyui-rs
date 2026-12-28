@@ -22,12 +22,13 @@ pub enum Align {
     /// Numbers (GV-32): at the end side, mirrored as `End`, with tabular
     /// figures where the font has them. Text renderers draw it as `End`.
     Number,
-    /// On an alignment point (GV-33): the first occurrence of the mark,
-    /// else the end of the cell's last run of decimal digits
-    /// ([`is_decimal_digit`]), else the cell's end. The mark is one
-    /// character that is not a digit, a letter, a space, a control or a
-    /// bidirectional formatting character ([`is_decimal_mark`]), such as
-    /// `.`, `,` or U+066B ARABIC DECIMAL SEPARATOR. The column is kept
+    /// On an alignment point (GV-33): the first occurrence of the mark
+    /// next to a decimal digit ([`is_decimal_digit`]), else the end of the
+    /// cell's last run of decimal digits, else the cell's end; `640 p.m.`
+    /// aligned on `.` aligns after `640`. The mark is one ASCII
+    /// punctuation character, U+00B7 MIDDLE DOT, U+2019 RIGHT SINGLE
+    /// QUOTATION MARK or U+066B ARABIC DECIMAL SEPARATOR
+    /// ([`is_decimal_mark`]). The column is kept
     /// whole as an end-aligned one. Line mode aligns by character count,
     /// the TUI by terminal columns.
     Decimal(char),
@@ -42,14 +43,14 @@ impl Align {
     }
 }
 
-/// Whether `mark` may be the mark of [`Align::Decimal`] (GV-33): not a
-/// digit, a letter, a space, a control or a bidirectional formatting
-/// character, any of which would move the alignment point unseen.
+/// Whether `mark` may be the mark of [`Align::Decimal`] (GV-33), from a
+/// closed list: ASCII punctuation (`.`, `,`, `'`...), U+00B7 MIDDLE DOT,
+/// U+2019 RIGHT SINGLE QUOTATION MARK and U+066B ARABIC DECIMAL SEPARATOR.
+/// Any other character, a combining mark, a joiner, a variation selector,
+/// a soft hyphen or a private-use one among them, could move the alignment
+/// point unseen.
 pub fn is_decimal_mark(mark: char) -> bool {
-    !(mark.is_alphanumeric()
-        || mark.is_whitespace()
-        || mark.is_control()
-        || crate::is_bidi_control(mark))
+    mark.is_ascii_punctuation() || matches!(mark, '\u{B7}' | '\u{2019}' | '\u{66B}')
 }
 
 /// The decimal digits [`Align::Decimal`] finds the end of a number by,
@@ -878,6 +879,8 @@ mod tests {
             Align::Decimal(','),
             Align::Decimal('\u{66B}'),
             Align::Decimal('\''),
+            Align::Decimal('\u{B7}'),
+            Align::Decimal('\u{2019}'),
         ] {
             for built in with(align) {
                 assert!(built.is_ok(), "{align:?}");
@@ -885,6 +888,9 @@ mod tests {
         }
         for mark in [
             '0', '\u{663}', 'a', '\u{5D0}', ' ', '\u{A0}', '\t', '\u{200F}', '\u{2066}',
+            // Installer's review: accepted by the earlier deny-list.
+            '\u{301}', '\u{200D}', '\u{FE0F}', '\u{AD}', '\u{2060}', '\u{200B}', '\u{FEFF}',
+            '\u{E000}',
         ] {
             assert!(!crate::is_decimal_mark(mark), "{mark:?}");
             for (built, widget) in with(Align::Decimal(mark))

@@ -2857,6 +2857,18 @@ mod alignments {
                 Align::Decimal('\u{66B}'),
                 "{\"header\":\"Size\",\"align\":\"decimal\",\"decimal_mark\":\"\u{66B}\"}",
             ),
+            (
+                Align::Decimal('\u{B7}'),
+                "{\"header\":\"Size\",\"align\":\"decimal\",\"decimal_mark\":\"\u{B7}\"}",
+            ),
+            (
+                Align::Decimal('\u{2019}'),
+                "{\"header\":\"Size\",\"align\":\"decimal\",\"decimal_mark\":\"\u{2019}\"}",
+            ),
+            (
+                Align::Decimal('`'),
+                r#"{"header":"Size","align":"decimal","decimal_mark":"`"}"#,
+            ),
         ] {
             let document = column(align);
             let json = encode(&document).unwrap();
@@ -2888,15 +2900,23 @@ mod alignments {
             ),
             (
                 json!([{"header": "S", "align": "decimal", "decimal_mark": "0"}]),
-                false,
+                true,
             ),
             (
                 json!([{"header": "S", "align": "decimal", "decimal_mark": " "}]),
-                false,
+                true,
             ),
             (
                 json!([{"header": "S", "align": "decimal", "decimal_mark": "\u{200F}"}]),
-                false,
+                true,
+            ),
+            (
+                json!([{"header": "S", "align": "decimal", "decimal_mark": "\u{301}"}]),
+                true,
+            ),
+            (
+                json!([{"header": "S", "align": "decimal", "decimal_mark": "\u{E000}"}]),
+                true,
             ),
         ] {
             let value = table(columns);

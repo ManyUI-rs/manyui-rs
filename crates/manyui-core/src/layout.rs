@@ -463,10 +463,17 @@ fn rows_lines<'a>(
 }
 
 /// The byte offset of a cell's alignment point in a column aligned on
-/// `mark` (GV-33): before the first `mark`, else after the last run of
-/// decimal digits, else at the cell's end.
+/// `mark` (GV-33): before the first `mark` next to a decimal digit, else
+/// after the last run of decimal digits, else at the cell's end. A mark
+/// away from digits, the `.` of `640 p.m.`, is text.
 fn alignment_point(text: &str, mark: char) -> usize {
-    if let Some(point) = text.find(mark) {
+    let digit = |c: Option<char>| c.is_some_and(crate::is_decimal_digit);
+    let touching = text.char_indices().find(|(index, c)| {
+        *c == mark
+            && (digit(text[..*index].chars().next_back())
+                || digit(text[index + c.len_utf8()..].chars().next()))
+    });
+    if let Some((point, _)) = touching {
         return point;
     }
     text.char_indices()
@@ -775,8 +782,8 @@ mod tests {
         }
     }
 
-    /// GV-33: on the first mark, else after the last digits, else at the
-    /// end; the block end-aligned under a wider header.
+    /// GV-33: on the first mark next to a digit, else after the last
+    /// digits, else at the end; the block end-aligned under a wider header.
     #[test]
     fn a_decimal_column_aligns_on_its_point() {
         let columns = vec![
@@ -801,6 +808,25 @@ mod tests {
                 "4) d           1 GB",
                 "5) e           -",
                 "6) f           1.5.3",
+            ]
+        );
+    }
+
+    /// GV-33, Installer's review: a mark counts only next to a digit. The
+    /// points of `p.m.` and `v.` are text; `.5` and `5.` align on theirs.
+    #[test]
+    fn a_decimal_mark_away_from_digits_is_text() {
+        let columns = vec![column("Time", Align::Decimal('.'))];
+        let rows: [&[&str]; 5] = [&["4.25"], &["640 p.m."], &["v. 12"], &[".5"], &["5."]];
+        assert_eq!(
+            aligned(columns, &rows, None),
+            [
+                "         Time",
+                "1)     4.25",
+                "2)   640 p.m.",
+                "3) v. 12",
+                "4)      .5",
+                "5)     5.",
             ]
         );
     }
