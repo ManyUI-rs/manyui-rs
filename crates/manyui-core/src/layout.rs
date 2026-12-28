@@ -2,7 +2,9 @@
 //! TUI so that both show the same rows (MUI-026, MUI-031). Nothing here
 //! checks text for control characters: each renderer checks the lines it
 //! prints.
-use crate::{Align, Column, Sort, SortDirection, Widget, Window};
+use std::collections::HashMap;
+
+use crate::{Align, Column, Direction, Icon, Sort, SortDirection, Widget, Window};
 
 /// Tree levels indented; deeper rows show their depth instead, so that no
 /// depth makes lines of unbounded length (MUI-031).
@@ -43,6 +45,20 @@ pub struct CollectionLayout<'a> {
     pub untrusted: &'a [usize],
     /// The mark of an untrusted column's header, `Labels::untrusted`.
     pub untrusted_mark: &'a str,
+    /// The direction of the lines' paragraphs, the document's
+    /// [`crate::Document::base_direction`] (MUI-057 UT-20). Lines are laid
+    /// out in logical order either way; in a right-to-left paragraph, a
+    /// decimal column (GV-33) pads the end side of each cell's integer part
+    /// and the start side of the rest, so that numbers, which are drawn
+    /// left to right, line up on their point once the line is mirrored.
+    pub direction: Direction,
+    /// The icons of the widget's rows, `Document::icons` (MUI-071): when
+    /// any is given, each row's first cell starts with its icon's marker
+    /// and a space ([`Icon::text_marker`], two spaces for a row without
+    /// one), after a tree's indentation and `[+]`, counted in widths and
+    /// never removed by a cut (GV-11). Empty for none, and the rows are
+    /// laid out as before (GV-12).
+    pub icons: &'a [(String, Icon)],
 }
 
 /// How rows are fitted in a width, so that no row is refused for being
@@ -80,6 +96,19 @@ pub fn collection_lines<'a>(
     layout: &CollectionLayout<'_>,
 ) -> Option<Vec<CollectionLine<'a>>> {
     let mut lines = Vec::new();
+    // Each row's icon marker, indexed once (GV-11); none without icons.
+    let icons: HashMap<&str, Icon> = layout
+        .icons
+        .iter()
+        .map(|(item, icon)| (item.as_str(), *icon))
+        .collect();
+    let icon_marker = |id: &str| -> String {
+        if layout.icons.is_empty() {
+            return String::new();
+        }
+        let marker = icons.get(id).map_or(' ', |icon| icon.text_marker());
+        format!("{marker} ")
+    };
     let (columns, sort, window, rows): (_, _, _, Vec<(&str, String, &[String])>) = match widget {
         Widget::Tree {
             columns,
@@ -96,6 +125,8 @@ pub fn collection_lines<'a>(
                     cut: false,
                 });
             }
+            let offset = window.map_or(0, |window| window.offset);
+            let indent = tree_indent(rows, columns.len(), offset, layout);
             let rows = rows
                 .iter()
                 .map(|row| {
@@ -104,12 +135,9 @@ pub fn collection_lines<'a>(
                         (true, false) => "[+] ",
                         (false, _) => "    ",
                     };
-                    let lead = if row.depth > TREE_INDENT_LEVELS {
-                        format!("{}(depth {}) ", "  ".repeat(TREE_INDENT_LEVELS), row.depth)
-                    } else {
-                        "  ".repeat(row.depth)
-                    };
-                    (row.id.as_str(), lead + marker, &row.cells[..])
+                    let lead = indentation(row.depth, indent);
+                    let icon = icon_marker(&row.id);
+                    (row.id.as_str(), lead + marker + &icon, &row.cells[..])
                 })
                 .collect();
             (columns, None, *window, rows)
@@ -123,7 +151,7 @@ pub fn collection_lines<'a>(
         } => {
             let rows = rows
                 .iter()
-                .map(|row| (row.id.as_str(), String::new(), &row.cells[..]))
+                .map(|row| (row.id.as_str(), icon_marker(&row.id), &row.cells[..]))
                 .collect();
             (columns, *sort, *window, rows)
         }
@@ -131,6 +159,85 @@ pub fn collection_lines<'a>(
     };
     rows_lines(columns, sort, window, rows, layout, &mut lines);
     Some(lines)
+}
+
+/// How a tree indents its rows: up to `levels` levels, a deeper row then
+/// showing its depth, `(depth 17) ` in full or `(7) ` short. One form for
+/// the whole tree, never mixed.
+#[derive(Clone, Copy)]
+struct Indent {
+    levels: usize,
+    full: bool,
+}
+
+/// [`TREE_INDENT_LEVELS`] levels, then `(depth N) `: as before MUI-071.
+const INDENT: Indent = Indent {
+    levels: TREE_INDENT_LEVELS,
+    full: true,
+};
+
+/// A tree row's indentation at `depth`: two spaces per level up to
+/// `indent.levels`, then, for a deeper row, its depth after them, so that
+/// two depths never share an indentation.
+fn indentation(depth: usize, indent: Indent) -> String {
+    let spaces = "  ".repeat(depth.min(indent.levels));
+    match (depth <= indent.levels, indent.full) {
+        (true, _) => spaces,
+        (false, true) => format!("{spaces}(depth {depth}) "),
+        (false, false) => format!("{spaces}({depth}) "),
+    }
+}
+
+/// How a tree indents (MUI-071 GV-11): [`INDENT`], unless rows are fitted
+/// and carry icons, whose markers a cut keeps with the lead before them.
+/// Then the indentation shrinks first, down to none, the deepest row's
+/// lead (indentation, depth, `[+] ` and marker) deciding, once every
+/// other column is dropped:
+/// 1. `(depth N) ` with the most levels that leave [`NAME_COLUMNS`] of
+///    its name;
+/// 2. else `(N) ` with the most levels that leave them;
+/// 3. else the shortest lead of either form, the most levels among equals;
+///    the name is then cut like any cell (MUI-031).
+///
+/// A tree without icons, or not fitted, is indented as before.
+fn tree_indent(
+    rows: &[crate::TreeRow],
+    columns: usize,
+    offset: u64,
+    layout: &CollectionLayout<'_>,
+) -> Indent {
+    let (Some(fit), false) = (layout.fit, layout.icons.is_empty()) else {
+        return INDENT;
+    };
+    let number_width = (offset + rows.len() as u64).max(1).to_string().len();
+    let hidden = match columns.saturating_sub(1) {
+        0 => 0,
+        n => format!(" +{n}").len(),
+    };
+    let marker = if layout.marker { 2 } else { 0 };
+    let room = fit
+        .columns
+        .saturating_sub(marker + number_width + 2 + hidden);
+    // The lead grows with depth whatever the levels: the deepest row
+    // decides. `[+] ` and the icon's marker take 6 columns.
+    let deepest = rows.iter().map(|row| row.depth).max().unwrap_or(0);
+    let lead = |indent: Indent| indentation(deepest, indent).len() + 6;
+    let indents = |full: bool| {
+        (0..=TREE_INDENT_LEVELS)
+            .rev()
+            .map(move |levels| Indent { levels, full })
+    };
+    let fits = |indent: &Indent| lead(*indent) + NAME_COLUMNS <= room;
+    indents(true)
+        .find(fits)
+        .or_else(|| indents(false).find(fits))
+        .or_else(|| {
+            // `(depth N) ` can be longer than the levels it replaces.
+            indents(true)
+                .chain(indents(false))
+                .min_by_key(|indent| (lead(*indent), std::cmp::Reverse(indent.levels)))
+        })
+        .unwrap_or(INDENT)
 }
 
 fn rows_lines<'a>(
@@ -170,7 +277,7 @@ fn rows_lines<'a>(
         .map(|(_, lead, _)| width(lead))
         .max()
         .unwrap_or(0);
-    let body: Vec<(u64, &str, Vec<String>)> = (offset + 1..)
+    let mut body: Vec<(u64, &str, Vec<String>)> = (offset + 1..)
         .zip(rows)
         .map(|(position, (id, lead, cells))| {
             let texts = cells
@@ -192,6 +299,33 @@ fn rows_lines<'a>(
             (position, id, texts)
         })
         .collect();
+    // Cells of a decimal column padded to their alignment point (GV-33),
+    // then end-aligned as a block.
+    for (index, column) in columns.iter().enumerate() {
+        if let Align::Decimal(mark) = column.align {
+            let split = |text: &String| {
+                let point = alignment_point(text, mark);
+                (width(&text[..point]), width(&text[point..]))
+            };
+            let (before, after) = body
+                .iter()
+                .filter_map(|(_, _, texts)| texts.get(index))
+                .map(split)
+                .fold((0, 0), |(b, a), (before, after)| {
+                    (b.max(before), a.max(after))
+                });
+            for (_, _, texts) in &mut body {
+                if let Some(text) = texts.get_mut(index) {
+                    let (left, right) = split(text);
+                    let (start, end) = match layout.direction {
+                        Direction::Ltr => (before - left, after - right),
+                        Direction::Rtl => (after - right, before - left),
+                    };
+                    *text = format!("{}{text}{}", " ".repeat(start), " ".repeat(end));
+                }
+            }
+        }
+    }
     let mut widths: Vec<usize> = header.iter().map(|text| width(text)).collect();
     for (_, _, texts) in &body {
         for (column, text) in widths.iter_mut().zip(texts) {
@@ -212,7 +346,12 @@ fn rows_lines<'a>(
         };
         let fits =
             |widths: &[usize], shown: usize| total(widths, shown) + hidden(shown) <= fit.columns;
-        let name = columns.iter().position(|c| c.align == Align::Start);
+        // The first start-aligned column is the one cut, else the first
+        // centred one, cut as a start-aligned one (GV-31).
+        let name = columns
+            .iter()
+            .position(|c| c.align == Align::Start)
+            .or_else(|| columns.iter().position(|c| c.align == Align::Center));
         let natural = name.map(|name| widths[name]);
         // The name absorbs the shortage, down to a few columns...
         if let Some(name) = name {
@@ -231,7 +370,13 @@ fn rows_lines<'a>(
             // ...the name shrinks further only if it still does not fit, and
             // gets back any room the dropped columns freed.
             let excess = (total(&widths, shown) + hidden(shown)).saturating_sub(fit.columns);
-            widths[name] = widths[name].saturating_sub(excess).max(CUT_MARKER.len());
+            // A first column keeps its icon markers whole (GV-11), and the
+            // lead before them.
+            let keep = match name == 0 && !layout.icons.is_empty() {
+                true => lead_max + CUT_MARKER.len(),
+                false => CUT_MARKER.len(),
+            };
+            widths[name] = widths[name].saturating_sub(excess).max(keep);
             let room = fit
                 .columns
                 .saturating_sub(total(&widths, shown) + hidden(shown));
@@ -276,7 +421,16 @@ fn rows_lines<'a>(
                     line.push_str(text);
                     line.push_str(&pad);
                 }
-                Align::End => {
+                // The odd cell of padding on the end side (GV-31).
+                Align::Center => {
+                    let (start, end) = pad.split_at(pad.len() / 2);
+                    line.push_str(start);
+                    line.push_str(text);
+                    line.push_str(end);
+                }
+                // A number is drawn as `End` (GV-32), and a decimal cell,
+                // already padded to its point, as one block (GV-33).
+                Align::End | Align::Number | Align::Decimal(_) => {
                     line.push_str(&pad);
                     line.push_str(text);
                 }
@@ -336,6 +490,26 @@ fn rows_lines<'a>(
     }
 }
 
+/// The byte offset of a cell's alignment point in a column aligned on
+/// `mark` (GV-33): before the first `mark` next to a decimal digit, else
+/// after the last run of decimal digits, else at the cell's end. A mark
+/// away from digits, the `.` of `640 p.m.`, is text.
+fn alignment_point(text: &str, mark: char) -> usize {
+    let digit = |c: Option<char>| c.is_some_and(crate::is_decimal_digit);
+    let touching = text.char_indices().find(|(index, c)| {
+        *c == mark
+            && (digit(text[..*index].chars().next_back())
+                || digit(text[index + c.len_utf8()..].chars().next()))
+    });
+    if let Some((point, _)) = touching {
+        return point;
+    }
+    text.char_indices()
+        .rev()
+        .find(|(_, c)| crate::is_decimal_digit(*c))
+        .map_or(text.len(), |(index, c)| index + c.len_utf8())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,6 +552,8 @@ mod tests {
             }),
             untrusted: &[],
             untrusted_mark: "",
+            direction: Direction::Ltr,
+            icons: &[],
         };
         collection_lines(&table(), &layout)
             .unwrap()
@@ -407,6 +583,8 @@ mod tests {
             }),
             untrusted: &[],
             untrusted_mark: "",
+            direction: Direction::Ltr,
+            icons: &[],
         };
         let widget = table();
         let lines = collection_lines(&widget, &layout).unwrap();
@@ -488,6 +666,8 @@ mod tests {
             }),
             untrusted: &[],
             untrusted_mark: "",
+            direction: Direction::Ltr,
+            icons: &[],
         };
         let lines: Vec<String> = collection_lines(&tree, &layout)
             .unwrap()
@@ -508,6 +688,628 @@ mod tests {
                 "  1)     root           12 MiB    40%",
                 "  2)       alpha        12 MiB    40%",
                 "> 3)         photogra~  12 MiB    40%",
+            ]
+        );
+    }
+
+    /// The lines of a table of `columns` and `rows`, fitted in `fit`
+    /// columns when given, by character count.
+    fn aligned(columns: Vec<Column>, rows: &[&[&str]], fit: Option<usize>) -> Vec<String> {
+        let widget = Widget::Table {
+            id: "t".into(),
+            columns,
+            sort: None,
+            rows: rows
+                .iter()
+                .enumerate()
+                .map(|(index, cells)| TableRow {
+                    id: index.to_string(),
+                    cells: cells.iter().map(|cell| (*cell).to_owned()).collect(),
+                })
+                .collect(),
+            window: None,
+            focused: None,
+        };
+        let layout = CollectionLayout {
+            marker: false,
+            focused: None,
+            width: |text| text.chars().count(),
+            fit: fit.map(|columns| Fit {
+                columns,
+                cut: |text, room| text.chars().take(room).collect(),
+            }),
+            untrusted: &[],
+            untrusted_mark: "",
+            direction: Direction::Ltr,
+            icons: &[],
+        };
+        collection_lines(&widget, &layout)
+            .unwrap()
+            .into_iter()
+            .map(|line| line.text)
+            .collect()
+    }
+
+    fn column(header: &str, align: Align) -> Column {
+        Column {
+            header: header.into(),
+            align,
+        }
+    }
+
+    /// GV-31: both sides padded, the odd cell on the end side, the header
+    /// too.
+    #[test]
+    fn a_centred_column_pads_both_sides() {
+        let columns = vec![column("State", Align::Center), column("Size", Align::End)];
+        let rows: [&[&str]; 3] = [&["on", "1"], &["off", "2"], &["paused", "3"]];
+        assert_eq!(
+            aligned(columns, &rows, None),
+            [
+                "   State   Size",
+                "1)   on       1",
+                "2)  off       2",
+                "3) paused     3",
+            ]
+        );
+    }
+
+    /// GV-31: a centred column is the one cut, as a start-aligned one.
+    #[test]
+    fn a_centred_column_is_cut_as_a_start_aligned_one() {
+        let columns = vec![column("Size", Align::End), column("Name", Align::Center)];
+        let rows: [&[&str]; 2] = [&["1", "a-long-name.txt"], &["22", "b"]];
+        assert_eq!(
+            aligned(columns, &rows, Some(16)),
+            ["   Size   Name", "1)    1  a-long~", "2)   22     b"]
+        );
+    }
+
+    /// GV-31, Installer's review: beside a start-aligned column, a centred
+    /// one stays whole, and the start-aligned name loses what is missing.
+    #[test]
+    fn a_start_aligned_column_is_cut_before_a_centred_one() {
+        let columns = vec![
+            column("State", Align::Center),
+            column("Name", Align::Start),
+            column("Size", Align::End),
+        ];
+        let rows: [&[&str]; 2] = [
+            &["running", "a-long-file-name.txt", "12 MiB"],
+            &["off", "b", "1 KiB"],
+        ];
+        let lines = aligned(columns.clone(), &rows, None);
+        assert_eq!(lines[1].chars().count(), 40, "{lines:#?}");
+        assert_eq!(
+            aligned(columns, &rows, Some(39)),
+            [
+                "    State   Name                   Size",
+                "1) running  a-long-file-name.t~  12 MiB",
+                "2)   off    b                     1 KiB",
+            ]
+            .map(|line| line.trim_end())
+        );
+    }
+
+    /// GV-32: a number column is drawn and kept whole as an end-aligned one.
+    #[test]
+    fn a_number_column_is_drawn_as_an_end_aligned_one() {
+        let rows: [&[&str]; 2] = [&["a-long-name.txt", "1,204"], &["b", "7"]];
+        for fit in [None, Some(18)] {
+            let end = aligned(
+                vec![column("Name", Align::Start), column("Items", Align::End)],
+                &rows,
+                fit,
+            );
+            let number = aligned(
+                vec![column("Name", Align::Start), column("Items", Align::Number)],
+                &rows,
+                fit,
+            );
+            assert_eq!(number, end);
+        }
+    }
+
+    /// GV-33: on the first mark next to a digit, else after the last
+    /// digits, else at the end; the block end-aligned under a wider header.
+    #[test]
+    fn a_decimal_column_aligns_on_its_point() {
+        let columns = vec![
+            column("Name", Align::Start),
+            column("Size in bytes", Align::Decimal('.')),
+        ];
+        let rows: [&[&str]; 6] = [
+            &["a", "4.2 KB"],
+            &["b", "12.75 MB"],
+            &["c", "640 B"],
+            &["d", "1 GB"],
+            &["e", "-"],
+            &["f", "1.5.3"],
+        ];
+        assert_eq!(
+            aligned(columns, &rows, None),
+            [
+                "   Name  Size in bytes",
+                "1) a           4.2 KB",
+                "2) b          12.75 MB",
+                "3) c         640 B",
+                "4) d           1 GB",
+                "5) e           -",
+                "6) f           1.5.3",
+            ]
+        );
+    }
+
+    /// GV-33, Installer's review: a mark counts only next to a digit. The
+    /// points of `p.m.` and `v.` are text; `.5` and `5.` align on theirs.
+    #[test]
+    fn a_decimal_mark_away_from_digits_is_text() {
+        let columns = vec![column("Time", Align::Decimal('.'))];
+        let rows: [&[&str]; 5] = [&["4.25"], &["640 p.m."], &["v. 12"], &[".5"], &["5."]];
+        assert_eq!(
+            aligned(columns, &rows, None),
+            [
+                "         Time",
+                "1)     4.25",
+                "2)   640 p.m.",
+                "3) v. 12",
+                "4)      .5",
+                "5)     5.",
+            ]
+        );
+    }
+
+    /// GV-33: a comma or an Arabic decimal separator is a mark like any
+    /// other, and Arabic-Indic digits end a number.
+    #[test]
+    fn a_decimal_column_takes_any_mark() {
+        let comma = vec![column("Taille", Align::Decimal(','))];
+        let rows: [&[&str]; 3] = [&["4,2 Ko"], &["12,75 Mo"], &["640 o"]];
+        assert_eq!(
+            aligned(comma, &rows, None),
+            ["      Taille", "1)   4,2 Ko", "2)  12,75 Mo", "3) 640 o"]
+        );
+        let arabic = vec![column("S", Align::Decimal('\u{66B}'))];
+        let rows: [&[&str]; 2] = [&["\u{664}\u{66B}\u{662}"], &["\u{661}\u{662}"]];
+        assert_eq!(
+            aligned(arabic, &rows, None),
+            ["      S", "1)  \u{664}\u{66B}\u{662}", "2) \u{661}\u{662}",]
+        );
+    }
+
+    /// GV-33 in a right-to-left paragraph (UT-20): the sides swapped in
+    /// logical order, so that numbers, drawn left to right, line up once
+    /// the line is mirrored.
+    #[test]
+    fn a_right_to_left_decimal_column_pads_the_other_sides() {
+        let widget = Widget::Table {
+            id: "t".into(),
+            columns: vec![column("S", Align::Decimal('.'))],
+            sort: None,
+            rows: ["4.2", "12.75", "640"]
+                .iter()
+                .map(|cell| TableRow {
+                    id: (*cell).into(),
+                    cells: vec![(*cell).into()],
+                })
+                .collect(),
+            window: None,
+            focused: None,
+        };
+        let layout = CollectionLayout {
+            marker: false,
+            focused: None,
+            width: |text| text.chars().count(),
+            fit: None,
+            untrusted: &[],
+            untrusted_mark: "",
+            direction: Direction::Rtl,
+            icons: &[],
+        };
+        let lines: Vec<String> = collection_lines(&widget, &layout)
+            .unwrap()
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        // In logical order, ` 4.2  `, `12.75 ` and `   640`; mirrored,
+        // `  4.2 `, ` 12.75` and `640   `: each point, or the end of the
+        // digits, three columns from the block's left.
+        assert_eq!(lines, ["        S", "1)  4.2", "2) 12.75", "3)    640"]);
+    }
+
+    /// GV-33: a decimal column stays whole while the name is cut.
+    #[test]
+    fn a_decimal_column_is_kept_whole() {
+        let columns = vec![
+            column("Name", Align::Start),
+            column("Size", Align::Decimal('.')),
+        ];
+        let rows: [&[&str]; 2] = [&["a-long-name.txt", "4.2 KB"], &["b", "12.75 MB"]];
+        assert_eq!(
+            aligned(columns, &rows, Some(22)),
+            [
+                "   Name           Size",
+                "1) a-long-n~   4.2 KB",
+                "2) b          12.75 MB",
+            ]
+        );
+    }
+
+    fn marked(
+        widget: &Widget,
+        icons: &[(String, Icon)],
+        fit: Option<usize>,
+        focused: Option<&str>,
+    ) -> Vec<String> {
+        let layout = CollectionLayout {
+            marker: true,
+            focused,
+            width: |text| text.chars().count(),
+            fit: fit.map(|columns| Fit {
+                columns,
+                cut: |text, room| text.chars().take(room).collect(),
+            }),
+            untrusted: &[],
+            untrusted_mark: "",
+            direction: Direction::Ltr,
+            icons,
+        };
+        collection_lines(widget, &layout)
+            .unwrap()
+            .into_iter()
+            .map(|line| line.text)
+            .collect()
+    }
+
+    fn files() -> Widget {
+        Widget::Table {
+            id: "files".into(),
+            columns: vec![column("Name", Align::Start), column("Size", Align::End)],
+            sort: None,
+            rows: [
+                ("docs", "Documents", ""),
+                ("run", "run.sh", "640 B"),
+                ("latest", "latest", "1 GB"),
+                ("notes", "notes.txt", "4 KB"),
+            ]
+            .iter()
+            .map(|(id, name, size)| TableRow {
+                id: (*id).into(),
+                cells: vec![(*name).into(), (*size).into()],
+            })
+            .collect(),
+            window: None,
+            focused: None,
+        }
+    }
+
+    fn file_icons() -> Vec<(String, Icon)> {
+        [
+            ("docs", Icon::Folder),
+            ("run", Icon::Executable),
+            ("latest", Icon::Link),
+        ]
+        .iter()
+        .map(|(item, icon)| ((*item).to_owned(), *icon))
+        .collect()
+    }
+
+    /// GV-11: `/` and `@` and a space before the first cell, two spaces
+    /// for an executable and for a row without an icon, counted in the
+    /// column's width; no icons, no marker column (GV-12).
+    #[test]
+    fn icon_markers_stand_before_the_first_cell() {
+        assert_eq!(
+            marked(&files(), &file_icons(), None, Some("run")),
+            [
+                "     Name          Size",
+                "  1) / Documents",
+                "> 2)   run.sh     640 B",
+                "  3) @ latest      1 GB",
+                "  4)   notes.txt   4 KB",
+            ]
+        );
+        assert_eq!(
+            marked(&files(), &[], None, Some("run")),
+            [
+                "     Name        Size",
+                "  1) Documents",
+                "> 2) run.sh     640 B",
+                "  3) latest      1 GB",
+                "  4) notes.txt   4 KB",
+            ]
+        );
+    }
+
+    /// GV-11: a tree's marker after its indentation and `[+]`, before the
+    /// name.
+    #[test]
+    fn a_tree_row_marker_follows_its_expansion_mark() {
+        let row = |id: &str, depth, expandable| crate::TreeRow {
+            id: id.into(),
+            depth,
+            expandable,
+            expanded: expandable,
+            cells: vec![id.into()],
+        };
+        let tree = Widget::Tree {
+            id: "places".into(),
+            columns: vec![column("Name", Align::Start)],
+            rows: vec![
+                row("home", 0, true),
+                row("Music", 1, false),
+                row("usb", 0, false),
+            ],
+            window: None,
+            ancestors: Vec::new(),
+            focused: None,
+        };
+        let icons = vec![
+            ("home".to_owned(), Icon::Home),
+            ("Music".to_owned(), Icon::Folder),
+            ("usb".to_owned(), Icon::Removable),
+        ];
+        assert_eq!(
+            marked(&tree, &icons, None, None),
+            [
+                "     Name",
+                "  1) [-]   home",
+                "  2)       / Music",
+                "  3)       usb",
+            ]
+            .map(|line| line.trim_end())
+        );
+    }
+
+    /// GV-11: a cut keeps the marker, down to the cut marker alone after
+    /// it; then columns are dropped.
+    #[test]
+    fn a_cut_never_removes_an_icon_marker() {
+        for (columns, name) in [
+            (18, "  1) / Documen~"),
+            (13, "  1) / Do~"),
+            (11, "  1) / ~"),
+        ] {
+            let lines = marked(&files(), &file_icons(), Some(columns), None);
+            assert_eq!(lines[1], name, "{lines:#?}");
+            assert!(lines.iter().all(|line| line.chars().count() <= columns));
+            assert!(lines[3].starts_with("  3) @ "), "{lines:#?}");
+        }
+        let lines = marked(&files(), &file_icons(), Some(10), None);
+        assert_eq!(lines[1], "  1) ~", "{lines:#?}");
+    }
+
+    /// A chain of folders `folder0` to `folder{deepest}`, each expanded,
+    /// with a size and an item count, every row a folder when `icons`.
+    fn deep_tree(deepest: usize, columns: usize, icons: bool) -> Vec<String> {
+        deep_tree_in(deepest, columns, icons, &["Name", "Size", "Items"], false)
+    }
+
+    /// A tree of `deepest` + 1 folders, each the parent of the next, with
+    /// `headers` (`Name` then end-aligned ones), fitted to `columns`, the
+    /// last row focused when `marker`.
+    fn deep_tree_in(
+        deepest: usize,
+        columns: usize,
+        icons: bool,
+        headers: &[&str],
+        marker: bool,
+    ) -> Vec<String> {
+        let rows: Vec<crate::TreeRow> = (0..=deepest)
+            .map(|depth| crate::TreeRow {
+                id: format!("folder{depth}"),
+                depth,
+                expandable: depth < deepest,
+                expanded: depth < deepest,
+                cells: std::iter::once(format!("folder{depth}"))
+                    .chain(headers[1..].iter().map(|header| match *header {
+                        "Size" => "4 KB".into(),
+                        _ => "12".into(),
+                    }))
+                    .collect(),
+            })
+            .collect();
+        let marks: Vec<(String, Icon)> = match icons {
+            true => rows
+                .iter()
+                .map(|row| (row.id.clone(), Icon::Folder))
+                .collect(),
+            false => Vec::new(),
+        };
+        let tree = Widget::Tree {
+            id: "folders".into(),
+            columns: headers
+                .iter()
+                .enumerate()
+                .map(|(index, header)| match index {
+                    0 => column(header, Align::Start),
+                    _ => column(header, Align::End),
+                })
+                .collect(),
+            rows,
+            window: None,
+            ancestors: Vec::new(),
+            focused: marker.then(|| format!("folder{deepest}")),
+        };
+        let focused = format!("folder{deepest}");
+        let layout = CollectionLayout {
+            marker,
+            focused: marker.then_some(focused.as_str()),
+            width: |text| text.chars().count(),
+            fit: Some(Fit {
+                columns,
+                cut: |text, room| text.chars().take(room).collect(),
+            }),
+            untrusted: &[],
+            untrusted_mark: "",
+            direction: Direction::Ltr,
+            icons: &marks,
+        };
+        collection_lines(&tree, &layout)
+            .unwrap()
+            .into_iter()
+            .map(|line| line.text)
+            .collect()
+    }
+
+    /// A deep tree's rows checked (GV-11): none wider than `columns`, each
+    /// lead showing its row's depth, by its indentation or its depth text,
+    /// one form of depth text for the whole tree. Gives each row's name
+    /// after its marker, or `None` for a row whose first column is hidden.
+    fn deep_names(lines: &[String], deepest: usize, columns: usize) -> Vec<Option<String>> {
+        assert!(
+            lines.iter().all(|line| line.chars().count() <= columns),
+            "{lines:#?}"
+        );
+        let mut forms = std::collections::HashSet::new();
+        let names = lines[1..]
+            .iter()
+            .enumerate()
+            .map(|(depth, line)| {
+                let line = line.strip_prefix("> ").unwrap_or(line);
+                let (_, rest) = line.trim_start().split_once(") ").unwrap();
+                if rest == "~" {
+                    return None;
+                }
+                let (lead, name) = rest.split_once("/ ").unwrap();
+                let expansion = if depth == deepest { "    " } else { "[-] " };
+                let levels = lead.strip_suffix(expansion).unwrap();
+                let full = format!("(depth {depth}) ");
+                let short = format!("({depth}) ");
+                if levels.ends_with(&full) {
+                    forms.insert("full");
+                } else if levels.ends_with(&short) {
+                    forms.insert("short");
+                } else {
+                    assert_eq!(levels, "  ".repeat(depth), "{lines:#?}");
+                }
+                Some(name.to_owned())
+            })
+            .collect();
+        assert!(forms.len() <= 1, "{lines:#?}");
+        names
+    }
+
+    /// GV-11, Installer's probe: in a narrow tree with icons, one deep row
+    /// no longer leaves every row with only its cut marker. The
+    /// indentation shrinks first, rows deeper than it showing `(depth N) `,
+    /// else `(N) `; each marker is kept and the name cut after; without
+    /// icons, as before.
+    #[test]
+    fn a_deep_narrow_tree_indents_fewer_levels_and_keeps_its_names() {
+        assert_eq!(
+            deep_tree(6, 26, true),
+            [
+                "   Name +2",
+                "1) [-] / folder0",
+                "2)   [-] / folder1",
+                "3)   (2) [-] / folder2",
+                "4)   (3) [-] / folder3",
+                "5)   (4) [-] / folder4",
+                "6)   (5) [-] / folder5",
+                "7)   (6)     / folder6",
+            ]
+        );
+        assert_eq!(
+            deep_tree(6, 26, false),
+            [
+                "   Name +2",
+                "1) [-] folder0",
+                "2)   [-] folder1",
+                "3)     [-] folder2",
+                "4)       [-] folder3",
+                "5)         [-] folder4",
+                "6)           [-] folde~",
+                "7)                 fol~",
+            ]
+        );
+        // Room for `(depth N) ` and eight columns of the name.
+        assert_eq!(deep_tree(6, 30, true)[7], "7) (depth 6)     / folder6");
+        // Beyond 16 levels, rows switch to `(N) ` too when room is short.
+        let lines = deep_tree(20, 26, true);
+        assert_eq!(lines[21], "21) (20)     / folder20");
+        for name in deep_names(&lines, 20, 26) {
+            assert!(
+                name.is_some_and(|name| name.starts_with("fol")),
+                "{lines:#?}"
+            );
+        }
+        // Shallow enough, the levels are kept and only names are cut.
+        assert_eq!(
+            deep_tree(2, 20, true),
+            [
+                "   Name +2",
+                "1) [-] / folder0",
+                "2)   [-] / folde~",
+                "3)         / fol~",
+            ]
+        );
+        for deepest in [2, 6, 9] {
+            for columns in [40, 26, 20] {
+                let lines = deep_tree(deepest, columns, true);
+                for name in deep_names(&lines, deepest, columns) {
+                    assert!(
+                        name.is_some_and(|name| name.starts_with("fo")),
+                        "{lines:#?}"
+                    );
+                }
+            }
+        }
+        // Wide enough: indented as before, the deepest row's depth shown
+        // after 16 levels.
+        let wide = deep_tree(6, 80, true);
+        assert_eq!(wide[7], "7)                 / folder6  4 KB     12");
+        let deepest = deep_tree(20, 120, true);
+        assert!(
+            deepest[21].starts_with(&format!("21) {}(depth 20)     / folder20", "  ".repeat(16)))
+        );
+    }
+
+    /// GV-11, Installer's prototype: a `Name` and `Items` tree, its last
+    /// row focused. The name the last row keeps at each width; below about
+    /// 20 columns, rows may keep only their number (an accepted limit).
+    #[test]
+    fn a_deep_focused_tree_keeps_its_names_down_to_twenty_columns() {
+        let tree =
+            |deepest, columns| deep_tree_in(deepest, columns, true, &["Name", "Items"], true);
+        for (columns, deepest, last) in [
+            (26, 6, Some("folder6")),
+            (26, 9, Some("folder9")),
+            (24, 6, Some("folde~")),
+            (24, 9, Some("fold~")),
+            (20, 6, Some("f~")),
+            (20, 9, Some("~")),
+            (18, 6, None),
+        ] {
+            let lines = tree(deepest, columns);
+            let names = deep_names(&lines, deepest, columns);
+            assert_eq!(names[deepest].as_deref(), last, "{lines:#?}");
+            assert!(lines[deepest + 1].starts_with("> "), "{lines:#?}");
+        }
+        assert!(deep_names(&tree(6, 18), 6, 18).iter().all(Option::is_none));
+        // At 26 and 24 columns, no row is reduced to its cut marker.
+        for deepest in [6, 9, 12] {
+            for columns in [26, 24] {
+                let lines = tree(deepest, columns);
+                for name in deep_names(&lines, deepest, columns) {
+                    assert!(
+                        name.is_some_and(|name| name.starts_with("fol")),
+                        "{lines:#?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            tree(6, 26),
+            [
+                "     Name +1",
+                "  1) [-] / folder0",
+                "  2) (1) [-] / folder1",
+                "  3) (2) [-] / folder2",
+                "  4) (3) [-] / folder3",
+                "  5) (4) [-] / folder4",
+                "  6) (5) [-] / folder5",
+                "> 7) (6)     / folder6",
             ]
         );
     }

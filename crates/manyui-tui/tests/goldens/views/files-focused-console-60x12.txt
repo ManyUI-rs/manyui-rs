@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+┌ Home ────────────────────────────────────────────────────┐
+│     Name                Size  Kind                       │
+│  1) Documents                 folder                     │
+│  2) notes.txt         4.2 KB  text                       │
+│  3) photo.png       12.75 MB  image                      │
+│> 4) run.sh             640 B  program                    │
+│  5) latest              1 GB  link                       │
+│  6) report.pdf.exe  310.4 KB  program                    │
+│                                                          │
+│                                                          │
+│                                                          │
+└──────────────────────────────────────────────────────────┘
+-- reversed --
+5: > 4) run.sh             640 B  program

@@ -3,7 +3,7 @@
 //! cargo run -p manyui-cells --example snapshot -- out.ppm [width height]
 
 use manyui_cells::{CellFont, CellRenderer, ControllerGate, Palette, PublicImage, TerminusSize};
-use manyui_core::{Choice, Document, FieldValue, Labels, StatusTone, Widget};
+use manyui_core::{Choice, Document, FieldValue, IconLabels, Labels, StatusTone, Widget};
 use manyui_tui::{Presentation, Theme};
 use std::io::Write;
 
@@ -48,6 +48,28 @@ fn main() {
         menu_closed: "Menu fermé : l’écran a changé",
         regions: "Régions",
         status: "État",
+        icons: IconLabels {
+            folder: "dossier",
+            file: "fichier",
+            text: "texte",
+            document: "document",
+            image: "image",
+            audio: "audio",
+            video: "vidéo",
+            archive: "archive",
+            code: "code",
+            executable: "exécutable",
+            link: "lien",
+            home: "dossier personnel",
+            desktop: "bureau",
+            downloads: "téléchargements",
+            computer: "ordinateur",
+            drive: "disque",
+            removable: "disque amovible",
+            network: "réseau",
+            trash: "corbeille",
+            unknown: "inconnu",
+        },
     };
     let doc = Document::new(
         "disk".into(),

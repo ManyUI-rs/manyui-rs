@@ -2810,3 +2810,357 @@ mod regions {
         assert_eq!(zero, Err(IntentError::InvalidWidth));
     }
 }
+
+/// Column alignments (MUI-071 §7, GV-35).
+mod alignments {
+    use super::*;
+
+    fn table(columns: Value) -> Value {
+        document_with(json!({
+            "type": "table", "id": "files", "columns": columns,
+            "rows": [{"id": "a", "cells": ["4.2 KB"]}]
+        }))
+    }
+
+    fn column(align: Align) -> Document {
+        let table = Widget::Table {
+            id: "files".into(),
+            columns: vec![Column {
+                header: "Size".into(),
+                align,
+            }],
+            sort: None,
+            rows: vec![TableRow {
+                id: "a".into(),
+                cells: vec!["4.2 KB".into()],
+            }],
+            window: None,
+            focused: None,
+        };
+        Document::new("s".into(), "T".into(), table).unwrap()
+    }
+
+    /// GV-35: each alignment by name, the mark only for `decimal`; start
+    /// and end as before.
+    #[test]
+    fn every_alignment_round_trips_and_matches_the_schema() {
+        for (align, wire) in [
+            (Align::Start, r#"{"header":"Size","align":"start"}"#),
+            (Align::End, r#"{"header":"Size","align":"end"}"#),
+            (Align::Center, r#"{"header":"Size","align":"center"}"#),
+            (Align::Number, r#"{"header":"Size","align":"number"}"#),
+            (
+                Align::Decimal(','),
+                r#"{"header":"Size","align":"decimal","decimal_mark":","}"#,
+            ),
+            (
+                Align::Decimal('\u{66B}'),
+                "{\"header\":\"Size\",\"align\":\"decimal\",\"decimal_mark\":\"\u{66B}\"}",
+            ),
+            (
+                Align::Decimal('\u{B7}'),
+                "{\"header\":\"Size\",\"align\":\"decimal\",\"decimal_mark\":\"\u{B7}\"}",
+            ),
+            (
+                Align::Decimal('\u{2019}'),
+                "{\"header\":\"Size\",\"align\":\"decimal\",\"decimal_mark\":\"\u{2019}\"}",
+            ),
+            (
+                Align::Decimal('`'),
+                r#"{"header":"Size","align":"decimal","decimal_mark":"`"}"#,
+            ),
+        ] {
+            let document = column(align);
+            let json = encode(&document).unwrap();
+            assert!(json.contains(&format!("\"columns\":[{wire}]")), "{json}");
+            assert_eq!(decode(&json).unwrap(), document);
+            assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+            let value: Value = serde_json::from_str(&json).unwrap();
+            assert!(validator().is_valid(&value), "{json}");
+        }
+    }
+
+    /// GV-35: a mark missing, given to another alignment, empty or longer
+    /// than one character, or one the core refuses (GV-33).
+    #[test]
+    fn a_wrong_mark_is_refused_with_its_code() {
+        for (columns, by_schema) in [
+            (json!([{"header": "S", "align": "decimal"}]), true),
+            (
+                json!([{"header": "S", "align": "end", "decimal_mark": "."}]),
+                true,
+            ),
+            (
+                json!([{"header": "S", "align": "decimal", "decimal_mark": ""}]),
+                true,
+            ),
+            (
+                json!([{"header": "S", "align": "decimal", "decimal_mark": ".."}]),
+                true,
+            ),
+            (
+                json!([{"header": "S", "align": "decimal", "decimal_mark": "0"}]),
+                true,
+            ),
+            (
+                json!([{"header": "S", "align": "decimal", "decimal_mark": " "}]),
+                true,
+            ),
+            (
+                json!([{"header": "S", "align": "decimal", "decimal_mark": "\u{200F}"}]),
+                true,
+            ),
+            (
+                json!([{"header": "S", "align": "decimal", "decimal_mark": "\u{301}"}]),
+                true,
+            ),
+            (
+                json!([{"header": "S", "align": "decimal", "decimal_mark": "\u{E000}"}]),
+                true,
+            ),
+        ] {
+            let value = table(columns);
+            let error = refused(&value);
+            assert_eq!(
+                (error.code(), error.widget_id()),
+                ("column.align", Some("files")),
+                "{value}"
+            );
+            assert_eq!(!validator().is_valid(&value), by_schema, "{value}");
+        }
+        let value = table(json!([{"header": "S", "align": "middle"}]));
+        assert_eq!(refused(&value).code(), "json.shape");
+        assert!(!validator().is_valid(&value));
+    }
+
+    /// CR-01: a document of start and end columns encodes as before.
+    #[test]
+    fn start_and_end_columns_have_no_new_member() {
+        for document in [everything(), console()] {
+            let json = encode(&document).unwrap();
+            assert!(!json.contains("decimal_mark"), "{json}");
+        }
+    }
+}
+
+/// Row icons and presentations (MUI-071 GV-02, GV-28).
+mod views {
+    use super::*;
+    use manyui_core::{Icon, Presentation, TreeRow};
+
+    fn schema_errors(value: &Value) -> Vec<String> {
+        validator()
+            .iter_errors(value)
+            .map(|error| error.to_string())
+            .collect()
+    }
+
+    fn columns() -> Vec<Column> {
+        ["Name", "Size"]
+            .iter()
+            .map(|header| Column {
+                header: (*header).into(),
+                align: Align::Start,
+            })
+            .collect()
+    }
+
+    /// FileManager's places and files, without marks.
+    fn browser() -> Document {
+        let places = Widget::Tree {
+            id: "places".into(),
+            columns: columns(),
+            rows: vec![TreeRow {
+                id: "home".into(),
+                depth: 0,
+                expandable: false,
+                expanded: false,
+                cells: vec!["home".into(), String::new()],
+            }],
+            window: None,
+            ancestors: Vec::new(),
+            focused: None,
+        };
+        let files = Widget::Table {
+            id: "files".into(),
+            columns: columns(),
+            sort: None,
+            rows: ["docs", "run", "latest"]
+                .iter()
+                .map(|id| TableRow {
+                    id: (*id).into(),
+                    cells: vec![(*id).into(), "1 KB".into()],
+                })
+                .collect(),
+            window: None,
+            focused: None,
+        };
+        let root = Widget::Group {
+            id: "root".into(),
+            label: String::new(),
+            children: vec![
+                places,
+                files,
+                Widget::Text {
+                    id: "status".into(),
+                    text: "3 files".into(),
+                },
+            ],
+        };
+        Document::new("browser".into(), "Home".into(), root).unwrap()
+    }
+
+    fn marked(detail: Option<usize>) -> Document {
+        browser()
+            .with_icons(
+                "files",
+                &[
+                    ("docs", Icon::Folder),
+                    ("run", Icon::Executable),
+                    ("latest", Icon::Link),
+                ],
+            )
+            .unwrap()
+            .with_icon("places", "home", Icon::Home)
+            .unwrap()
+            .with_presentation("files", Presentation::Grid { detail })
+            .unwrap()
+    }
+
+    fn marked_value() -> Value {
+        serde_json::from_str(&encode(&marked(Some(1))).unwrap()).unwrap()
+    }
+
+    /// GV-02, GV-28: two top-level objects at the end, in the order given.
+    #[test]
+    fn icons_and_presentations_round_trip_and_match_the_schema() {
+        for (detail, presentation) in [(Some(1), r#"{"grid":{"detail":1}}"#), (None, r#""grid""#)] {
+            let document = marked(detail);
+            let json = encode(&document).unwrap();
+            let wire = format!(
+                r#","icons":{{"files":{{"docs":"folder","run":"executable","latest":"link"}},"places":{{"home":"home"}}}},"presentations":{{"files":{presentation}}}}}"#
+            );
+            assert!(json.ends_with(&wire), "{json}");
+            assert_eq!(decode(&json).unwrap(), document);
+            assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+            let value: Value = serde_json::from_str(&json).unwrap();
+            assert!(schema_errors(&value).is_empty(), "{json}");
+        }
+        // Every name of the set.
+        let mut value: Value = serde_json::from_str(&encode(&browser()).unwrap()).unwrap();
+        for icon in Icon::ALL {
+            value["icons"] = json!({"files": {"docs": icon.name()}});
+            let decoded = decode(&value.to_string()).unwrap();
+            assert_eq!(decoded.icon("files", "docs"), Some(icon));
+            assert!(schema_errors(&value).is_empty(), "{value}");
+        }
+    }
+
+    /// GV-28, CR-01: a document without them encodes byte-identically.
+    #[test]
+    fn a_document_without_icons_or_presentations_has_no_new_member() {
+        for document in [browser(), everything(), console(), secret_screen()] {
+            let json = encode(&document).unwrap();
+            assert!(!json.contains("\"icons\""), "{json}");
+            assert!(!json.contains("\"presentations\""), "{json}");
+        }
+    }
+
+    #[test]
+    fn empty_or_malformed_marks_are_refused_by_shape() {
+        let plain: Value = serde_json::from_str(&encode(&browser()).unwrap()).unwrap();
+        let cases = [
+            ("icons", json!({})),
+            ("icons", json!({"files": {}})),
+            ("icons", json!({"files": ["docs"]})),
+            ("icons", json!({"files": {"docs": 1}})),
+            ("icons", json!({"files": {"docs": {"name": "folder"}}})),
+            ("presentations", json!({})),
+            ("presentations", json!({"files": {}})),
+            ("presentations", json!({"files": {"grid": {}}})),
+            ("presentations", json!({"files": {"grid": null}})),
+            ("presentations", json!({"files": {"grid": {"detail": -1}}})),
+            (
+                "presentations",
+                json!({"files": {"grid": {"detail": 1, "columns": 4}}}),
+            ),
+            ("presentations", json!({"files": {"cascade": {}}})),
+        ];
+        for (member, mark) in cases {
+            let mut value = plain.clone();
+            value[member] = mark;
+            assert_eq!(refused(&value).code(), "json.shape", "{value}");
+            assert!(!schema_errors(&value).is_empty(), "{value}");
+        }
+    }
+
+    /// GV-01, GV-02, GV-20: the codes, naming the widget and the item.
+    #[test]
+    fn invalid_marks_are_refused_with_their_code() {
+        let mut cases: Vec<(Value, &str, &str, Option<&str>)> = Vec::new();
+        for (widget, item) in [("status", "docs"), ("missing", "docs"), ("files", "home")] {
+            let mut value = marked_value();
+            value["icons"] = json!({widget: {item: "folder"}});
+            cases.push((value, "icon.item", widget, Some(item)));
+        }
+        let mut value = marked_value();
+        value["icons"]["files"]["run"] = json!("padlock");
+        cases.push((value, "icon.name", "files", Some("run")));
+        let mut value = marked_value();
+        value["icons"]["files"]["run"] = json!("Folder");
+        cases.push((value, "icon.name", "files", Some("run")));
+        for widget in ["places", "status", "root"] {
+            let mut value = marked_value();
+            value["presentations"] = json!({widget: "grid"});
+            cases.push((value, "presentation.widget", widget, None));
+        }
+        let mut value = marked_value();
+        value["presentations"]["files"] = json!({"grid": {"detail": 2}});
+        cases.push((value, "presentation.column", "files", None));
+        let mut value = marked_value();
+        value["presentations"]["files"] = json!("cascade");
+        cases.push((value, "presentation.name", "files", None));
+        for (value, code, widget, item) in cases {
+            let error = refused(&value);
+            assert_eq!(
+                (error.code(), error.widget_id(), error.item_id()),
+                (code, Some(widget), item),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_repeated_member_is_refused_not_dropped() {
+        let json = encode(&marked(Some(1))).unwrap();
+        for (member, extra, code, widget) in [
+            (
+                r#""icons":{"files":{"#,
+                r#""run":"file","#,
+                "icon.repeated",
+                "files",
+            ),
+            (
+                r#""icons":{"#,
+                r#""files":{"run":"file"},"#,
+                "icon.repeated",
+                "files",
+            ),
+            (
+                r#""presentations":{"#,
+                r#""files":"grid","#,
+                "presentation.repeated",
+                "files",
+            ),
+        ] {
+            assert!(json.contains(member), "{json}");
+            let repeated = json.replacen(member, &format!("{member}{extra}"), 1);
+            let error = decode(&repeated).unwrap_err();
+            assert_eq!(
+                (error.code(), error.widget_id()),
+                (code, Some(widget)),
+                "{repeated}"
+            );
+        }
+    }
+}

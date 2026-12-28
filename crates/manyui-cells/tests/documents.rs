@@ -4,7 +4,7 @@ use manyui_cells::{
     CellFont, CellIssue, CellRenderer, ControllerGate, DrawError, Palette, PublicImage,
     PublicPixels, Rgb, TerminusSize,
 };
-use manyui_core::{Choice, Document, FieldValue, Labels, StatusTone, Widget};
+use manyui_core::{Choice, Document, FieldValue, IconLabels, Labels, StatusTone, Widget};
 use manyui_tui::{Presentation, RenderError, Theme};
 
 const FRENCH: Labels<'static> = Labels {
@@ -43,6 +43,28 @@ const FRENCH: Labels<'static> = Labels {
     menu_closed: "Menu fermé : l’écran a changé",
     regions: "Régions",
     status: "État",
+    icons: IconLabels {
+        folder: "dossier",
+        file: "fichier",
+        text: "texte",
+        document: "document",
+        image: "image",
+        audio: "audio",
+        video: "vidéo",
+        archive: "archive",
+        code: "code",
+        executable: "exécutable",
+        link: "lien",
+        home: "dossier personnel",
+        desktop: "bureau",
+        downloads: "téléchargements",
+        computer: "ordinateur",
+        drive: "disque",
+        removable: "disque amovible",
+        network: "réseau",
+        trash: "corbeille",
+        unknown: "inconnu",
+    },
 };
 
 /// QEMU's default VGA mode.

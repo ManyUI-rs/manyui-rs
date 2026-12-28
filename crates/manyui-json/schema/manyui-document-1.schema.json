@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:manyui:manyui-document:1",
   "title": "manyui-document/1",
-  "description": "A public ManyUI document (MUI-033). Every text is public: on-screen-only content (a slot) is never serialized (MUI-018). Integers stay within 2^53 - 1. The schema checks shape only; the decoder also validates the document (unique widget IDs, collections, tiles) and refuses it with a stable code: json.syntax, json.shape, version, on-screen-only, unsafe-integer, too-deep, empty-screen-id, empty-widget-id, duplicate-widget-id, choice-in-footer, collection-in-footer, revision-backwards, collection.empty-item-id, collection.item-id-too-long, collection.duplicate-item-id, collection.cell-count, collection.depth, collection.window, collection.sort-column, collection.tile-geometry, collection.tile-nesting, collection.too-many-tiles, collection.tone, collection.selection, collection.equivalent, collection.invalid, link, control.applies-to, control.option-id, control.selection, control-in-footer, untrusted-in-footer, untrusted-column, action, drawing-in-footer, drawing.name, drawing.text, drawing.empty-stroke, drawing.too-many-strokes, drawing.too-many-points, drawing.point, drawing.invalid, instrument-in-footer, instrument.kind, instrument.name, instrument.text, instrument.display, instrument.trait, instrument.value, instrument.writer, instrument.mode, instrument.range, instrument.too-large, instrument.invalid, entries-in-footer, entry.label, entry.value, entry.direction, entry.too-long, entry.max-length, entry.caret, entry.error, entry.invalid, dir, lang, literal, literal-column, full-view.window, full-view.pager, command.widget, command.repeated, command.id, command.duplicate, command.label, command.too-many, command.secret-entry, command.item, command.unknown, command.set-duplicate, command.set-repeated, command.invalid, standard.widget, standard.repeated, standard.duplicate, standard.select-all, standard.invalid, shortcut.key, shortcut.case, shortcut.reserved, shortcut.duplicate, shortcut.target, shortcut.bare-destructive, shortcut.secret-entry, shortcut.invalid, region.place, region.main, region.duplicate, region.label, region.repeated, region.full-view, region.secret, region.invalid, split.region, split.extent, split.repeated, split.invalid, invalid. Since MUI-057, entry.direction is no longer produced, and entry.value only for a line break in a text entry's value: public text holds any character, right-to-left text, bidirectional formatting characters and controls included, and renderers draw controls escaped. More codes may come; a host treats an unknown one as a refusal.",
+  "description": "A public ManyUI document (MUI-033). Every text is public: on-screen-only content (a slot) is never serialized (MUI-018). Integers stay within 2^53 - 1. The schema checks shape only; the decoder also validates the document (unique widget IDs, collections, tiles) and refuses it with a stable code: json.syntax, json.shape, version, on-screen-only, unsafe-integer, too-deep, empty-screen-id, empty-widget-id, duplicate-widget-id, choice-in-footer, collection-in-footer, revision-backwards, collection.empty-item-id, collection.item-id-too-long, collection.duplicate-item-id, collection.cell-count, collection.depth, collection.window, collection.sort-column, collection.tile-geometry, collection.tile-nesting, collection.too-many-tiles, collection.tone, collection.selection, collection.equivalent, collection.invalid, column.align, link, control.applies-to, control.option-id, control.selection, control-in-footer, untrusted-in-footer, untrusted-column, action, drawing-in-footer, drawing.name, drawing.text, drawing.empty-stroke, drawing.too-many-strokes, drawing.too-many-points, drawing.point, drawing.invalid, instrument-in-footer, instrument.kind, instrument.name, instrument.text, instrument.display, instrument.trait, instrument.value, instrument.writer, instrument.mode, instrument.range, instrument.too-large, instrument.invalid, entries-in-footer, entry.label, entry.value, entry.direction, entry.too-long, entry.max-length, entry.caret, entry.error, entry.invalid, dir, lang, literal, literal-column, full-view.window, full-view.pager, command.widget, command.repeated, command.id, command.duplicate, command.label, command.too-many, command.secret-entry, command.item, command.unknown, command.set-duplicate, command.set-repeated, command.invalid, standard.widget, standard.repeated, standard.duplicate, standard.select-all, standard.invalid, shortcut.key, shortcut.case, shortcut.reserved, shortcut.duplicate, shortcut.target, shortcut.bare-destructive, shortcut.secret-entry, shortcut.invalid, region.place, region.main, region.duplicate, region.label, region.repeated, region.full-view, region.secret, region.invalid, split.region, split.extent, split.repeated, split.invalid, icon.item, icon.repeated, icon.name, icon.invalid, presentation.widget, presentation.column, presentation.repeated, presentation.name, presentation.invalid, invalid. Since MUI-057, entry.direction is no longer produced, and entry.value only for a line break in a text entry's value: public text holds any character, right-to-left text, bidirectional formatting characters and controls included, and renderers draw controls escaped. More codes may come; a host treats an unknown one as a refusal.",
   "type": "object",
   "properties": {
     "version": {
@@ -272,6 +272,75 @@
         "additionalProperties": false
       },
       "description": "Split hints by region group ID (MUI-070): the width of a navigation or aside region that the host keeps for the person and gives back, each unit only when given; main takes the rest. A renderer follows a hint that changed from the previous revision, clamped to its own minimums, and otherwise keeps its own split; text renderers may ignore it. The decoder refuses a member that is not a navigation or aside region (split.region), a width of 0 (split.extent) and a region given twice (split.repeated). Absent when there are none; never an empty object."
+    },
+    "icons": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "minProperties": 1,
+        "additionalProperties": {
+          "enum": [
+            "folder",
+            "file",
+            "text",
+            "document",
+            "image",
+            "audio",
+            "video",
+            "archive",
+            "code",
+            "executable",
+            "link",
+            "home",
+            "desktop",
+            "downloads",
+            "computer",
+            "drive",
+            "removable",
+            "network",
+            "trash",
+            "unknown"
+          ],
+          "description": "What the item is, a name from this closed set, in kebab case; never a path, a URL, a code point, a font name or image bytes. The host chooses it; no renderer guesses it from a file name. Text renderers draw / for a folder, @ for a link and a space otherwise before the first cell; graphical renderers draw their own drawing, and give assistive technology the icon's word."
+        }
+      },
+      "description": "Row icons by tree, table or tiles ID, then by item ID (MUI-071 GV-01, GV-02): an icon for a held row or a tile, drawn before the text of its first column, at most one per item. The icon is never the only cue: a host says the kind in text where it matters. The decoder refuses a widget that is not a tree, table or tiles of the body or an item it does not hold (icon.item), a widget or an item given twice (icon.repeated), and a name this version does not know (icon.name), so that an older renderer never guesses. Absent when there are none; never an empty object."
+    },
+    "presentations": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "const": "grid"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "grid": {
+                "type": "object",
+                "properties": {
+                  "detail": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  }
+                },
+                "required": [
+                  "detail"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "grid"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "description": "Presentations by widget ID (MUI-071 GV-20, GV-28): \"grid\" draws a table as a grid of items, and {\"grid\": {\"detail\": 1}} adds the text of that column as a second line. The table's model does not change: a renderer that does not draw a grid draws the table, and text renderers always do. The decoder refuses a grid on anything but a table of the body (presentation.widget), a detail naming no column (presentation.column), a widget given twice (presentation.repeated), and a name this version does not know, such as cascade (presentation.name). Absent when there are none; never an empty object."
     }
   },
   "required": [
@@ -306,15 +375,42 @@
         "align": {
           "enum": [
             "start",
-            "end"
+            "end",
+            "center",
+            "number",
+            "decimal"
           ]
+        },
+        "decimal_mark": {
+          "type": "string",
+          "pattern": "^[!-/:-@\\[-`{-~\u00b7\u2019\u066b]$"
         }
       },
       "required": [
         "header",
         "align"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "align": {
+            "const": "decimal"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "decimal_mark"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "decimal_mark"
+          ]
+        }
+      },
+      "description": "A column (MUI-025, MUI-071 §7). start and end as before; center pads both sides; number is drawn at the end, with tabular figures where the font has them; decimal aligns the cells on the first decimal_mark next to a decimal digit, else after their last run of decimal digits, else at their end. decimal_mark is one ASCII punctuation character, U+00B7, U+2019 or U+066B, present for decimal only (column.align). Cells stay text the host formatted: no renderer parses a number."
     },
     "window": {
       "type": "object",

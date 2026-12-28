@@ -48,7 +48,8 @@ use std::fmt::Write;
 use std::ops::Range;
 
 use manyui_core::{
-    is_bidi_control, Column, Direction, Document, Labels, Sort, SortDirection, Widget,
+    is_bidi_control, Column, Direction, Document, Icon, IconLabels, Labels, Sort, SortDirection,
+    Widget,
 };
 use unicode_bidi::{BidiClass, Level, ParagraphBidiInfo};
 use unicode_segmentation::UnicodeSegmentation;
@@ -817,11 +818,13 @@ pub fn marker_inside(line: &str, marker: char) -> Cow<'_, str> {
 /// once, then lent as [`Labels`] to the core's shared text functions.
 pub struct LabelTexts {
     texts: [String; 34],
+    /// The icons' words, in the order of `Icon::ALL` (MUI-071 GV-03).
+    icons: [String; 20],
 }
 
 impl LabelTexts {
     /// Each label of `labels` as `show` gives it.
-    pub fn new(labels: &Labels<'_>, show: impl FnMut(&str) -> String) -> Self {
+    pub fn new(labels: &Labels<'_>, mut show: impl FnMut(&str) -> String) -> Self {
         let all = [
             labels.unknown,
             labels.not_provided,
@@ -859,7 +862,8 @@ impl LabelTexts {
             labels.status,
         ];
         Self {
-            texts: all.map(show),
+            texts: all.map(&mut show),
+            icons: Icon::ALL.map(|icon| show(labels.icon(icon))),
         }
     }
 
@@ -902,6 +906,35 @@ impl LabelTexts {
             menu_closed,
             regions,
             status,
+            icons: self.icon_labels(),
+        }
+    }
+
+    /// The icons' words, borrowed.
+    fn icon_labels(&self) -> IconLabels<'_> {
+        let [folder, file, text, document, image, audio, video, archive, code, executable, link, home, desktop, downloads, computer, drive, removable, network, trash, unknown] =
+            &self.icons;
+        IconLabels {
+            folder,
+            file,
+            text,
+            document,
+            image,
+            audio,
+            video,
+            archive,
+            code,
+            executable,
+            link,
+            home,
+            desktop,
+            downloads,
+            computer,
+            drive,
+            removable,
+            network,
+            trash,
+            unknown,
         }
     }
 }
@@ -1269,5 +1302,19 @@ mod tests {
             ["\u{2066}[Arabic, 3]\u{2069}"]
         );
         assert_eq!(units("\u{2066}[a b]\u{2069}").len(), 7);
+    }
+
+    /// Every label, the icons' words included (MUI-071 GV-03), lent back
+    /// as given, each in its own place.
+    #[test]
+    fn label_texts_lend_every_label_back() {
+        let english = Labels::english();
+        let texts = LabelTexts::new(&english, str::to_owned);
+        assert_eq!(texts.labels(), english);
+        let marked = LabelTexts::new(&english, |text| format!("<{text}>"));
+        for icon in Icon::ALL {
+            let word = english.icon(icon);
+            assert_eq!(marked.labels().icon(icon), format!("<{word}>"));
+        }
     }
 }

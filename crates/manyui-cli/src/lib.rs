@@ -967,6 +967,8 @@ fn lay_out<'v>(
                     fit: None,
                     untrusted: &untrusted,
                     untrusted_mark: &untrusted_mark,
+                    direction: document.base_direction(),
+                    icons: document.icons(id),
                 };
                 let widget = shown.as_ref().unwrap_or(entry.widget);
                 for line in manyui_core::collection_lines(widget, &layout).expect("a tree or table")
@@ -2245,6 +2247,28 @@ mod tests {
             menu_closed: "Menu fermé : l’écran a changé",
             regions: "Régions",
             status: "État",
+            icons: manyui_core::IconLabels {
+                folder: "dossier",
+                file: "fichier",
+                text: "texte",
+                document: "document",
+                image: "image",
+                audio: "audio",
+                video: "vidéo",
+                archive: "archive",
+                code: "code",
+                executable: "exécutable",
+                link: "lien",
+                home: "dossier personnel",
+                desktop: "bureau",
+                downloads: "téléchargements",
+                computer: "ordinateur",
+                drive: "disque",
+                removable: "disque amovible",
+                network: "réseau",
+                trash: "corbeille",
+                unknown: "inconnu",
+            },
         };
         let doc = Document::new(
             "s".into(),

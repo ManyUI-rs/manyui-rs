@@ -19,10 +19,10 @@
 use manyui_core::{
     Align, CheckState, Choice, Column, CommandProblem, CommandSetProblem, ControlProblem,
     Direction, Document, DocumentError, DrawingProblem, EntryProblem, FieldValue, FilterOption,
-    InstrumentKind, InstrumentProblem, LinkTarget, NonFinite, Range, RangeRole, RegionProblem,
-    RegionRole, SecretRepeat, Shading, ShortcutProblem, Sort, SortDirection, SplitProblem,
-    StandardProblem, StatusTone, StepState, Stroke, StrokePoint, TableRow, Tile, Tone, TraitValue,
-    TreeRow, Widget, Window,
+    IconProblem, InstrumentKind, InstrumentProblem, LinkTarget, NonFinite, PresentationProblem,
+    Range, RangeRole, RegionProblem, RegionRole, SecretRepeat, Shading, ShortcutProblem, Sort,
+    SortDirection, SplitProblem, StandardProblem, StatusTone, StepState, Stroke, StrokePoint,
+    TableRow, Tile, Tone, TraitValue, TreeRow, Widget, Window,
 };
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +31,7 @@ use command::{
     ItemCommandJson, Keyed, ShortcutJson, StandardDeclJson,
 };
 use region::{region_from, region_to, split_from, split_to, RegionJson, SplitJson};
+use view::{icon_from, icon_to, presentation_from, presentation_to, PresentationJson};
 
 /// The format's version, the value of its `version` member.
 pub const VERSION: &str = "manyui-document/1";
@@ -217,6 +218,32 @@ impl From<DocumentError> for JsonError {
                 },
                 &widget,
             ),
+            DocumentError::InvalidIcon {
+                widget,
+                item,
+                problem,
+            } => Self {
+                item: Some(item),
+                ..Self::widget(
+                    match problem {
+                        // GV-01: a widget of another kind, as an item not
+                        // held, is `icon.item`.
+                        IconProblem::Widget | IconProblem::Item => "icon.item",
+                        IconProblem::Repeated => "icon.repeated",
+                        _ => "icon.invalid",
+                    },
+                    &widget,
+                )
+            },
+            DocumentError::InvalidPresentation { widget, problem } => Self::widget(
+                match problem {
+                    PresentationProblem::Widget => "presentation.widget",
+                    PresentationProblem::Column => "presentation.column",
+                    PresentationProblem::Repeated => "presentation.repeated",
+                    _ => "presentation.invalid",
+                },
+                &widget,
+            ),
             DocumentError::DrawingInFooter => Self::new("drawing-in-footer"),
             DocumentError::InvalidDrawing { widget, problem } => Self::widget(
                 match problem {
@@ -284,6 +311,7 @@ impl From<DocumentError> for JsonError {
                     P::Tone => "collection.tone",
                     P::Selection => "collection.selection",
                     P::Equivalent => "collection.equivalent",
+                    P::Align => "column.align",
                     _ => "collection.invalid",
                 };
                 Self {
@@ -445,6 +473,26 @@ pub fn decode(json: &str) -> Result<Document, JsonError> {
     for (group, hint) in present(document.splits, |_| false)? {
         built = built.with_split_hint(&group, split_from(hint))?;
     }
+    // A widget's icons are one member, each item's icon one member of it
+    // (MUI-071 GV-02); a widget given twice is refused, as an item given
+    // twice is by the core, so that decoding then encoding gives back the
+    // same bytes.
+    for (widget, Keyed(items)) in present(document.icons, |items| items.0.is_empty())? {
+        if !built.icons(&widget).is_empty() {
+            return Err(JsonError {
+                item: items.first().map(|(item, _)| item.clone()),
+                ..JsonError::widget("icon.repeated", &widget)
+            });
+        }
+        let icons = items
+            .iter()
+            .map(|(item, name)| Ok((item.as_str(), icon_from(name, &widget, item)?)))
+            .collect::<Result<Vec<_>, JsonError>>()?;
+        built = built.with_icons(&widget, &icons)?;
+    }
+    for (widget, presentation) in present(document.presentations, |_| false)? {
+        built = built.with_presentation(&widget, presentation_from(presentation, &widget)?)?;
+    }
     Ok(built)
 }
 
@@ -542,6 +590,14 @@ pub fn encode(document: &Document) -> Result<String, JsonError> {
         })?,
         regions: keyed(document.regions(), |role, group| region_to(*role, group))?,
         splits: keyed(document.split_hints(), |hint, _| Ok(split_to(hint)))?,
+        icons: keyed(document.icon_marks(), |icons, widget| {
+            let icons = icons
+                .iter()
+                .map(|(item, icon)| Ok((item.clone(), icon_to(*icon, widget)?)))
+                .collect::<Result<Vec<_>, JsonError>>()?;
+            Ok(Keyed(icons))
+        })?,
+        presentations: keyed(document.presentations(), presentation_to)?,
     };
     serde_json::to_string(&json).map_err(json_error)
 }
@@ -633,6 +689,14 @@ struct DocumentJson {
     /// are none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     splits: Option<Keyed<SplitJson>>,
+    /// Row icons by tree, table or tiles ID, then by item ID (MUI-071
+    /// GV-02), each a name, absent when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    icons: Option<Keyed<Keyed<String>>>,
+    /// Presentations by widget ID (MUI-071 GV-28), absent when there are
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    presentations: Option<Keyed<PresentationJson>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1088,13 +1152,20 @@ enum StepStateJson {
 enum AlignJson {
     Start,
     End,
+    Center,
+    Number,
+    Decimal,
 }
 
+/// `{"header": "Size", "align": "decimal", "decimal_mark": ","}`, the mark
+/// only for a decimal column (MUI-071 GV-35).
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ColumnJson {
     header: String,
     align: AlignJson,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decimal_mark: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1287,7 +1358,10 @@ fn widget_from(json: WidgetJson, depth: usize) -> Result<Widget, JsonError> {
                 })
                 .collect::<Result<_, JsonError>>()?;
             Widget::Tree {
-                columns: columns.into_iter().map(column_from).collect(),
+                columns: columns
+                    .into_iter()
+                    .map(|column| column_from(column, &id))
+                    .collect::<Result<_, _>>()?,
                 rows,
                 window,
                 ancestors,
@@ -1316,7 +1390,10 @@ fn widget_from(json: WidgetJson, depth: usize) -> Result<Widget, JsonError> {
                 })
                 .transpose()?;
             Widget::Table {
-                columns: columns.into_iter().map(column_from).collect(),
+                columns: columns
+                    .into_iter()
+                    .map(|column| column_from(column, &id))
+                    .collect::<Result<_, _>>()?,
                 sort,
                 rows: rows
                     .into_iter()
@@ -1533,14 +1610,29 @@ fn widget_from(json: WidgetJson, depth: usize) -> Result<Widget, JsonError> {
     })
 }
 
-fn column_from(column: ColumnJson) -> Column {
-    Column {
+/// A column of the tree or table `widget`: its decimal mark is one
+/// character, given for a decimal column only (`column.align`, MUI-071
+/// GV-35); the core checks the character itself.
+fn column_from(column: ColumnJson, widget: &str) -> Result<Column, JsonError> {
+    let mark = column.decimal_mark.as_deref().map(|mark| {
+        let mut chars = mark.chars();
+        match (chars.next(), chars.next()) {
+            (Some(mark), None) => Ok(mark),
+            _ => Err(JsonError::widget("column.align", widget)),
+        }
+    });
+    let align = match (column.align, mark) {
+        (AlignJson::Start, None) => Align::Start,
+        (AlignJson::End, None) => Align::End,
+        (AlignJson::Center, None) => Align::Center,
+        (AlignJson::Number, None) => Align::Number,
+        (AlignJson::Decimal, Some(mark)) => Align::Decimal(mark?),
+        _ => return Err(JsonError::widget("column.align", widget)),
+    };
+    Ok(Column {
         header: column.header,
-        align: match column.align {
-            AlignJson::Start => Align::Start,
-            AlignJson::End => Align::End,
-        },
-    }
+        align,
+    })
 }
 
 fn window_from(window: WindowJson, widget: &str) -> Result<Window, JsonError> {
@@ -1656,7 +1748,10 @@ fn widget_to(widget: &Widget, depth: usize) -> Result<WidgetJson, JsonError> {
             ancestors,
             focused,
         } => WidgetJson::Tree {
-            columns: columns.iter().map(column_to).collect(),
+            columns: columns
+                .iter()
+                .map(|column| column_to(column, id))
+                .collect::<Result<_, _>>()?,
             rows: rows
                 .iter()
                 .map(|row| {
@@ -1682,7 +1777,10 @@ fn widget_to(widget: &Widget, depth: usize) -> Result<WidgetJson, JsonError> {
             window,
             focused,
         } => WidgetJson::Table {
-            columns: columns.iter().map(column_to).collect(),
+            columns: columns
+                .iter()
+                .map(|column| column_to(column, id))
+                .collect::<Result<_, _>>()?,
             sort: sort
                 .map(|sort| {
                     Ok::<_, JsonError>(SortJson {
@@ -1893,14 +1991,21 @@ fn widget_to(widget: &Widget, depth: usize) -> Result<WidgetJson, JsonError> {
     })
 }
 
-fn column_to(column: &Column) -> ColumnJson {
-    ColumnJson {
+fn column_to(column: &Column, widget: &str) -> Result<ColumnJson, JsonError> {
+    let (align, decimal_mark) = match column.align {
+        Align::Start => (AlignJson::Start, None),
+        Align::End => (AlignJson::End, None),
+        Align::Center => (AlignJson::Center, None),
+        Align::Number => (AlignJson::Number, None),
+        Align::Decimal(mark) => (AlignJson::Decimal, Some(mark.to_string())),
+        // An alignment this version does not know has no name here.
+        _ => return Err(JsonError::widget("invalid", widget)),
+    };
+    Ok(ColumnJson {
         header: column.header.clone(),
-        align: match column.align {
-            Align::Start => AlignJson::Start,
-            Align::End => AlignJson::End,
-        },
-    }
+        align,
+        decimal_mark,
+    })
 }
 
 fn window_to(window: &Window, widget: &str) -> Result<WindowJson, JsonError> {
@@ -1913,6 +2018,7 @@ fn window_to(window: &Window, widget: &str) -> Result<WindowJson, JsonError> {
 mod command;
 mod intent;
 mod region;
+mod view;
 pub use intent::{decode_event, encode_event, Event, INTENT_SCHEMA, INTENT_VERSION};
 
 #[cfg(test)]

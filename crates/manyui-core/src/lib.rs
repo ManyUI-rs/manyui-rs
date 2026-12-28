@@ -9,18 +9,21 @@ mod document;
 mod drawing;
 mod entry;
 mod focus;
+mod icon;
 mod instrument;
 mod intent;
 mod layout;
 mod menu;
 mod on_screen;
+mod presentation;
 mod region;
 mod shortcut;
 mod untrusted;
 
 pub use collections::{
-    Align, CollectionProblem, Column, Shading, Sort, SortDirection, TableRow, Tile, Tone, TreeRow,
-    Window, ITEM_ID_BYTES, MAX_TILES, TILE_GRID, TONE_CATEGORIES, WINDOW_ROWS,
+    is_decimal_digit, is_decimal_mark, Align, CollectionProblem, Column, Shading, Sort,
+    SortDirection, TableRow, Tile, Tone, TreeRow, Window, ITEM_ID_BYTES, MAX_TILES, TILE_GRID,
+    TONE_CATEGORIES, WINDOW_ROWS,
 };
 
 pub use command::{
@@ -45,6 +48,7 @@ pub use entry::{
     MAX_INSERT_BYTES,
 };
 pub use focus::{ListFocus, ListKey, TileFocus, TileKey, NEED_BLOCK};
+pub use icon::{Icon, IconLabels, IconProblem};
 pub use instrument::{
     instrument_text, InstrumentKind, InstrumentProblem, NonFinite, Range, RangeRole, TraitValue,
     INSTRUMENT_CONTRACT_NOTICE, INSTRUMENT_CONTRACT_VERSION, MAX_INSTRUMENT_ITEMS,
@@ -63,6 +67,7 @@ pub use on_screen::{
     is_bidi_control, is_public_text, qr_half_block, qr_half_block_size, Exposed, OnScreen,
     OnScreenError, PrivateView, QR_QUIET_ZONE,
 };
+pub use presentation::{Presentation, PresentationProblem};
 pub use region::{RegionProblem, RegionRole, SplitHint, SplitIntent, SplitProblem};
 pub use shortcut::{
     acts_in_entry, binds_shortcut, route_shortcut, route_standard, ShortcutBindings, ShortcutFocus,

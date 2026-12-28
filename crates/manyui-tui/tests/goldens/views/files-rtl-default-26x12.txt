@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+┌────────────────────Home┐
+│1+ Size          Name   │
+│               םיכמסמ (1│
+│   4.2 KB    ~t.תורעה (2│
+│   12.75 MB  ~p.הנומת (3│
+│   640 B     sh.הלעפה (4│
+│   1 GB         ןורחא (5│
+│   310.4 KB  ~pdf.חוד (6│
+│                        │
+│      640 B  sh.הלעפה (4│
+│                  תינכות│
+└────────────────────────┘
+-- reversed --
+5: 640 B     sh.הלעפה (4

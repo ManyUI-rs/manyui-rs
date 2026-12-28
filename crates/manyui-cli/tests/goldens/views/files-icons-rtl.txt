@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+                                                        Home
+                            Kind  Size               Name   
+                          הייקית                 םיכמסמ / (1
+                            טסקט  4.2 KB      txt.תורעה   (2
+                           הנומת  12.75 MB    png.הנומת   (3
+                          תינכות  640 B        sh.הלעפה   (4
+                           רושיק  1 GB            ןורחא @ (5
+                          תינכות  310.4 KB  pdf.exe.חוד   (6
+-- numbered --
+                                                        Home
+                          Kind  Size               Name     
+                        הייקית                 םיכמסמ / (1  
+                          טסקט  4.2 KB      txt.תורעה   (2  
+                         הנומת  12.75 MB    png.הנומת   (3  
+                        תינכות  640 B        sh.הלעפה   (4 <
+                         רושיק  1 GB            ןורחא @ (5  
+                        תינכות  310.4 KB  pdf.exe.חוד   (6  

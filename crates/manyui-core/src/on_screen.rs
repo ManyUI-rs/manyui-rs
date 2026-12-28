@@ -14,7 +14,7 @@ use std::fmt;
 
 use zeroize::Zeroizing;
 
-use crate::{Document, Widget};
+use crate::{Align, Document, Widget};
 
 /// Text or a QR module matrix to draw on screen and nowhere else.
 ///
@@ -74,6 +74,18 @@ pub enum OnScreenError {
     /// shown in a complete, unpaged view, never beside another region and
     /// never collapsed. Names the public ID of the first region's group.
     RegionInPrivateView { widget: String },
+    /// A tree or table of the document aligns a column other than at the
+    /// start or the end (MUI-071 GV-38): `Center`, `Number` or `Decimal`
+    /// are never in a private view. Names the widget's public ID.
+    AlignInPrivateView { widget: String },
+    /// The document gives a row or tile an icon (MUI-071 GV-38), which is
+    /// never in a private view. Names the public ID of the first widget
+    /// with icons.
+    IconInPrivateView { widget: String },
+    /// The document presents a widget another way (MUI-071 GV-38), such
+    /// as a table as a grid, which is never in a private view. Names the
+    /// public ID of the first widget presented.
+    PresentationInPrivateView { widget: String },
 }
 
 impl OnScreen {
@@ -259,6 +271,30 @@ impl PrivateView {
         if let Some((group, _)) = document.regions().first() {
             return Err(OnScreenError::RegionInPrivateView {
                 widget: group.clone(),
+            });
+        }
+        if let Some((widget, _)) = document.icon_marks().first() {
+            return Err(OnScreenError::IconInPrivateView {
+                widget: widget.clone(),
+            });
+        }
+        if let Some((widget, _)) = document.presentations().first() {
+            return Err(OnScreenError::PresentationInPrivateView {
+                widget: widget.clone(),
+            });
+        }
+        let aligned = document
+            .entries()
+            .into_iter()
+            .find(|entry| match entry.widget {
+                Widget::Tree { columns, .. } | Widget::Table { columns, .. } => columns
+                    .iter()
+                    .any(|column| !matches!(column.align, Align::Start | Align::End)),
+                _ => false,
+            });
+        if let Some(entry) = aligned {
+            return Err(OnScreenError::AlignInPrivateView {
+                widget: entry.widget.id().to_owned(),
             });
         }
         let mut expected: Vec<&str> = document
@@ -534,6 +570,42 @@ mod tests {
                 widget: "host".into()
             }
         );
+    }
+
+    /// MUI-071 GV-38: only start and end columns in a private view.
+    #[test]
+    fn a_new_alignment_is_never_in_a_private_view() {
+        let doc = |align| {
+            let table = Widget::Table {
+                id: "keys".into(),
+                columns: vec![crate::Column {
+                    header: "Key".into(),
+                    align,
+                }],
+                sort: None,
+                rows: Vec::new(),
+                window: None,
+                focused: None,
+            };
+            let root = Widget::Group {
+                id: "body".into(),
+                label: String::new(),
+                children: vec![Widget::Slot { id: "key".into() }, table],
+            };
+            Document::new("keys".into(), "Keys".into(), root).unwrap()
+        };
+        let content = || vec![("key".into(), OnScreen::text(MARKER.into()))];
+        for align in [Align::Start, Align::End] {
+            assert!(PrivateView::new(doc(align), content()).is_ok());
+        }
+        for align in [Align::Center, Align::Number, Align::Decimal('.')] {
+            assert_eq!(
+                PrivateView::new(doc(align), content()).unwrap_err(),
+                OnScreenError::AlignInPrivateView {
+                    widget: "keys".into()
+                }
+            );
+        }
     }
 
     #[test]
