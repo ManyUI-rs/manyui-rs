@@ -174,6 +174,9 @@
 
 ### Added
 
+- `manyui-json`: `fixtures/hello.json`, a small canonical `manyui-document/1` document for integrators to copy (firmware included): a title, a paragraph, a gauge, an option and an action. It is byte-identical to what `encode` writes, with no trailing newline, and a test builds the same document with the core API and checks the bytes, the decode and encode round trip and the schema, also without the `std` feature. Its license is in `hello.json.license`, since JSON takes no comment.
+
+  Assisted-by: AI.
 - `tools/no-std/check.sh`: checks that `manyui-core` and `manyui-gate`, and `manyui-json` without its `std` feature, build for `riscv32imafc-unknown-none-elf`, or for the target given as its argument, so that CI can keep them `no_std`. It checks each crate on its own, so that no other package's features can hide a missing one (Installer's review). The README says so.
 
   Assisted-by: AI.
