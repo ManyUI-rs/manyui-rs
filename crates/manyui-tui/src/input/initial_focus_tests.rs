@@ -436,3 +436,39 @@ fn without_regions_the_mark_comes_first() {
     assert_eq!(c.focused_choice(), Some("next"));
     assert_eq!(c.focused_item(), None);
 }
+
+/// MUI-070 LR-21, LR-25: a focused collection that holds nothing marks
+/// its own region, on a document without the mark too: `Main`'s empty
+/// table draws its title `[Files]`, one at a time and side by side.
+#[test]
+fn an_empty_collection_marks_its_region_without_the_mark() {
+    let root = group(
+        "root",
+        "",
+        vec![
+            group(
+                "places",
+                "Places",
+                vec![table("place-list", &["home"], None)],
+            ),
+            group("files", "Files", vec![table("file-list", &[], None)]),
+        ],
+    );
+    let roles = [
+        ("places", RegionRole::Navigation),
+        ("files", RegionRole::Main),
+    ];
+    let doc = Document::new("browser".into(), "Home".into(), root)
+        .unwrap()
+        .with_regions(&roles)
+        .unwrap();
+    assert_eq!(doc.initial_focus(), None);
+    for (width, height) in [(80, 24), (120, 40)] {
+        let mut c = DocumentController::new(&doc);
+        assert_eq!(c.focused_item(), None);
+        let (drawn, buffer) = frame_at(&mut c, &doc, width, height);
+        assert!(drawn.is_ok(), "{drawn:?}");
+        assert!(shown(&buffer).contains("[Files]"), "{width} × {height}");
+        assert!(reversed(&buffer).contains("[Files]"), "{width} × {height}");
+    }
+}
