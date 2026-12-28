@@ -25,6 +25,8 @@ cargo run -p manyui-tui --features crossterm --example paged_document
 cargo test --workspace --features manyui-tui/crossterm
 ```
 
+`manyui-core` and `manyui-gate` are `no_std` with `alloc`, and so is `manyui-json` without its default `std` feature, so that documents can be built and checked on a microcontroller without an operating system. `tools/no-std/check.sh` checks them for `riscv32imafc-unknown-none-elf` (no 64-bit atomics), or for the target given as its argument, after `rustup target add riscv32imafc-unknown-none-elf`. The renderers and other crates use `std`.
+
 The tree example combines groups, text and choices. Project a document with `Document::choice_screen()` to feed the same choice interaction and navigation in either adapter. Widget IDs must be unique within the document, and screen instance IDs must not be reused while stale events can arrive.
 
 Public fields distinguish a known value, an unknown value and a value not provided; checks distinguish passed, failed, skipped and pending. Applications supply translated labels. The `public_views` example uses synthetic data: it is not an adapter to KmsConsole or Installer. Documents and their `Debug` output contain public text; product adapters must exclude secrets and one-time recovery material before constructing them.
