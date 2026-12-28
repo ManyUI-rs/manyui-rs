@@ -260,6 +260,21 @@ fn the_person_moving_on_is_not_told_the_row_reached() {
     draw(&mut terminal, &mut c, &answer);
     assert_eq!(action(c.release(&answer)), select("r999"));
 
+    // End answered, then Home asks for rows: no move, so the row reached
+    // is still told.
+    let mut c = after_end(&mut terminal);
+    draw(&mut terminal, &mut c, &answer);
+    assert_eq!(
+        action(c.handle(&answer, DocumentKey::Top)),
+        Some(ItemAction::Need {
+            first: 0,
+            count: 256
+        })
+    );
+    assert_eq!(c.focused_item(), Some(("t", "r999")));
+    assert_eq!(action(c.release(&answer)), select("r999"));
+    assert_eq!(c.release(&answer), Ok(Outcome::Continue));
+
     // A key after the frame, before the release.
     let mut c = after_end(&mut terminal);
     draw(&mut terminal, &mut c, &answer);
