@@ -289,7 +289,9 @@ impl CollectionPlan {
 
     /// The line of row `index` of `widget`, the widget this plan was made
     /// for, exactly as [`collection_lines`] lays it out; `None` beyond the
-    /// rows held or for another kind of widget.
+    /// rows held or for another kind of widget. A widget other than the one
+    /// measured gives a line laid out with this plan's widths and columns,
+    /// which may be misaligned, cut or padded otherwise, never a panic.
     pub fn row_line<'w>(&self, widget: &'w Widget, index: usize) -> Option<CollectionLine<'w>> {
         let (id, cells) = row_at(widget, index)?;
         let lead = self.leads.get(index)?;
@@ -346,9 +348,11 @@ impl CollectionPlan {
                 continue;
             };
             let (left, right) = self.split(text, *mark);
+            // Saturating: a widget other than the one measured may hold a
+            // wider cell, which is then misaligned, never a panic.
             let (start, end) = match self.direction {
-                Direction::Ltr => (before - left, after - right),
-                Direction::Rtl => (after - right, before - left),
+                Direction::Ltr => (before.saturating_sub(left), after.saturating_sub(right)),
+                Direction::Rtl => (after.saturating_sub(right), before.saturating_sub(left)),
             };
             *text = format!("{}{text}{}", " ".repeat(start), " ".repeat(end));
         }
@@ -1610,5 +1614,60 @@ mod tests {
             icons: &[],
         };
         assert!(CollectionPlan::new(&text, &layout).is_none());
+    }
+
+    #[test]
+    fn a_plan_given_another_widget_misaligns_and_never_panics() {
+        let table = |cells: &[&[&str]], columns: usize| Widget::Table {
+            id: "t".into(),
+            columns: (0..columns)
+                .map(|index| Column {
+                    header: format!("C{index}"),
+                    align: [Align::Decimal('.'), Align::Start, Align::Center][index % 3],
+                })
+                .collect(),
+            sort: None,
+            rows: cells
+                .iter()
+                .enumerate()
+                .map(|(n, cells)| TableRow {
+                    id: format!("r{n}"),
+                    cells: cells.iter().map(|cell| (*cell).into()).collect(),
+                })
+                .collect(),
+            window: None,
+            focused: None,
+        };
+        let measured = table(&[&["1.5", "a", "b"]], 3);
+        let others = [
+            table(&[&["12345.678", "a much longer name", "centred text"]], 3),
+            table(&[&["12345.678"], &["9.99999"]], 1),
+            table(&[&["1.5", "a", "b", "c", "d"], &["", "", "", "", ""]], 5),
+        ];
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            for fit in [None, Some(10)] {
+                let layout = CollectionLayout {
+                    marker: true,
+                    focused: Some("r0"),
+                    width: |text| text.chars().count(),
+                    fit: fit.map(|columns| Fit {
+                        columns,
+                        cut: |text, room| text.chars().take(room).collect(),
+                    }),
+                    untrusted: &[],
+                    untrusted_mark: "",
+                    direction,
+                    icons: &[],
+                };
+                let plan = CollectionPlan::new(&measured, &layout).unwrap();
+                for other in &others {
+                    let line = plan.row_line(other, 0).unwrap();
+                    assert_eq!(line.item, Some("r0"));
+                    assert_eq!(line.position, Some(1));
+                    // Rows beyond those measured have no lead: none.
+                    assert_eq!(plan.row_line(other, 1), None);
+                }
+            }
+        }
     }
 }
