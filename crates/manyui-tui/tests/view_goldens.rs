@@ -419,3 +419,49 @@ fn a_grid_is_drawn_as_its_table() {
         }
     }
 }
+
+/// A chain of folders seven levels deep, each a folder when `icons`, the
+/// deepest focused.
+fn deep_folders(icons: bool) -> Document {
+    let rows: Vec<TreeRow> = (0..=6)
+        .map(|depth| TreeRow {
+            id: format!("folder{depth}"),
+            depth,
+            expandable: depth < 6,
+            expanded: depth < 6,
+            cells: vec![format!("folder{depth}"), "12".into()],
+        })
+        .collect();
+    let marks: Vec<(String, manyui_core::Icon)> = rows
+        .iter()
+        .map(|row| (row.id.clone(), manyui_core::Icon::Folder))
+        .collect();
+    let tree = Widget::Tree {
+        id: "folders".into(),
+        columns: vec![column("Name", Align::Start), column("Items", Align::End)],
+        rows,
+        window: None,
+        ancestors: Vec::new(),
+        focused: Some("folder6".into()),
+    };
+    let document = screen(tree, Direction::Ltr);
+    if !icons {
+        return document;
+    }
+    let marks: Vec<(&str, manyui_core::Icon)> = marks
+        .iter()
+        .map(|(item, icon)| (item.as_str(), *icon))
+        .collect();
+    document.with_icons("folders", &marks).unwrap()
+}
+
+/// GV-11, Installer's review: in a narrow frame, a deep tree with icons
+/// indents fewer levels and shows the deeper rows' depth, so that every
+/// name stays readable beside its marker; without icons, as before.
+#[test]
+fn deep_trees_match_their_goldens() {
+    check(frames(&[
+        ("folders-deep", deep_folders(false)),
+        ("folders-deep-icons", deep_folders(true)),
+    ]));
+}

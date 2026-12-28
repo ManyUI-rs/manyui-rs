@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+┌Home────────────────────┐
+│   Name +1              │
+│1) [-] / folder0        │
+│2) (1) [-] / folder1    │
+│3) (2) [-] / folder2    │
+│4) (3) [-] / folder3    │
+│5) (4) [-] / folder4    │
+│6) (5) [-] / folder5    │
+│7) (6)     / folder6    │
+│                        │
+│7) folder6  12          │
+└────────────────────────┘
+-- reversed --
+8: 7) (6)     / folder6
