@@ -273,6 +273,40 @@ fn arrays_follow_their_items_and_bounds() {
 }
 
 #[test]
+fn trait_values_nest_within_the_bound() {
+    /// Arrays `ty` nests.
+    fn depth(ty: &Ty) -> usize {
+        match ty {
+            Ty::Array { item, .. } => 1 + depth(item),
+            _ => 0,
+        }
+    }
+    let deepest = table::KINDS
+        .iter()
+        .flat_map(|spec| spec.traits.iter())
+        .map(|spec| depth(&spec.ty))
+        .max();
+    assert_eq!(deepest, Some(MAX_TRAIT_DEPTH));
+    // An array in an array, refused before its type is read, however deep.
+    let tank = |value: TraitValue| {
+        check_with(
+            InstrumentKind::Tank,
+            None,
+            &[],
+            &traits(&[("markers", value)]),
+        )
+    };
+    let number = TraitValue::Number(1.0);
+    assert_eq!(tank(TraitValue::Array(vec![number.clone()])), Ok(()));
+    let nested = TraitValue::Array(vec![TraitValue::Array(vec![number])]);
+    assert_eq!(tank(nested), value_problem("markers"));
+    let deep = (0..1_000).fold(TraitValue::Null, |inner, _| TraitValue::Array(vec![inner]));
+    assert_eq!(tank(deep), value_problem("markers"));
+    assert!(nests_within(&TraitValue::Array(vec![]), 1));
+    assert!(!nests_within(&TraitValue::Array(vec![]), 0));
+}
+
+#[test]
 fn ranges_must_be_finite_and_in_order() {
     let range = |from, to| Range {
         from,

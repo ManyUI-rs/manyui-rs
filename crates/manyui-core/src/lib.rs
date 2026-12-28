@@ -60,7 +60,7 @@ pub use instrument::{
     instrument_text, InstrumentKind, InstrumentProblem, NonFinite, Range, RangeRole, TraitValue,
     INSTRUMENT_CONTRACT_NOTICE, INSTRUMENT_CONTRACT_VERSION, MAX_INSTRUMENT_ITEMS,
     MAX_INSTRUMENT_NUMBERS, MAX_INSTRUMENT_RANGES, MAX_INSTRUMENT_STRING,
-    MAX_INSTRUMENT_STRING_BYTES, MAX_INSTRUMENT_TRAITS,
+    MAX_INSTRUMENT_STRING_BYTES, MAX_INSTRUMENT_TRAITS, MAX_TRAIT_DEPTH,
 };
 pub use intent::{IntentError, ItemAction, ItemIntent};
 pub use layout::{

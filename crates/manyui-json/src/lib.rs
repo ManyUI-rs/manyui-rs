@@ -17,6 +17,12 @@
 //! ([`MAX_SAFE_INTEGER`]), and groups nest at most [`GROUP_DEPTH`] deep, so
 //! that every document [`encode`] writes, [`decode`] reads back.
 //!
+//! Arrays and objects nest at most [`MAX_JSON_DEPTH`] deep in a valid
+//! document, and [`decode`] refuses deeper JSON (`json.depth`) with
+//! [`check_depth`], a scan without recursion, before anything parses it:
+//! the decoder's recursion, and so its stack, is bounded by that depth
+//! whatever the input. A firmware can run the same scan on its own buffer.
+//!
 //! `no_std` with `alloc`, as `manyui-core` is: the default `std` feature
 //! only turns on serde's and serde_json's own, so that without it the crate
 //! builds for microcontrollers without an operating system, such as
@@ -61,6 +67,51 @@ pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 /// How deep groups may nest, counting the root.
 pub const GROUP_DEPTH: usize = 32;
 
+/// How deep arrays and objects nest in a valid `manyui-document/1`
+/// document, each `{` and `[` counting one level, the document's own
+/// object the first: 70.
+///
+/// A contract of this crate: no valid document is deeper, and [`decode`]
+/// refuses deeper JSON as `json.depth` before anything parses it, so that
+/// its recursion is bounded by this depth, whatever the input. There is no
+/// margin: the deepest valid document is exactly this deep. A later
+/// version of the format may raise it; its changelog will say so.
+///
+/// The deepest document is a drawing in the innermost of [`GROUP_DEPTH`]
+/// nested groups of the root:
+///
+/// - 1: the document, `{`;
+/// - 2 to 65: each of the 32 groups, its object and its `children` array;
+/// - 66: the drawing, `{`; 67: `strokes`, `[`; 68: a stroke, `{`; 69: its
+///   `points`, `[`; 70: a point, `[x, y, width]`.
+///
+/// Every other leaf there is shallower: a tree, table or tiles reaches 69
+/// (`rows`, a row, its `cells`; `tiles`, a tile, its `{"category": n}`
+/// tone), an instrument 68 (its `traits`, then a trait's array, which
+/// holds no array: [`manyui_core::MAX_TRAIT_DEPTH`] is 1; its `ranges` no
+/// deeper), a filter's options 68, a field's `{"known": …}`, a
+/// link's target or an untrusted widget's lines 67. The footer starts
+/// one level deeper, at its `[`, but holds no drawing, instrument,
+/// collection, control or untrusted widget: its deepest leaf is a field
+/// in 32 groups, 68. The marks are shallow: `item_commands` and
+/// `standard_commands` reach 5 (a command's `shortcut`), the others 4 at
+/// most.
+///
+/// As an indication only, not a guarantee: the reference integration
+/// measured `decode`'s stack on `riscv32imafc` (in an emulator, a release
+/// build, before this bound) at about 6.1 KB plus about 424 bytes per
+/// level of nested groups, 34,064 bytes for 32 groups (66 levels), and
+/// about 240 bytes per level of arrays, 144 per level of objects, in an
+/// unknown member of a widget. 62 groups (126 levels), which only
+/// serde_json's limit refused, after parsing them all, took 59,536 bytes;
+/// such input is now refused before parsing. The stack depends on the
+/// target, the compiler, its options and the input: measure your own.
+pub const MAX_JSON_DEPTH: usize = 1 + 2 * GROUP_DEPTH + 5;
+
+// serde_json refuses JSON nested 128 levels deep on its own (as
+// `json.syntax`); the scan refuses it first, by name.
+const _: () = assert!(MAX_JSON_DEPTH < 128 && intent::MAX_INTENT_DEPTH < 128);
+
 /// Why a document was refused. Names no document text: only a stable code,
 /// the IDs concerned (public, MUI-018) and, for malformed JSON, a position.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,8 +141,9 @@ impl JsonError {
         }
     }
 
-    /// A stable code, such as `json.syntax`, `version`, `on-screen-only` or
-    /// `collection.duplicate-item-id`; the schema's description lists them.
+    /// A stable code, such as `json.syntax`, `json.depth`, `version`,
+    /// `on-screen-only` or `collection.duplicate-item-id`; the schema's
+    /// description lists them.
     /// More may come: a host treats an unknown code as a refusal.
     pub fn code(&self) -> &'static str {
         self.code
@@ -113,7 +165,9 @@ impl JsonError {
         self.trait_name.as_deref()
     }
 
-    /// The line and column, from 1, where malformed JSON was found.
+    /// The line and column, from 1, where malformed JSON was found; for
+    /// `json.depth`, those of the `[` or `{` one level too deep, the column
+    /// in bytes.
     pub fn position(&self) -> Option<(usize, usize)> {
         self.position
     }
@@ -356,9 +410,12 @@ fn json_error(error: serde_json::Error) -> JsonError {
 /// Read and validate a `manyui-document/1` document.
 ///
 /// The JSON must match the schema exactly: unknown members are refused, so
-/// that a misspelt optional member is never silently dropped. JSON nested
-/// beyond 128 levels is refused as `json.syntax`.
+/// that a misspelt optional member is never silently dropped. JSON whose
+/// arrays and objects nest deeper than [`MAX_JSON_DEPTH`], anywhere, an
+/// unknown member included, is refused as `json.depth` by [`check_depth`]
+/// before anything parses it, so that decoding recurses at most that deep.
 pub fn decode(json: &str) -> Result<Document, JsonError> {
+    check_depth(json.as_bytes())?;
     // The version first, so that a later version is named as such rather
     // than as a shape this one does not know.
     #[derive(Deserialize)]
@@ -2042,10 +2099,14 @@ fn window_to(window: &Window, widget: &str) -> Result<WindowJson, JsonError> {
 }
 
 mod command;
+mod depth;
 mod intent;
 mod region;
 mod view;
-pub use intent::{decode_event, encode_event, Event, INTENT_SCHEMA, INTENT_VERSION};
+pub use depth::{check_depth, check_intent_depth};
+pub use intent::{
+    decode_event, encode_event, Event, INTENT_SCHEMA, INTENT_VERSION, MAX_INTENT_DEPTH,
+};
 
 #[cfg(test)]
 mod tests;

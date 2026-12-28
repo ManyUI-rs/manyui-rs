@@ -33,6 +33,16 @@ pub const MAX_INSTRUMENT_STRING: usize = 1024;
 /// Items of one array at most, whatever the contract allows.
 pub const MAX_INSTRUMENT_ITEMS: usize = 4096;
 
+/// Arrays a trait's value nests at most: 1, an array of numbers, strings
+/// or booleans. Every trait of the contract's stage-1 kinds is a scalar or
+/// such an array (the deepest values of the contract, arrays of objects
+/// such as a bargraph's `bars`, are kept as their strings or left out,
+/// since stage 1 takes no object), and a test checks the generated table
+/// against this bound. A deeper value is refused, whatever its type, as
+/// [`InstrumentProblem::Value`], so that a value's depth is bounded
+/// without reading the table, and `manyui-json`'s depth with it.
+pub const MAX_TRAIT_DEPTH: usize = 1;
+
 /// Ranges of one instrument at most.
 pub const MAX_INSTRUMENT_RANGES: usize = 16;
 
@@ -363,6 +373,15 @@ fn is_exact_whole(v: f64) -> bool {
     (-MAX_EXACT..=MAX_EXACT).contains(&v) && (v as i64) as f64 == v
 }
 
+/// Whether `value` nests at most `max` arrays; recurses at most `max` + 1
+/// deep, whatever the value.
+fn nests_within(value: &TraitValue, max: usize) -> bool {
+    match value {
+        TraitValue::Array(items) => max > 0 && items.iter().all(|item| nests_within(item, max - 1)),
+        _ => true,
+    }
+}
+
 /// Check one value against its type; counts what it holds.
 /// `Err(true)`: too large; `Err(false)`: does not match.
 fn check_value(
@@ -488,6 +507,9 @@ pub(crate) fn check_instrument(
                 problem(|name| InstrumentProblem::Trait { name })
             });
         };
+        if !nests_within(value, MAX_TRAIT_DEPTH) {
+            return Err(problem(|name| InstrumentProblem::Value { name }));
+        }
         match check_value(&trait_spec.ty, trait_spec.nullable, value, totals) {
             Ok(()) => {}
             Err(true) => return Err(InstrumentProblem::TooLarge),
