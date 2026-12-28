@@ -175,7 +175,11 @@ pub struct DocumentController {
     /// the focus back.
     kept_entry: Option<String>,
     /// The same for the focused choice, or the one Enter takes from an
-    /// entry: a revision that holds it enabled again focuses it again.
+    /// entry: a revision that holds it enabled again focuses it again, or,
+    /// while an entry, a tree, table or tiles has the focus, gives it back
+    /// to Enter there. Forgotten once the person lands on a choice, another
+    /// region is shown read-only, or the host gives a focus; a move
+    /// between entries or lists keeps it.
     kept_choice: Option<String>,
     revision: Option<u64>,
     /// Entry intents given whose answer has not been seen yet: the host
@@ -585,7 +589,10 @@ impl DocumentController {
     /// again gives the focus back to it, as long as neither the person nor
     /// the host has moved the focus in between: a field greyed during a
     /// connection and given back, or OK disabled then enabled again by live
-    /// validation, is where the person left it.
+    /// validation, is where the person left it. A move between entries,
+    /// trees, tables or tiles keeps the choice Enter takes: only landing on
+    /// a choice, another region shown read-only, or the host's focus
+    /// replaces it ([`Self::kept_choice`]).
     fn follow_choices(&mut self, document: &Document) {
         let screen = document.choice_screen();
         // Nothing focused: only what was kept can be given back.
@@ -1102,9 +1109,27 @@ impl DocumentController {
         let focus = (self.zone, self.navigation.focused(), self.viewing.clone());
         let outcome = self.key_outcome(document, key)?;
         if (self.zone, self.navigation.focused(), self.viewing.clone()) != focus {
-            // The person moved the focus: what a revision took away is not
-            // given back.
-            self.forget_kept();
+            // The person moved the focus: the entry a revision took away is
+            // not given back. The choice Enter takes is, unless the person
+            // landed on a choice or another region is shown read-only:
+            // moving from one entry to the next does not replace it.
+            self.kept_entry = None;
+            if self.navigation.focused().is_some() || self.viewing != focus.2 {
+                self.kept_choice = None;
+            }
+            // Off a lost entry into another zone: the choice it hid, still
+            // enabled here, is again the one Enter takes there.
+            if self.zone.is_some() {
+                if let Some(index) = self.kept_choice.as_deref().and_then(|id| {
+                    self.screen
+                        .choices
+                        .iter()
+                        .position(|choice| choice.id == id && choice.enabled)
+                }) {
+                    self.navigation.focused = Some(index);
+                    self.kept_choice = None;
+                }
+            }
         }
         if matches!(outcome, Outcome::Entry(_)) && document.revision().is_some() {
             self.edits_in_flight = self.edits_in_flight.saturating_add(1);

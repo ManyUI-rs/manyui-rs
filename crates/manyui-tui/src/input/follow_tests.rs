@@ -618,3 +618,79 @@ fn a_letter_alone_is_no_shortcut_after_the_focused_entry_is_lost() {
         );
     }
 }
+
+/// The two-field form (Installer's review): OK disabled by validation, the
+/// person Tabs to the next field, OK enabled again: Enter there selects it.
+/// A move between entries does not replace the choice Enter takes.
+#[test]
+fn the_choice_enter_takes_survives_a_tab_between_entries() {
+    let form = |revision: u64, ok: bool| {
+        screen(
+            revision,
+            vec![entry("user", true), entry("host", true), choice("ok", ok)],
+        )
+    };
+    let first = form(1, true);
+    let mut c = DocumentController::new(&first);
+    assert_eq!(c.focused_entry(), Some("user"));
+    let second = form(2, false);
+    draw(&mut c, &second);
+    c.handle(&second, DocumentKey::NextZone).unwrap();
+    assert_eq!(c.focused_entry(), Some("host"));
+    assert_eq!(
+        c.handle(&second, DocumentKey::Activate),
+        Ok(Outcome::Continue)
+    );
+    let third = form(3, true);
+    draw(&mut c, &third);
+    assert_eq!(c.focused_entry(), Some("host"));
+    assert_eq!(c.handle(&third, DocumentKey::Activate), select("ok"));
+}
+
+/// A focused choice disabled, then the person Tabs to an entry, then the
+/// choice enabled again: the focus stays in the entry, and the choice is
+/// the one Enter takes there.
+#[test]
+fn a_choice_enabled_again_after_a_tab_to_an_entry_keeps_the_entry_focused() {
+    let form = |revision: u64, b: bool| {
+        screen(
+            revision,
+            vec![entry("user", true), choice("a", true), choice("b", b)],
+        )
+    };
+    let first = form(1, true);
+    let mut c = DocumentController::new(&first);
+    c.set_focused_choice(&first, Some("b")).unwrap();
+    let second = form(2, false);
+    draw(&mut c, &second);
+    assert_eq!(c.focused_choice(), None);
+    c.handle(&second, DocumentKey::NextZone).unwrap();
+    assert_eq!(c.focused_entry(), Some("user"));
+    let third = form(3, true);
+    draw(&mut c, &third);
+    assert_eq!(c.focused_entry(), Some("user"));
+    assert_eq!(c.focused_choice(), None);
+    assert_eq!(c.handle(&third, DocumentKey::Activate), select("b"));
+}
+
+/// The focused entry lost, then Tab to another entry with no revision in
+/// between: Enter there takes the choice the lost entry hid.
+#[test]
+fn tab_off_a_lost_entry_gives_enter_its_choice_back() {
+    let first = screen(
+        1,
+        vec![entry("user", true), entry("host", true), choice("ok", true)],
+    );
+    let mut c = DocumentController::new(&first);
+    assert_eq!(c.focused_entry(), Some("user"));
+    let second = screen(2, vec![entry("host", true), choice("ok", true)]);
+    draw(&mut c, &second);
+    assert_eq!(c.focused_entry(), None);
+    assert_eq!(
+        c.handle(&second, DocumentKey::Activate),
+        Ok(Outcome::Continue)
+    );
+    c.handle(&second, DocumentKey::NextZone).unwrap();
+    assert_eq!(c.focused_entry(), Some("host"));
+    assert_eq!(c.handle(&second, DocumentKey::Activate), select("ok"));
+}
