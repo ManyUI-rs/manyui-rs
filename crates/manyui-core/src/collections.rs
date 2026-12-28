@@ -16,7 +16,8 @@ pub enum Align {
     /// At the end side, kept whole when fitting, such as a size.
     End,
     /// Centred (GV-31): text renderers pad both sides, the odd cell going
-    /// to the end side, and cut a centred column as a start-aligned one.
+    /// to the end side. The first centred column is cut, as a
+    /// start-aligned one, only in a table without a start-aligned column.
     Center,
     /// Numbers (GV-32): at the end side, mirrored as `End`, with tabular
     /// figures where the font has them. Text renderers draw it as `End`.
@@ -34,8 +35,8 @@ pub enum Align {
 
 impl Align {
     /// Whether text renderers keep the column whole when fitting rows, as
-    /// an end-aligned one (MUI-031): `End`, `Number` and `Decimal`. A
-    /// `Start` or `Center` column may be the one cut.
+    /// an end-aligned one (MUI-031): `End`, `Number` and `Decimal`. The
+    /// first `Start` column is the one cut, else the first `Center` one.
     pub const fn kept_whole(self) -> bool {
         !matches!(self, Self::Start | Self::Center)
     }

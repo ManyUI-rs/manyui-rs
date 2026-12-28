@@ -316,8 +316,12 @@ fn rows_lines<'a>(
         };
         let fits =
             |widths: &[usize], shown: usize| total(widths, shown) + hidden(shown) <= fit.columns;
-        // A centred column is cut as a start-aligned one (GV-31).
-        let name = columns.iter().position(|c| !c.align.kept_whole());
+        // The first start-aligned column is the one cut, else the first
+        // centred one, cut as a start-aligned one (GV-31).
+        let name = columns
+            .iter()
+            .position(|c| c.align == Align::Start)
+            .or_else(|| columns.iter().position(|c| c.align == Align::Center));
         let natural = name.map(|name| widths[name]);
         // The name absorbs the shortage, down to a few columns...
         if let Some(name) = name {
@@ -721,6 +725,32 @@ mod tests {
         assert_eq!(
             aligned(columns, &rows, Some(16)),
             ["   Size   Name", "1)    1  a-long~", "2)   22     b"]
+        );
+    }
+
+    /// GV-31, Installer's review: beside a start-aligned column, a centred
+    /// one stays whole, and the start-aligned name loses what is missing.
+    #[test]
+    fn a_start_aligned_column_is_cut_before_a_centred_one() {
+        let columns = vec![
+            column("State", Align::Center),
+            column("Name", Align::Start),
+            column("Size", Align::End),
+        ];
+        let rows: [&[&str]; 2] = [
+            &["running", "a-long-file-name.txt", "12 MiB"],
+            &["off", "b", "1 KiB"],
+        ];
+        let lines = aligned(columns.clone(), &rows, None);
+        assert_eq!(lines[1].chars().count(), 40, "{lines:#?}");
+        assert_eq!(
+            aligned(columns, &rows, Some(39)),
+            [
+                "    State   Name                   Size",
+                "1) running  a-long-file-name.t~  12 MiB",
+                "2)   off    b                     1 KiB",
+            ]
+            .map(|line| line.trim_end())
         );
     }
 
