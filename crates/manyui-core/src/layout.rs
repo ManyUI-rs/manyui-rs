@@ -161,28 +161,26 @@ pub fn collection_lines<'a>(
     Some(lines)
 }
 
-/// A tree row's indentation at `depth`, with at most `levels` levels
-/// indented: deeper rows show their depth instead, `(depth 17) ` after
-/// [`TREE_INDENT_LEVELS`] levels, and `(7) ` after fewer, when a narrow
-/// tree with icons indents fewer levels ([`indent_levels`]).
+/// A tree row's indentation at `depth`: two spaces per level up to
+/// `levels`, then, for a deeper row, `(depth N) ` after them, so that two
+/// depths never share an indentation.
 fn indentation(depth: usize, levels: usize) -> String {
-    let indent = "  ".repeat(depth.min(levels));
+    let spaces = "  ".repeat(depth.min(levels));
     if depth <= levels {
-        indent
-    } else if levels == TREE_INDENT_LEVELS {
-        format!("{indent}(depth {depth}) ")
+        spaces
     } else {
-        format!("{indent}({depth}) ")
+        format!("{spaces}(depth {depth}) ")
     }
 }
 
-/// The levels a tree indents (MUI-071 GV-11): [`TREE_INDENT_LEVELS`],
+/// How many levels a tree indents (MUI-071 GV-11): [`TREE_INDENT_LEVELS`],
 /// unless rows are fitted and carry icons, whose markers a cut keeps with
-/// the lead before them. Then the most levels with which the deepest row's
-/// indentation, `[+]` and marker leave [`NAME_COLUMNS`] of its name, once
-/// every other column is dropped; else none. Rows deeper than that show
-/// their depth, `(7) `, so that one deep row never leaves every row with
-/// only its cut marker. A tree without icons is indented as before.
+/// the lead before them. Then the indentation shrinks first, down to none:
+/// the most levels with which the deepest row's lead (indentation, its
+/// `(depth N) ` if deeper, `[+] ` and marker) leaves [`NAME_COLUMNS`] of
+/// its name once every other column is dropped; else the levels giving the
+/// shortest lead, and the name is cut like any cell (MUI-031). A tree
+/// without icons is indented as before.
 fn indent_levels(
     rows: &[crate::TreeRow],
     columns: usize,
@@ -201,12 +199,16 @@ fn indent_levels(
     let room = fit
         .columns
         .saturating_sub(marker + number_width + 2 + hidden);
-    // The indentation grows with depth, at any number of levels: the
-    // deepest row decides. `[+] ` and the icon's marker take 6 columns.
+    // The lead grows with depth at any number of levels: the deepest row
+    // decides. `[+] ` and the icon's marker take 6 columns.
     let deepest = rows.iter().map(|row| row.depth).max().unwrap_or(0);
+    let lead = |levels: usize| indentation(deepest, levels).len() + 6;
     (0..=TREE_INDENT_LEVELS)
         .rev()
-        .find(|levels| indentation(deepest, *levels).len() + 6 + NAME_COLUMNS <= room)
+        .find(|levels| lead(*levels) + NAME_COLUMNS <= room)
+        // Else the shortest lead, the most levels among equals: `(depth N) `
+        // can be longer than the levels it replaces.
+        .or_else(|| (0..=TREE_INDENT_LEVELS).min_by_key(|levels| lead(*levels)))
         .unwrap_or(0)
 }
 
@@ -1075,9 +1077,10 @@ mod tests {
     }
 
     /// GV-11, Installer's probe: in a narrow tree with icons, one deep row
-    /// no longer leaves every row with only its cut marker. Fewer levels
-    /// are indented and deeper rows show their depth, each name readable
-    /// and each marker kept; without icons, as before.
+    /// no longer leaves every row with only its cut marker. The
+    /// indentation shrinks first, rows deeper than it show `(depth N) `,
+    /// each marker is kept and the name is cut after; without icons, as
+    /// before.
     #[test]
     fn a_deep_narrow_tree_indents_fewer_levels_and_keeps_its_names() {
         assert_eq!(
@@ -1085,12 +1088,12 @@ mod tests {
             [
                 "   Name +2",
                 "1) [-] / folder0",
-                "2)   [-] / folder1",
-                "3)   (2) [-] / folder2",
-                "4)   (3) [-] / folder3",
-                "5)   (4) [-] / folder4",
-                "6)   (5) [-] / folder5",
-                "7)   (6)     / folder6",
+                "2) (depth 1) [-] / fol~",
+                "3) (depth 2) [-] / fol~",
+                "4) (depth 3) [-] / fol~",
+                "5) (depth 4) [-] / fol~",
+                "6) (depth 5) [-] / fol~",
+                "7) (depth 6)     / fol~",
             ]
         );
         assert_eq!(
@@ -1106,20 +1109,45 @@ mod tests {
                 "7)                 fol~",
             ]
         );
-        for (deepest, columns) in [(6, 20), (9, 26), (6, 40), (20, 26), (20, 80)] {
-            let lines = deep_tree(deepest, columns, true);
-            assert!(
-                lines.iter().all(|line| line.chars().count() <= columns),
-                "{lines:#?}"
-            );
-            for (depth, line) in lines[1..].iter().enumerate() {
-                // The marker, then the name, cut or not, but never to its
-                // cut marker alone.
-                let name = line.split_once("/ ").map(|(_, name)| name);
+        // Shallow enough, the levels are kept and only names are cut.
+        assert_eq!(
+            deep_tree(2, 20, true),
+            [
+                "   Name +2",
+                "1) [-] / folder0",
+                "2)   [-] / folde~",
+                "3)         / fol~",
+            ]
+        );
+        for deepest in [2, 6, 9] {
+            for columns in [40, 26, 20] {
+                let lines = deep_tree(deepest, columns, true);
                 assert!(
-                    name.is_some_and(|name| name.starts_with("fol")),
-                    "{depth}: {lines:#?}"
+                    lines.iter().all(|line| line.chars().count() <= columns),
+                    "{lines:#?}"
                 );
+                for (depth, line) in lines[1..].iter().enumerate() {
+                    let (_, rest) = line.trim_start().split_once(") ").unwrap();
+                    // `(depth 5) ` and its marker do not fit in 20 columns
+                    // with ` +2`: the first column is hidden, as any.
+                    if rest == "~" {
+                        assert!(columns == 20 && deepest >= 6, "{lines:#?}");
+                        continue;
+                    }
+                    // The marker, then the name, cut or not, but never to
+                    // its cut marker alone...
+                    let (lead, name) = rest.split_once("/ ").unwrap();
+                    assert!(name.starts_with("fo"), "{depth}: {lines:#?}");
+                    // ...after a lead that shows the row's depth.
+                    let expansion = if depth == deepest { "    " } else { "[-] " };
+                    let levels = lead.strip_suffix(expansion).unwrap();
+                    assert!(
+                        levels == "  ".repeat(depth)
+                            || levels.ends_with(&format!("(depth {depth}) "))
+                                && levels.len() < 2 * depth + 10,
+                        "{depth}: {lines:#?}"
+                    );
+                }
             }
         }
         // Wide enough: indented as before, the deepest row's depth shown
