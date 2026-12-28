@@ -331,6 +331,38 @@ impl Zone {
             Self::Tiles(focus) => focus.rebase(document),
         }
     }
+
+    /// The row a person's `need` reached, not told yet
+    /// ([`ListFocus::reached`]).
+    fn reached(&self) -> Option<&str> {
+        match self {
+            Self::List(focus) => focus.reached(),
+            Self::Tiles(_) => None,
+        }
+    }
+
+    fn take_reached(&mut self) -> Option<String> {
+        match self {
+            Self::List(focus) => focus.take_reached(),
+            Self::Tiles(_) => None,
+        }
+    }
+}
+
+/// The host's `focused` row of the tree or table `widget` in `document`.
+fn host_focused<'a>(document: &'a Document, widget: &str) -> Option<&'a str> {
+    document
+        .entries()
+        .into_iter()
+        .find_map(|entry| match entry.widget {
+            Widget::Tree { id, focused, .. } | Widget::Table { id, focused, .. }
+                if id == widget =>
+            {
+                Some(focused.as_deref())
+            }
+            _ => None,
+        })
+        .flatten()
 }
 
 /// The command intent `command` on `target` of `widget`, when `document`
@@ -554,8 +586,14 @@ impl DocumentController {
         if document.revision() != self.revision {
             self.revision = document.revision();
             self.edits_in_flight = self.edits_in_flight.saturating_sub(1);
-            for list in &mut self.lists {
+            let focused = self.list_zone();
+            for (index, list) in self.lists.iter_mut().enumerate() {
                 list.rebase(document);
+                // A need answered after the person left its tree or table
+                // is not told (MUI-026).
+                if Some(index) != focused {
+                    list.take_reached();
+                }
             }
             self.follow_choices(document);
             self.bindings = ShortcutBindings::new(document, keys::standard_key);
@@ -660,6 +698,14 @@ impl DocumentController {
         let back = self.zone.is_some() || self.navigation.focused().is_some();
         if restoring && back && self.has_regions() {
             self.unrevealed = true;
+        }
+    }
+
+    /// Forget the rows a person's `need` reached: the focus left their tree
+    /// or table (MUI-026).
+    fn forget_reached(&mut self) {
+        for list in &mut self.lists {
+            list.take_reached();
         }
     }
 
@@ -781,6 +827,7 @@ impl DocumentController {
             // The focus leaves the menu's row: the menu closes (CM-12).
             self.zone = None;
             self.menu = None;
+            self.forget_reached();
             // It may be in a region the frame does not show: shown first
             // (MUI-070 LR-20).
             self.unrevealed = self.has_regions();
@@ -1109,6 +1156,9 @@ impl DocumentController {
         let focus = (self.zone, self.navigation.focused(), self.viewing.clone());
         let outcome = self.key_outcome(document, key)?;
         if (self.zone, self.navigation.focused(), self.viewing.clone()) != focus {
+            // Left the tree or table whose need was reached: not told. A
+            // move within it clears it in the core.
+            self.forget_reached();
             // The person moved the focus: the entry a revision took away is
             // not given back. The choice Enter takes is, unless the person
             // landed on a choice or another region is shown read-only:
@@ -1145,6 +1195,19 @@ impl DocumentController {
     /// new document of the screen, after drawing it and before the next key:
     /// a held key not released before the next key is dropped. A new screen
     /// needs a new controller, so a held key never crosses screens.
+    ///
+    /// Without a held key, the select of the row a person's `need` asked
+    /// for (Page Down, End, Down past the rows held), once the revision
+    /// answering it has gone there (MUI-026, MUI-027,
+    /// [`ListFocus::reached`]): an [`Outcome::Intent`] with
+    /// [`manyui_core::ItemAction::Select`] of that row, on the revision
+    /// followed, so that the host knows where the focus is without waiting
+    /// for the next key. It is given once, and only once a frame of that
+    /// revision has drawn the row focused ([`Self::render`]); never when
+    /// the host's `focused` took the focus elsewhere or names that row, in
+    /// its answer or in a later revision, nor once the person has moved
+    /// the focus or left the tree or table. A key held behind edits is
+    /// given first.
     pub fn release(&mut self, document: &Document) -> Result<Outcome, StaleScreen> {
         if document.screen_id() != self.screen.id {
             return Err(StaleScreen);
@@ -1155,7 +1218,45 @@ impl DocumentController {
         }
         match self.held.take() {
             Some(key) => self.handle(document, key),
-            None => Ok(Outcome::Continue),
+            None => Ok(self.tell_reached(document)),
+        }
+    }
+
+    /// The select of the row a person's `need` reached, once a frame of the
+    /// revision followed has drawn it focused; see [`Self::release`].
+    fn tell_reached(&mut self, document: &Document) -> Outcome {
+        let Some(zone) = self.list_zone() else {
+            return Outcome::Continue;
+        };
+        let list = &mut self.lists[zone];
+        let Some(item) = list.reached() else {
+            return Outcome::Continue;
+        };
+        let widget = list.widget();
+        if host_focused(document, widget) == Some(item) {
+            // The host knows: checked again on sending.
+            list.take_reached();
+            return Outcome::Continue;
+        }
+        let shown = self.drawn
+            && self
+                .drawn_item
+                .as_ref()
+                .is_some_and(|(drawn, row)| drawn == widget && row == item);
+        if !shown {
+            // Told once a frame shows it.
+            return Outcome::Continue;
+        }
+        let intent = ItemIntent {
+            screen_id: document.screen_id().to_owned(),
+            revision: document.revision(),
+            widget: widget.to_owned(),
+            action: manyui_core::ItemAction::Select(item.to_owned()),
+        };
+        list.take_reached();
+        match document.check_item_intent(&intent) {
+            Ok(()) => Outcome::Intent(intent),
+            Err(_) => Outcome::Continue,
         }
     }
 
@@ -3302,3 +3403,6 @@ mod region_tests;
 
 #[cfg(test)]
 mod follow_tests;
+
+#[cfg(test)]
+mod need_tests;

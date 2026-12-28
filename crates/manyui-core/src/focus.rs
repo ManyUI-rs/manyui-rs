@@ -46,6 +46,9 @@ pub struct ListFocus {
     block: u32,
     /// The focused item the adapter last drew, confirmed by `shown`.
     seen: Option<String>,
+    /// The focused row a person's `Need` reached, which the host has not
+    /// been told (MUI-026, MUI-027).
+    reached: Option<String>,
 }
 
 /// The rows of a tree or table seen by position.
@@ -141,6 +144,7 @@ impl ListFocus {
             host: rows.focused.map(str::to_owned),
             block: NEED_BLOCK,
             seen: None,
+            reached: None,
         })
     }
 
@@ -169,6 +173,26 @@ impl ListFocus {
         self.pending
     }
 
+    /// The focused row a person's `Need` asked for, once a revision went
+    /// there (MUI-026, MUI-027), while the host has not been told: the
+    /// adapter tells it with a select of that row, once a frame presents it
+    /// focused, and then [`Self::take_reached`]. Set by [`Self::rebase`]
+    /// when focus goes to the position the `Need` asked for and the host's
+    /// `focused` does not name that row; kept by later revisions while they
+    /// keep focus on it by ID. Cleared by any later move ([`Self::handle`]
+    /// moving focus or asking for other rows), by a pointer focus
+    /// ([`Self::focus`]), by a host's `focused` that moves focus or names
+    /// that row, and when focus leaves it in a revision.
+    pub fn reached(&self) -> Option<&str> {
+        self.reached.as_deref()
+    }
+
+    /// [`Self::reached`], taken: the adapter has told the host, or will
+    /// not (the person left the tree or table).
+    pub fn take_reached(&mut self) -> Option<String> {
+        self.reached.take()
+    }
+
     /// The adapter has drawn the current focus, scrolled into view. Only
     /// then may `Activate` act on it: focus that moved since, by a key or a
     /// revision, is not activated until drawn (MUI-029). Call it after each
@@ -187,6 +211,9 @@ impl ListFocus {
     ///
     /// Nothing is emitted or activated, and nothing is activated until the
     /// new revision is drawn (`shown`): the same item may look different.
+    ///
+    /// When focus goes to the position a person's `Need` asked for, and the
+    /// host's `focused` does not name that row, it is [`Self::reached`].
     pub fn rebase(&mut self, document: &Document) {
         self.seen = None;
         let Some(rows) = Rows::of(document, &self.widget) else {
@@ -194,6 +221,7 @@ impl ListFocus {
             self.position = None;
             self.pending = None;
             self.host = None;
+            self.reached = None;
             return;
         };
         let host = rows.focused.map(str::to_owned);
@@ -218,11 +246,20 @@ impl ListFocus {
                 .or_else(|| self.position.and_then(|position| rows.id_at(position)))
         };
         // Still waiting when the target is not in this window either.
-        if !host_changed && pending.is_some_and(|target| rows.id_at(target).is_none()) {
+        let held = pending.map(|target| rows.id_at(target).is_some());
+        if !host_changed && held == Some(false) {
             self.pending = pending;
         }
         self.position = item.and_then(|item| rows.position_of(item));
         self.item = item.map(str::to_owned);
+        // Reached now, or earlier and still focused; never a row the host's
+        // `focused` names, nor after the host moved focus.
+        if !host_changed && held == Some(true) {
+            self.reached = self.item.clone();
+        }
+        if host_changed || self.reached != self.item || rows.focused == item {
+            self.reached = None;
+        }
     }
 
     /// Apply one key to `document`, the one shown. `page` is the number of
@@ -269,6 +306,7 @@ impl ListFocus {
         self.item = Some(item.to_owned());
         self.position = Some(position);
         self.pending = None;
+        self.reached = None;
         Some(intent)
     }
 
@@ -346,6 +384,9 @@ impl ListFocus {
     /// Focus a held row and select it, or ask for the block holding an
     /// absolute position and keep focus where it is (MUI-026).
     fn move_to(&mut self, rows: &Rows<'_>, target: u64) -> Option<ItemAction> {
+        // The person moved on: their own select, or a later answer, tells
+        // the host.
+        self.reached = None;
         if let Some(id) = rows.id_at(target) {
             self.item = Some(id.to_owned());
             self.position = Some(target);
@@ -656,6 +697,138 @@ mod tests {
         focus.handle(&document, ListKey::End, 5);
         focus.rebase(&flat(400, 100, 500, 2));
         assert_eq!(focus.focused_item(), Some("r499"));
+    }
+
+    /// `flat`, with the host's `focused`.
+    fn flat_focused(
+        first: u64,
+        count: u64,
+        total: u64,
+        revision: u64,
+        focused: Option<&str>,
+    ) -> Document {
+        let ids: Vec<String> = (first..first + count).map(|p| format!("r{p}")).collect();
+        let rows: Vec<(&str, usize, bool, bool)> = ids
+            .iter()
+            .map(|id| (id.as_str(), 0, false, false))
+            .collect();
+        tree(&rows, first, total, revision, focused)
+    }
+
+    /// A focus on the first ten rows of a thousand that pressed End.
+    fn after_end() -> ListFocus {
+        let document = flat(0, 10, 1000, 1);
+        let mut focus = ListFocus::new(&document, "t").unwrap().with_block(100);
+        assert!(matches!(
+            action(focus.handle(&document, ListKey::End, 5)),
+            Some(ItemAction::Need { .. })
+        ));
+        focus
+    }
+
+    #[test]
+    fn a_need_reached_is_kept_until_taken() {
+        let mut focus = after_end();
+        assert_eq!(focus.reached(), None);
+        focus.rebase(&flat(900, 100, 1000, 2));
+        assert_eq!(focus.reached(), Some("r999"));
+        // Later revisions keep it while they keep focus on it by ID.
+        focus.rebase(&flat(950, 50, 1000, 3));
+        assert_eq!(focus.reached(), Some("r999"));
+        assert_eq!(focus.take_reached(), Some("r999".into()));
+        assert_eq!(focus.reached(), None);
+        focus.rebase(&flat(950, 50, 1000, 4));
+        assert_eq!(focus.reached(), None);
+
+        // Page Down past the window: a revision that does not hold the
+        // target yet reaches nothing, the next one does.
+        let document = flat(0, 10, 1000, 1);
+        let mut focus = ListFocus::new(&document, "t").unwrap().with_block(10);
+        focus.handle(&document, ListKey::Down, 5);
+        focus.handle(&document, ListKey::PageDown, 9);
+        assert_eq!(focus.pending(), Some(10));
+        focus.rebase(&flat(0, 10, 1000, 2));
+        assert_eq!((focus.reached(), focus.pending()), (None, Some(10)));
+        focus.rebase(&flat(5, 10, 1000, 3));
+        assert_eq!(focus.reached(), Some("r10"));
+
+        // Beyond a shrunken total: the last row is reached.
+        let mut focus = after_end();
+        focus.rebase(&flat(400, 100, 500, 2));
+        assert_eq!(focus.reached(), Some("r499"));
+
+        // The host's `focused` unchanged since the last revision, on
+        // another row: the person's need is followed, and reached.
+        let document = flat_focused(0, 10, 1000, 1, Some("r2"));
+        let mut focus = ListFocus::new(&document, "t").unwrap();
+        focus.handle(&document, ListKey::PageDown, 12);
+        focus.rebase(&flat_focused(0, 20, 1000, 2, Some("r2")));
+        assert_eq!(focus.reached(), Some("r14"));
+    }
+
+    #[test]
+    fn a_need_reached_is_cleared_by_the_host_and_by_any_later_move() {
+        // The host's `focused` moved focus elsewhere in its answer.
+        let mut focus = after_end();
+        focus.rebase(&flat_focused(900, 100, 1000, 2, Some("r950")));
+        assert_eq!(
+            (focus.focused_item(), focus.reached()),
+            (Some("r950"), None)
+        );
+
+        // The host's `focused` names the row reached, in its answer or later.
+        let mut focus = after_end();
+        focus.rebase(&flat_focused(900, 100, 1000, 2, Some("r999")));
+        assert_eq!(
+            (focus.focused_item(), focus.reached()),
+            (Some("r999"), None)
+        );
+        let mut focus = after_end();
+        focus.rebase(&flat(900, 100, 1000, 2));
+        focus.rebase(&flat_focused(900, 100, 1000, 3, Some("r999")));
+        assert_eq!(focus.reached(), None);
+
+        // A later move: End, then Up and Down back onto the same row.
+        let mut focus = after_end();
+        let answer = flat(900, 100, 1000, 2);
+        focus.rebase(&answer);
+        focus.handle(&answer, ListKey::Up, 5);
+        assert_eq!(focus.reached(), None);
+        focus.handle(&answer, ListKey::Down, 5);
+        assert_eq!(
+            (focus.focused_item(), focus.reached()),
+            (Some("r999"), None)
+        );
+
+        // Another need, before or after the answer.
+        let mut focus = after_end();
+        focus.rebase(&answer);
+        focus.handle(&answer, ListKey::Home, 5);
+        assert_eq!((focus.pending(), focus.reached()), (Some(0), None));
+
+        // A pointer focus.
+        let mut focus = after_end();
+        focus.rebase(&answer);
+        focus.focus(&answer, "r950");
+        assert_eq!(focus.reached(), None);
+
+        // Focus leaves the row in a revision, or the widget goes.
+        let mut focus = after_end();
+        focus.rebase(&answer);
+        focus.rebase(&flat(0, 100, 1000, 3));
+        assert_eq!(focus.reached(), None);
+        let mut focus = after_end();
+        focus.rebase(&answer);
+        focus.rebase(&tiles(None, 3));
+        assert_eq!(focus.reached(), None);
+
+        // No need asked: revisions move focus by ID or position only.
+        let document = flat(0, 10, 1000, 1);
+        let mut focus = ListFocus::new(&document, "t").unwrap();
+        focus.handle(&document, ListKey::Down, 5);
+        focus.rebase(&flat(0, 10, 1000, 2));
+        focus.rebase(&flat(500, 10, 1000, 3));
+        assert_eq!(focus.reached(), None);
     }
 
     #[test]
