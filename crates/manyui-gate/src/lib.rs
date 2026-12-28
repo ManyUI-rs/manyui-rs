@@ -66,15 +66,29 @@
 //! token must never cross a process boundary. On exhaustion of any counter
 //! the gate is permanently closed ([`GateError::Exhausted`]) instead of
 //! wrapping.
+//!
+//! Gate IDs are 32 bits wide, so that the counter is a native atomic on
+//! targets without 64-bit atomics, such as `riscv32imafc-unknown-none-elf`:
+//! the counter starts at 1 and never issues `u32::MAX`, so once 2^32 - 2
+//! gates have been made in a process, [`ControllerGate::new`]
+//! (and so [`ControllerGate::new_focused`]) refuses every later gate with
+//! [`GateError::Exhausted`]; gates made before keep working. Frame numbers
+//! and epochs stay 64 bits wide: they are plain fields, not atomics.
+//!
+//! # `no_std`
+//!
+//! The gate is `no_std`; it needs `alloc` only through `manyui-core`. Only
+//! its own unit tests link `std`, for the test harness.
+#![cfg_attr(not(test), no_std)]
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use manyui_core::Document;
 
-static GATES: AtomicU64 = AtomicU64::new(1);
+static GATES: AtomicU32 = AtomicU32::new(1);
 
 /// The next value of `counter`, never wrapping: `None` once exhausted.
-fn next_id(counter: &AtomicU64) -> Option<u64> {
+fn next_id(counter: &AtomicU32) -> Option<u32> {
     // A compare-exchange loop: `fetch_update` is deprecated in newer
     // toolchains and its replacement is newer than this crate's MSRV.
     let mut id = counter.load(Ordering::Relaxed);
@@ -178,7 +192,7 @@ pub trait Controller: Clone {
 #[must_use = "pass it to ControllerGate::presented once the platform acknowledges this frame"]
 #[derive(Debug, PartialEq, Eq)]
 pub struct FrameToken {
-    gate: u64,
+    gate: u32,
     frame: u64,
 }
 
@@ -250,7 +264,7 @@ impl<'a, C: Controller> Draft<'a, C> {
 
 /// The document, its controller and the frame on screen.
 pub struct ControllerGate<C: Controller> {
-    id: u64,
+    id: u32,
     document: Document,
     controller: C,
     /// Advanced by every accepted key, document change and loss.
@@ -272,7 +286,13 @@ impl<C: Controller> ControllerGate<C> {
     /// Closed until a first frame is presented. Refused only when gate
     /// IDs are exhausted in this process.
     pub fn new(document: Document) -> Result<Self, GateError> {
-        let id = next_id(&GATES).ok_or(GateError::Exhausted)?;
+        Self::counted(&GATES, document)
+    }
+
+    /// [`Self::new`] with its ID from `counter`, so that tests can exhaust
+    /// a counter of their own.
+    fn counted(counter: &AtomicU32, document: Document) -> Result<Self, GateError> {
+        let id = next_id(counter).ok_or(GateError::Exhausted)?;
         let controller = C::new(&document);
         Ok(Self {
             id,

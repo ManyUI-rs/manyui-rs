@@ -219,11 +219,28 @@ fn presented() -> Gate {
 
 #[test]
 fn ids_never_wrap() {
-    let counter = AtomicU64::new(u64::MAX - 1);
-    assert_eq!(next_id(&counter), Some(u64::MAX - 1));
+    let counter = AtomicU32::new(u32::MAX - 1);
+    assert_eq!(next_id(&counter), Some(u32::MAX - 1));
     assert_eq!(next_id(&counter), None);
     assert_eq!(next_id(&counter), None);
-    assert_eq!(counter.load(Ordering::Relaxed), u64::MAX);
+    assert_eq!(counter.load(Ordering::Relaxed), u32::MAX);
+}
+
+#[test]
+fn exhausted_ids_refuse_every_later_gate() {
+    let counter = AtomicU32::new(u32::MAX - 1);
+    let mut last = Gate::counted(&counter, document()).unwrap();
+    assert_eq!(last.id, u32::MAX - 1);
+    for _ in 0..3 {
+        assert!(matches!(
+            Gate::counted(&counter, document()),
+            Err(GateError::Exhausted)
+        ));
+    }
+    // The gate made before exhaustion keeps working.
+    let token = draw(&mut last);
+    last.presented(token).unwrap();
+    assert!(last.is_on_screen());
 }
 
 #[test]
