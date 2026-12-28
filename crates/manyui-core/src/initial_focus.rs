@@ -62,7 +62,11 @@ impl Document {
     ///
     /// Choices carry no destructive mark in the core, so it cannot refuse
     /// one whose activation erases or deletes: a host never names such a
-    /// choice, and names Back or a safe choice instead (IF-20).
+    /// choice, and names a safe [`Widget::Choice`] instead, such as one
+    /// that goes back (IF-20). The Back button that renderers draw for
+    /// [`Self::with_back`] is no widget and has no ID, so it cannot be
+    /// named: a screen whose only safe answer is that button names no
+    /// initial focus, and its host gives its own safe focus.
     pub fn with_initial_focus(mut self, widget: &str) -> Result<Self, DocumentError> {
         self.initial_focus = Some(widget.to_owned());
         self.check_initial_focus()?;

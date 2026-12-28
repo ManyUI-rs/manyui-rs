@@ -172,8 +172,10 @@ impl Document {
     /// Choices carry no destructive mark in the core, so this may be
     /// `Main`'s first enabled choice even when it erases or deletes, and one
     /// Enter would then act on it. A host whose `Main` holds a destructive
-    /// or irreversible choice shall give its own focus, on Back or a safe
-    /// choice.
+    /// or irreversible choice shall give its own focus, on a safe choice,
+    /// such as a [`Widget::Choice`] that goes back; the Back button drawn
+    /// for [`Document::with_back`] has no widget ID and cannot be focused
+    /// by ID.
     pub fn first_focus(&self) -> Option<&str> {
         let (main, _) = self
             .regions()
