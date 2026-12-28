@@ -48,6 +48,9 @@ pub enum Exposed<'a> {
 
 /// Why on-screen content or a private view was refused. Names at most the
 /// slot's ID, which is a public widget ID; never contains content.
+///
+/// More variants may come: match with a wildcard arm that fails closed.
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OnScreenError {
     /// The module count is not `width * width`, or the width is zero.
