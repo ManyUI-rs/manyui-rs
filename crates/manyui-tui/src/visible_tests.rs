@@ -342,3 +342,226 @@ fn the_rows_laid_out_do_not_grow_with_the_rows_held() {
     // Every row held, without deferring, as before.
     assert_eq!(laid_out(&files(4096), false), 4096);
 }
+
+/// A small xorshift generator: the same frames on every run, without a
+/// dependency.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() >> 11) as usize % n
+    }
+}
+
+/// Pieces of cells: printable ASCII first, then what joins, reorders,
+/// widens, escapes or goes missing.
+const BITS: [&str; 46] = [
+    "a",
+    "Z",
+    "0",
+    "7",
+    ".",
+    ",",
+    "-",
+    "/",
+    " ",
+    "  ",
+    "<",
+    "~",
+    "é",
+    "e\u{301}",
+    "\u{301}",
+    "\u{200d}",
+    "\u{200b}",
+    "\u{200c}",
+    "\u{0600}",
+    "\u{06dd}",
+    "\u{110bd}",
+    "م",
+    "ل",
+    "א",
+    "照",
+    "片",
+    "👍",
+    "🏽",
+    "👨\u{200d}👩",
+    "🇫",
+    "🇷",
+    "\u{fe0f}",
+    "❤",
+    "\u{2066}",
+    "\u{2069}",
+    "\u{202e}",
+    "\u{200f}",
+    "\u{a0}",
+    "\u{ad}",
+    "\u{fffd}",
+    "क्",
+    "ष",
+    "ิ",
+    "ᄀ",
+    "ᅡ",
+    "\u{3000}",
+];
+
+/// Up to `max` pieces, a third of the time printable ASCII only.
+fn random_text(r: &mut Rng, max: usize) -> String {
+    let ascii = r.below(3) == 0;
+    let pieces = if ascii { 12 } else { BITS.len() };
+    (0..r.below(max + 1))
+        .map(|_| BITS[r.below(pieces)])
+        .collect()
+}
+
+/// A table or tree of up to 24 rows and 4 columns of every alignment,
+/// sometimes with controls, right to left, untrusted, literal or with an
+/// icon; `None` when the document is refused.
+fn random_document(r: &mut Rng) -> Option<Document> {
+    let columns = 1 + r.below(4);
+    let held = 1 + r.below(24);
+    let aligns = [
+        Align::Start,
+        Align::End,
+        Align::Center,
+        Align::Number,
+        Align::Decimal('.'),
+    ];
+    let header: Vec<Column> = (0..columns)
+        .map(|_| {
+            let align = aligns[r.below(aligns.len())];
+            column(&random_text(r, 5), align)
+        })
+        .collect();
+    let control = r.below(8) == 0;
+    let cells = |r: &mut Rng| -> Vec<String> {
+        (0..columns)
+            .map(|_| {
+                let mut text = random_text(r, 14);
+                if control && r.below(9) == 0 {
+                    text.push(['\n', '\t', '\u{7}'][r.below(3)]);
+                }
+                text
+            })
+            .collect()
+    };
+    let window = Some(Window {
+        offset: [0, 95, 99_000][r.below(3)],
+        total: 100_000,
+    });
+    let widget = if r.below(2) == 0 {
+        Widget::Table {
+            id: "t".into(),
+            columns: header,
+            sort: None,
+            rows: (0..held)
+                .map(|n| TableRow {
+                    id: format!("r{n}"),
+                    cells: cells(r),
+                })
+                .collect(),
+            window,
+            focused: None,
+        }
+    } else {
+        let mut depth = 0;
+        let rows = (0..held)
+            .map(|n| {
+                let row_depth = depth;
+                let expanded = r.below(3) > 0;
+                depth = if expanded {
+                    depth + 1
+                } else {
+                    r.below(depth + 1)
+                };
+                TreeRow {
+                    id: format!("r{n}"),
+                    depth: row_depth,
+                    expandable: expanded,
+                    expanded,
+                    cells: cells(r),
+                }
+            })
+            .collect();
+        Widget::Tree {
+            id: "t".into(),
+            columns: header,
+            rows,
+            window,
+            ancestors: vec![random_text(r, 6)],
+            focused: None,
+        }
+    };
+    let root = Widget::Group {
+        id: "root".into(),
+        label: random_text(r, 4),
+        children: vec![widget],
+    };
+    let mut document = Document::new("s".into(), "F".into(), root).ok()?;
+    if r.below(3) == 0 {
+        document = document.with_dir(Direction::Rtl);
+    }
+    if r.below(3) == 0 {
+        document = document.with_untrusted_column("t", 0).ok()?;
+    }
+    if columns > 1 && r.below(3) == 0 {
+        document = document.with_literal_column("t", 1).ok()?;
+    }
+    if r.below(3) == 0 {
+        document = document.with_icons("t", &[("r0", Icon::Folder)]).ok()?;
+    }
+    Some(document)
+}
+
+/// Installer's random comparison, shortened and with fixed seeds: random
+/// documents, presentations, sizes, offsets and focuses, each frame drawn
+/// with and without deferring, compared with its result and cursor.
+#[test]
+fn random_frames_are_the_ones_drawn_with_every_row_formatted() {
+    let presentations = presentations();
+    let (mut frames, mut deferring, mut errors) = (0, 0, 0);
+    for seed in 1..=4u64 {
+        let mut r = Rng(0x9e37_79b9_7f4a_7c15 ^ seed.wrapping_mul(7919));
+        let mut documents = 0;
+        while documents < 250 {
+            let Some(document) = random_document(&mut r) else {
+                continue;
+            };
+            documents += 1;
+            let presentation = &presentations[r.below(presentations.len())];
+            for _ in 0..3 {
+                let item = format!("r{}", r.below(26));
+                let focus = (r.below(2) == 0).then_some(Focus::Item {
+                    widget: "t",
+                    item: &item,
+                });
+                let size = (6 + r.below(90) as u16, 5 + r.below(22) as u16);
+                let offset = r.below(30);
+                LAID_OUT.with(|count| count.set(0));
+                let deferred = draw(&document, presentation, focus, offset, size, true);
+                let some = LAID_OUT.with(std::cell::Cell::get);
+                LAID_OUT.with(|count| count.set(0));
+                let whole = draw(&document, presentation, focus, offset, size, false);
+                let all = LAID_OUT.with(std::cell::Cell::get);
+                assert!(
+                    deferred == whole,
+                    "seed {seed}, {size:?}, offset {offset}, focus {focus:?}, {:?}\n{document:?}",
+                    presentation.missing_glyphs,
+                );
+                frames += 1;
+                deferring += usize::from(some < all);
+                errors += usize::from(whole.0.is_err());
+            }
+        }
+    }
+    assert_eq!(frames, 3000);
+    // Not vacuous: many frames defer rows, and some are refused alike.
+    assert!(deferring > 1000, "{deferring}");
+    assert!(errors > 0, "{errors}");
+}

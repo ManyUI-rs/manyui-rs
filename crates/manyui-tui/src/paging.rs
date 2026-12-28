@@ -1259,12 +1259,12 @@ fn fill(
             return Err(RenderError::UnsupportedControl);
         }
         shown.check(&text)?;
-        // One line, by construction (`present::shown_rows_in`).
+        // One line, by construction (`present::shown_rows_in`): any other
+        // count would move every line after it, so the frame is refused
+        // rather than drawn otherwise than the whole would be.
         let wrapped = drawn_lines(shown, &text, width)?;
-        debug_assert_eq!(wrapped.len(), 1, "a deferred row is one line");
-        if let Some(drawn) = wrapped.into_iter().next() {
-            *slot = aligned(shown, Line::styled(drawn.into_owned(), Style::default()));
-        }
+        let [drawn] = <[_; 1]>::try_from(wrapped).map_err(|_| RenderError::ContentDoesNotFit)?;
+        *slot = aligned(shown, Line::styled(drawn.into_owned(), Style::default()));
     }
     Ok(())
 }
