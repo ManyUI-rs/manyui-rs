@@ -3209,3 +3209,5 @@ fn safe_whole_matches_fract() {
         assert_eq!(is_safe_whole(v), old(v), "{v:e} ({:#x})", v.to_bits());
     }
 }
+
+mod initial_focus;

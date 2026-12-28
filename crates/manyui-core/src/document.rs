@@ -14,6 +14,7 @@ use crate::command::{
 use crate::drawing::{check_drawing, DrawingProblem, Stroke};
 use crate::entry::{check_entry, EntryProblem};
 use crate::icon::{Icon, IconLabels, IconProblem};
+use crate::initial_focus::InitialFocusProblem;
 use crate::instrument::{
     check_instrument, InstrumentKind, InstrumentProblem, Parts, Range, Totals, TraitValue,
 };
@@ -925,6 +926,12 @@ pub enum DocumentError {
         widget: String,
         problem: PresentationProblem,
     },
+    /// The initial focus is invalid ([`Document::with_initial_focus`],
+    /// MUI-075 IF-04, IF-05, IF-06a): the widget named and the problem.
+    InitialFocus {
+        widget: String,
+        problem: InitialFocusProblem,
+    },
 }
 
 /// Host IDs in an error are public (MUI-018) but up to 8 KiB: `Debug`
@@ -1077,6 +1084,11 @@ impl core::fmt::Debug for DocumentError {
                 .field("widget", &ShortId(widget))
                 .field("problem", problem)
                 .finish(),
+            Self::InitialFocus { widget, problem } => f
+                .debug_struct("InitialFocus")
+                .field("widget", &ShortId(widget))
+                .field("problem", problem)
+                .finish(),
         }
     }
 }
@@ -1135,6 +1147,8 @@ pub struct Document {
     /// Presentations (MUI-071): widget ID and presentation, in the order
     /// given.
     presentations: Vec<(String, Presentation)>,
+    /// The focus zone a new screen starts in (MUI-075), by widget ID.
+    pub(crate) initial_focus: Option<String>,
 }
 
 /// As derived, with the revision, the untrusted columns, the actions and
@@ -1201,6 +1215,9 @@ impl core::fmt::Debug for Document {
         if !self.presentations.is_empty() {
             out.field("presentations", &self.presentations);
         }
+        if let Some(initial_focus) = &self.initial_focus {
+            out.field("initial_focus", initial_focus);
+        }
         out.finish()
     }
 }
@@ -1242,6 +1259,7 @@ impl Document {
             splits: Vec::new(),
             icons: Vec::new(),
             presentations: Vec::new(),
+            initial_focus: None,
         })
     }
 
@@ -1428,6 +1446,8 @@ impl Document {
             .iter()
             .map(|(group, role)| ((*group).to_owned(), *role))
             .collect();
+        // The initial focus is checked again (MUI-075 IF-07).
+        self.check_initial_focus()?;
         Ok(self)
     }
 
@@ -1454,7 +1474,10 @@ impl Document {
     /// Refused ([`DocumentError::InvalidSplit`]) for a group that is not a
     /// `Navigation` or `Aside` region ([`SplitProblem::Region`]), so after
     /// [`Self::with_regions`] only, a width of 0 (`Extent`), and a region
-    /// whose hint was already given (`Repeated`).
+    /// whose hint was already given (`Repeated`). A hint with `collapsed`
+    /// on the region that holds the initial focus is refused
+    /// ([`DocumentError::InitialFocus`] with
+    /// [`crate::InitialFocusProblem::Collapsed`], MUI-075 IF-06a).
     pub fn with_split_hint(mut self, group: &str, hint: SplitHint) -> Result<Self, DocumentError> {
         let invalid = |problem| DocumentError::InvalidSplit {
             widget: group.to_owned(),
@@ -1470,6 +1493,9 @@ impl Document {
             return Err(invalid(SplitProblem::Extent));
         }
         self.splits.push((group.to_owned(), hint));
+        // A region the person collapsed holds no initial focus (MUI-075
+        // IF-06a, IF-07).
+        self.check_initial_focus()?;
         Ok(self)
     }
 
@@ -2232,6 +2258,8 @@ impl Document {
             check_full_view(footer.iter())?;
         }
         self.footer = footer;
+        // An initial focus in the footer replaced is gone (MUI-075 IF-07).
+        self.check_initial_focus()?;
         Ok(self)
     }
 

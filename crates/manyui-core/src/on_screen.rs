@@ -88,6 +88,10 @@ pub enum OnScreenError {
     /// as a table as a grid, which is never in a private view. Names the
     /// public ID of the first widget presented.
     PresentationInPrivateView { widget: String },
+    /// The document names an initial focus (MUI-075 IF-08): a private view
+    /// keeps the renderer's own first focus and the focused choice the host
+    /// gives with it. Names the public ID the mark names.
+    InitialFocusInPrivateView { widget: String },
 }
 
 impl OnScreen {
@@ -273,6 +277,11 @@ impl PrivateView {
         if let Some((group, _)) = document.regions().first() {
             return Err(OnScreenError::RegionInPrivateView {
                 widget: group.clone(),
+            });
+        }
+        if let Some(widget) = document.initial_focus() {
+            return Err(OnScreenError::InitialFocusInPrivateView {
+                widget: widget.to_owned(),
             });
         }
         if let Some((widget, _)) = document.icon_marks().first() {

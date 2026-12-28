@@ -35,10 +35,10 @@ use alloc::{
 use manyui_core::{
     Align, CheckState, Choice, Column, CommandProblem, CommandSetProblem, ControlProblem,
     Direction, Document, DocumentError, DrawingProblem, EntryProblem, FieldValue, FilterOption,
-    IconProblem, InstrumentKind, InstrumentProblem, LinkTarget, NonFinite, PresentationProblem,
-    Range, RangeRole, RegionProblem, RegionRole, SecretRepeat, Shading, ShortcutProblem, Sort,
-    SortDirection, SplitProblem, StandardProblem, StatusTone, StepState, Stroke, StrokePoint,
-    TableRow, Tile, Tone, TraitValue, TreeRow, Widget, Window,
+    IconProblem, InitialFocusProblem, InstrumentKind, InstrumentProblem, LinkTarget, NonFinite,
+    PresentationProblem, Range, RangeRole, RegionProblem, RegionRole, SecretRepeat, Shading,
+    ShortcutProblem, Sort, SortDirection, SplitProblem, StandardProblem, StatusTone, StepState,
+    Stroke, StrokePoint, TableRow, Tile, Tone, TraitValue, TreeRow, Widget, Window,
 };
 use serde::{Deserialize, Serialize};
 
@@ -257,6 +257,15 @@ impl From<DocumentError> for JsonError {
                     PresentationProblem::Column => "presentation.column",
                     PresentationProblem::Repeated => "presentation.repeated",
                     _ => "presentation.invalid",
+                },
+                &widget,
+            ),
+            DocumentError::InitialFocus { widget, problem } => Self::widget(
+                match problem {
+                    InitialFocusProblem::Widget => "initial-focus.widget",
+                    InitialFocusProblem::Disabled => "initial-focus.disabled",
+                    InitialFocusProblem::Collapsed => "initial-focus.collapsed",
+                    _ => "initial-focus.invalid",
                 },
                 &widget,
             ),
@@ -509,6 +518,15 @@ pub fn decode(json: &str) -> Result<Document, JsonError> {
     for (widget, presentation) in present(document.presentations, |_| false)? {
         built = built.with_presentation(&widget, presentation_from(presentation, &widget)?)?;
     }
+    // Last, once every widget, region and split hint is in place (MUI-075
+    // IF-09); present only when set, never as an empty string, so that
+    // decoding then encoding gives back the same bytes.
+    if let Some(widget) = &document.initial_focus {
+        if widget.is_empty() {
+            return Err(JsonError::new("json.shape"));
+        }
+        built = built.with_initial_focus(widget)?;
+    }
     Ok(built)
 }
 
@@ -614,6 +632,7 @@ pub fn encode(document: &Document) -> Result<String, JsonError> {
             Ok(Keyed(icons))
         })?,
         presentations: keyed(document.presentations(), presentation_to)?,
+        initial_focus: document.initial_focus().map(str::to_owned),
     };
     serde_json::to_string(&json).map_err(json_error)
 }
@@ -713,6 +732,23 @@ struct DocumentJson {
     /// none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     presentations: Option<Keyed<PresentationJson>>,
+    /// The focus zone a new screen starts in, by widget ID (MUI-075
+    /// IF-09), absent when not set; never empty, and never `null`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_string"
+    )]
+    initial_focus: Option<String>,
+}
+
+/// A member that is a string when present: `null` is refused as any other
+/// non-string is (`json.shape`), rather than read as absent, so that
+/// decoding then encoding gives back the same bytes.
+fn present_string<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 #[derive(Serialize, Deserialize)]

@@ -164,8 +164,10 @@ impl Document {
     /// first in the document, such as a path bar in `Toolbar`.
     ///
     /// `None` on a screen without regions, or whose `Main` holds none of
-    /// them: the renderer then keeps its own first focus. A host's focus
-    /// (`focused`, or a focused choice it gives) still takes precedence.
+    /// them: the renderer then keeps its own first focus. A host's initial
+    /// focus ([`Document::initial_focus`], MUI-075) or focus (`focused`, or
+    /// a focused choice it gives) still takes precedence, in the order
+    /// focused choice, initial focus, then this (IF-13).
     ///
     /// Choices carry no destructive mark in the core, so this may be
     /// `Main`'s first enabled choice even when it erases or deletes, and one
