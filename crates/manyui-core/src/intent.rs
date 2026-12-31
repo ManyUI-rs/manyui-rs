@@ -89,12 +89,15 @@ pub enum IntentError {
     /// A need on a collection that is not windowed, empty, longer than
     /// [`WINDOW_ROWS`], or beyond its total.
     InvalidRange,
-    /// An edit of a text entry that is disabled (MUI-048), or a host
+    /// An edit of a text entry or text area that is disabled (MUI-048,
+    /// MUI-059), or a host
     /// command (MUI-061 IA-03) or a standard command (MUI-068 SC-03) that
     /// is declared disabled.
     Disabled,
-    /// An insert that is empty, longer than [`crate::MAX_INSERT_BYTES`], or
-    /// holds a control, line or paragraph separator.
+    /// An insert that is empty, longer than [`crate::MAX_INSERT_BYTES`]
+    /// ([`crate::MAX_AREA_INSERT_BYTES`] into a text area), or holds a
+    /// control, line or paragraph separator (LF excepted, into a text
+    /// area).
     InvalidText,
     /// No longer produced since MUI-057: an insert may hold right-to-left
     /// text (UT-06). Kept so that matches on it still build.
@@ -117,6 +120,11 @@ pub enum IntentError {
     /// A split intent's width is 0 (MUI-070 LR-27,
     /// [`Document::check_split_intent`]).
     InvalidWidth,
+    /// An edit of MUI-059's stage 2, undo, redo or a caret move that
+    /// extends a selection ([`crate::TextEdit::is_stage_two`]), which this
+    /// version does not accept yet, in a text area as in a text entry
+    /// (TA-59).
+    NotYetSupported,
 }
 
 impl Document {

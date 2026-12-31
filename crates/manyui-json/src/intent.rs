@@ -1,5 +1,6 @@
 //! `manyui-intent/1`: what a browser adapter gives its host's callback, a
-//! choice made, an action on an item, an edit of a text entry, a command
+//! choice made, an action on an item, an edit of a text entry or text area
+//! (MUI-059), a command
 //! or a split moved, as JSON (MUI-032, MUI-033, MUI-048, MUI-061,
 //! MUI-070). Nothing here executes anything: the host checks each event
 //! against the document it showed (`Interaction::select`,
@@ -49,7 +50,7 @@ pub enum Event {
     Choice(Select),
     /// An action on an item of a tree, table or tiles (MUI-027).
     Item(ItemIntent),
-    /// An edit of a text entry (MUI-048).
+    /// An edit of a text entry (MUI-048) or a text area (MUI-059).
     Entry(EntryIntent),
     /// A command chosen on an item or a widget (MUI-061, MUI-068).
     Command(CommandIntent),
@@ -125,7 +126,10 @@ struct StandardNameJson {
 }
 
 /// `"backspace"`, `"delete"`, `{"insert": "a"}`, `{"caret": "left"}` or
-/// `{"caret": {"to": 3}}`.
+/// `{"caret": {"to": 3}}`; MUI-059's stage 2 adds `"undo"`, `"redo"`,
+/// `{"caret": "extend_left"}`, `"extend_right"`, `"extend_home"`,
+/// `"extend_end"`, `"select_all"` and `{"caret": {"extend_to": 3}}`, read
+/// and written from stage 1 and refused by the core until stage 2 (TA-59).
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum EditJson {
@@ -133,6 +137,8 @@ enum EditJson {
     Backspace,
     Delete,
     Caret(CaretJson),
+    Undo,
+    Redo,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -143,6 +149,12 @@ enum CaretJson {
     Home,
     End,
     To(u32),
+    ExtendLeft,
+    ExtendRight,
+    ExtendHome,
+    ExtendEnd,
+    ExtendTo(u32),
+    SelectAll,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -279,12 +291,20 @@ fn edit_to(edit: &TextEdit) -> EditJson {
         TextEdit::Insert(text) => EditJson::Insert(text.clone()),
         TextEdit::Backspace => EditJson::Backspace,
         TextEdit::Delete => EditJson::Delete,
+        TextEdit::Undo => EditJson::Undo,
+        TextEdit::Redo => EditJson::Redo,
         TextEdit::Caret(motion) => EditJson::Caret(match motion {
             CaretMove::Left => CaretJson::Left,
             CaretMove::Right => CaretJson::Right,
             CaretMove::Home => CaretJson::Home,
             CaretMove::End => CaretJson::End,
             CaretMove::To(position) => CaretJson::To(*position),
+            CaretMove::ExtendLeft => CaretJson::ExtendLeft,
+            CaretMove::ExtendRight => CaretJson::ExtendRight,
+            CaretMove::ExtendHome => CaretJson::ExtendHome,
+            CaretMove::ExtendEnd => CaretJson::ExtendEnd,
+            CaretMove::ExtendTo(position) => CaretJson::ExtendTo(*position),
+            CaretMove::SelectAll => CaretJson::SelectAll,
         }),
     }
 }
@@ -294,12 +314,20 @@ fn edit_from(edit: EditJson) -> TextEdit {
         EditJson::Insert(text) => TextEdit::Insert(text),
         EditJson::Backspace => TextEdit::Backspace,
         EditJson::Delete => TextEdit::Delete,
+        EditJson::Undo => TextEdit::Undo,
+        EditJson::Redo => TextEdit::Redo,
         EditJson::Caret(motion) => TextEdit::Caret(match motion {
             CaretJson::Left => CaretMove::Left,
             CaretJson::Right => CaretMove::Right,
             CaretJson::Home => CaretMove::Home,
             CaretJson::End => CaretMove::End,
             CaretJson::To(position) => CaretMove::To(position),
+            CaretJson::ExtendLeft => CaretMove::ExtendLeft,
+            CaretJson::ExtendRight => CaretMove::ExtendRight,
+            CaretJson::ExtendHome => CaretMove::ExtendHome,
+            CaretJson::ExtendEnd => CaretMove::ExtendEnd,
+            CaretJson::ExtendTo(position) => CaretMove::ExtendTo(position),
+            CaretJson::SelectAll => CaretMove::SelectAll,
         }),
     }
 }

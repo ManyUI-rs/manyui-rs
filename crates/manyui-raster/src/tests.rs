@@ -140,11 +140,28 @@ fn refusals_leave_the_canvas_and_the_pending_frame_as_they_were() {
         vec![],
     );
     let slot = screen("slot", vec![Widget::Slot { id: "key".into() }], vec![]);
+    let area = screen(
+        "area",
+        vec![Widget::TextArea {
+            id: "reply".into(),
+            label: "Reply".into(),
+            value: "SECRET-MARKER".into(),
+            caret: 0,
+            anchor: 0,
+            max_length: 1000,
+            max_lines: 100,
+            enabled: true,
+            error: None,
+            marks: vec![],
+        }],
+        vec![],
+    );
     let cases = [
         (text("✓ SECRET-MARKER"), DrawError::MissingGlyph),
         (text("SECRET-MARKER שלום"), DrawError::Bidirectional),
         (text("SECRET-MARKER\u{1B}[2J"), DrawError::ControlCharacter),
         (table, DrawError::Unsupported),
+        (area, DrawError::Unsupported),
         (slot, DrawError::OnScreenOnly),
     ];
     for (document, expected) in cases {

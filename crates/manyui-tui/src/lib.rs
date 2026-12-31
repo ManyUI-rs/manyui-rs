@@ -72,6 +72,7 @@
 //! A key acts in a region only once a frame has shown it there. A split
 //! hint's `cells` gives a sidebar's width, clamped; splits are not resized
 //! in the TUI. A screen without regions draws as before.
+mod area;
 mod copy;
 mod input;
 mod keys;
@@ -337,11 +338,13 @@ pub fn render_document_with_labels(
         untrusted,
         &shown,
     )?);
-    // Tiles need a paged view (`render_document_paged_focus`).
-    if rows
-        .iter()
-        .any(|row| matches!(row.kind, present::RowKind::Tiles { .. }))
-    {
+    // Tiles and text areas need a paged view (`render_document_paged_focus`).
+    if rows.iter().any(|row| {
+        matches!(
+            row.kind,
+            present::RowKind::Tiles { .. } | present::RowKind::Area { .. }
+        )
+    }) {
         return Err(RenderError::UnsupportedWidget);
     }
     let focus_index = present::focus_index(&rows, focus)?;

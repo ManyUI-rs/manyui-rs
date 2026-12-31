@@ -190,7 +190,8 @@ impl Document {
         while let Some(widget) = pending.pop() {
             let rank = match widget {
                 Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. } => 0,
-                Widget::TextEntry { enabled: true, .. } => 1,
+                Widget::TextEntry { enabled: true, .. }
+                | Widget::TextArea { enabled: true, .. } => 1,
                 Widget::Choice(choice) if choice.enabled => 2,
                 Widget::Group { children, .. } => {
                     pending.extend(children.iter().rev());

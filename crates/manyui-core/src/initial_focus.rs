@@ -32,8 +32,8 @@ pub enum InitialFocusProblem {
 impl Document {
     /// Name the focus zone a new screen starts in (MUI-075): a tree, table
     /// or tiles, even one that holds no row or tile (IF-06), an enabled
-    /// text entry, in the body or the footer, or an enabled choice. A
-    /// controller built for this document focuses it before
+    /// text entry, in the body or the footer, an enabled text area
+    /// (MUI-059), or an enabled choice. A controller built for this document focuses it before
     /// [`Self::first_focus`] and before its own default, and a host's
     /// focused choice given with the document still takes precedence
     /// (IF-11, IF-13). Within a tree or table, the focused row stays the
@@ -97,9 +97,9 @@ impl Document {
         };
         match widget {
             Widget::Tree { .. } | Widget::Table { .. } | Widget::Tiles { .. } => {}
-            Widget::TextEntry { enabled: true, .. } => {}
+            Widget::TextEntry { enabled: true, .. } | Widget::TextArea { enabled: true, .. } => {}
             Widget::Choice(choice) if choice.enabled => {}
-            Widget::TextEntry { .. } | Widget::Choice(_) => {
+            Widget::TextEntry { .. } | Widget::TextArea { .. } | Widget::Choice(_) => {
                 return refused(InitialFocusProblem::Disabled)
             }
             _ => return refused(InitialFocusProblem::Widget),
