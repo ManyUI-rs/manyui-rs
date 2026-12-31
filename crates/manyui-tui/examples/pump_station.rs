@@ -10,7 +10,8 @@
 //! back as edits, which the host checks, applies with
 //! [`manyui_core::TextEdit::apply`]
 //! and answers with a new revision, refusing anything but digits. Enter
-//! applies the set point; Escape or Ctrl+C leaves. Nothing is executed.
+//! in the set point applies it, since the screen is marked OK and its first
+//! choice applies (MUI-052); Escape or Ctrl+C leaves. Nothing is executed.
 use manyui_core::{
     Choice, Document, EntryIntent, InstrumentKind, Labels, Range, RangeRole, TraitValue, Widget,
 };
@@ -242,6 +243,9 @@ impl Station {
         )
         .expect("valid example document")
         .with_revision(self.revision)
+        // Enter in the set point answers the screen with its first choice,
+        // which applies it (MUI-052).
+        .with_ok()
     }
 }
 

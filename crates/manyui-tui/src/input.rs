@@ -37,7 +37,9 @@ pub enum DocumentKey {
     Bottom,
     /// Return a selection event for the focused enabled choice, or activate
     /// the focused row once it has been drawn. In a text entry, the screen's
-    /// Enter: the focused choice is selected, as on the choices.
+    /// Enter, only on a screen marked OK (MUI-052): the selection of its
+    /// first choice when that choice is enabled and not an action, else
+    /// nothing, never a later choice; see [`DocumentController::handle`].
     Activate,
     /// Move focus to the next zone: the next tree, table or tiles, then each
     /// enabled text entry, then the choices. Without any of them, the same
@@ -174,10 +176,10 @@ pub struct DocumentController {
     /// (IA-13, IA-14), and a revision that holds it enabled again gives it
     /// the focus back.
     kept_entry: Option<String>,
-    /// The same for the focused choice, or the one Enter takes from an
-    /// entry: a revision that holds it enabled again focuses it again, or,
-    /// while an entry, a tree, table or tiles has the focus, gives it back
-    /// to Enter there. Forgotten once the person lands on a choice, another
+    /// The same for the focused choice, or the one the choices keep while
+    /// another zone has the focus: a revision that holds it enabled again
+    /// focuses it again, or, while an entry, a tree, table or tiles has the
+    /// focus, keeps it for the choices. Forgotten once the person lands on a choice, another
     /// region is shown read-only, or the host gives a focus; a move
     /// between entries or lists keeps it.
     kept_choice: Option<String>,
@@ -254,6 +256,12 @@ pub struct DocumentController {
     /// The terminal is the Linux virtual console: F16, which its default
     /// keymap sends for Shift+F6, moves to the previous region (LR-18b).
     linux_console: bool,
+    /// The screen's first choice, by ID, as the last frame drawn showed it
+    /// enabled; `None` before a frame, after a refused one, or when it was
+    /// disabled. Enter in a text entry takes the first choice only while it
+    /// is this one, so that a revision that puts another choice first, or
+    /// enables it, is shown before Enter acts on it (MUI-052, KG-08d).
+    shown_first: Option<String>,
 }
 
 /// The zone that last had the focus in a region (MUI-070 LR-19): a tree,
@@ -484,6 +492,7 @@ impl DocumentController {
             unrevealed: marked.is_some(),
             viewing: None,
             linux_console: false,
+            shown_first: None,
         }
     }
 
@@ -620,7 +629,8 @@ impl DocumentController {
 
     /// The choices and the enabled text entries of a new revision (MUI-027),
     /// so that Tab and Enter reach those it adds. The focused choice, or the
-    /// one Enter takes from an entry, is kept by its ID, wherever the
+    /// one the choices keep while another zone has the focus, is kept by
+    /// its ID, wherever the
     /// revision moves it, and so is the focused entry, and the entry each
     /// region remembers (LR-19). A choice the revision removes or disables
     /// is focused no more, and neither is such an entry: then nothing has
@@ -636,7 +646,7 @@ impl DocumentController {
     /// the host has moved the focus in between: a field greyed during a
     /// connection and given back, or OK disabled then enabled again by live
     /// validation, is where the person left it. A move between entries,
-    /// trees, tables or tiles keeps the choice Enter takes: only landing on
+    /// trees, tables or tiles keeps the choices' own: only landing on
     /// a choice, another region shown read-only, or the host's focus
     /// replaces it ([`Self::kept_choice`]).
     fn follow_choices(&mut self, document: &Document) {
@@ -983,12 +993,19 @@ impl DocumentController {
                 self.drawn_item = self
                     .focused_item()
                     .map(|(widget, item)| (widget.to_owned(), item.to_owned()));
+                self.shown_first = self
+                    .screen
+                    .choices
+                    .first()
+                    .filter(|first| first.enabled)
+                    .map(|first| first.id.clone());
                 Ok(page)
             }
             Err(error) => {
                 self.page = None;
                 self.drawn = false;
                 self.drawn_item = None;
+                self.shown_first = None;
                 if let Some(open) = &mut self.menu {
                     open.drawn = None;
                 }
@@ -1038,7 +1055,10 @@ impl DocumentController {
     /// [`Outcome::Continue`], and the latest one is kept (MUI-068 MK-03).
     /// Once every answer has arrived, [`Self::release`] gives it. An edit
     /// typed while a key is held drops it, in key order: the person went on
-    /// typing and presses Enter again on the value they see. `Cancel` and
+    /// typing and presses Enter again on the value they see. A focus move
+    /// by the person (Tab, Shift+Tab, F6, an arrow that moves the focused
+    /// choice or row) drops it too, so that it never acts on where the
+    /// focus went; a key that moves nothing keeps it. `Cancel` and
     /// `Interrupt` are never held, and neither are edits, which compose on
     /// the host's echo of earlier ones, nor zone moves, which are local.
     /// Without revisions there is no answer to wait for, so nothing is held.
@@ -1175,13 +1195,30 @@ impl DocumentController {
             return Ok(Outcome::Continue);
         }
         let focus = (self.zone, self.navigation.focused(), self.viewing.clone());
+        let item = self
+            .focused_item()
+            .map(|(w, i)| (w.to_owned(), i.to_owned()));
         let outcome = self.key_outcome(document, key)?;
+        if self.held.is_some()
+            && ((self.zone, self.navigation.focused(), self.viewing.clone()) != focus
+                || self
+                    .focused_item()
+                    .map(|(w, i)| (w.to_owned(), i.to_owned()))
+                    != item)
+        {
+            // The person moved the focus while a key was held behind an
+            // edit: they have gone on, so it is dropped, as after an edit
+            // (MUI-048 §4). Released, it would act on where the focus went,
+            // a row or another choice, not as the key pressed. A key that
+            // moves nothing keeps it.
+            self.held = None;
+        }
         if (self.zone, self.navigation.focused(), self.viewing.clone()) != focus {
             // Left the tree or table whose need was reached: not told. A
             // move within it clears it in the core.
             self.forget_reached();
             // The person moved the focus: the entry a revision took away is
-            // not given back. The choice Enter takes is, unless the person
+            // not given back. The choices' own is, unless the person
             // landed on a choice or another region is shown read-only:
             // moving from one entry to the next does not replace it.
             self.kept_entry = None;
@@ -1189,7 +1226,7 @@ impl DocumentController {
                 self.kept_choice = None;
             }
             // Off a lost entry into another zone: the choice it hid, still
-            // enabled here, is again the one Enter takes there.
+            // enabled here, is again the choices' own.
             if self.zone.is_some() {
                 if let Some(index) = self.kept_choice.as_deref().and_then(|id| {
                     self.screen
@@ -1612,8 +1649,8 @@ impl DocumentController {
 
     /// A key while the text entry `index` has the focus (MUI-048): edits and
     /// caret moves give an entry intent when the document accepts it, Enter
-    /// is the screen's Enter, the scroll keys scroll, and Up, Down, sorting
-    /// and `Back` do nothing.
+    /// is the screen's Enter on a screen marked OK ([`Self::entry_enter`]),
+    /// the scroll keys scroll, and Up, Down, sorting and `Back` do nothing.
     fn entry_key(
         &mut self,
         document: &Document,
@@ -1626,12 +1663,7 @@ impl DocumentController {
             DocumentKey::Right => TextEdit::Caret(CaretMove::Right),
             DocumentKey::Top => TextEdit::Caret(CaretMove::Home),
             DocumentKey::Bottom => TextEdit::Caret(CaretMove::End),
-            DocumentKey::Activate => {
-                return Ok(match self.navigation.handle(&self.screen, Key::Activate)? {
-                    Some(event) => Outcome::Select(event),
-                    None => Outcome::Continue,
-                });
-            }
+            DocumentKey::Activate => return Ok(self.entry_enter(document)),
             DocumentKey::Cancel => return Ok(Outcome::Cancel),
             DocumentKey::Interrupt => return Ok(Outcome::Interrupt),
             DocumentKey::LineUp => return Ok(self.scroll_key(true)),
@@ -1667,6 +1699,36 @@ impl DocumentController {
             Ok(()) => Outcome::Entry(intent),
             Err(_) => Outcome::Continue,
         })
+    }
+
+    /// Enter in a text entry (MUI-052, amended by the owner on 2026-12-31):
+    /// it answers only a screen marked OK, with the `Select` of its first
+    /// choice when that choice is enabled and is not an action (CA-03), and
+    /// otherwise gives nothing, never a later choice. It acts only on the
+    /// first choice a frame drew enabled ([`Self::render`]): a revision that
+    /// puts another choice first is shown before Enter takes it. The choice
+    /// the choices keep is not taken: no frame draws it focused while an
+    /// entry has the focus. This renderer has no `confirm` outcome, so on a
+    /// screen marked OK without choices Enter gives nothing either, and a
+    /// host that answers such a screen reads [`DocumentKey::Activate`] with
+    /// [`Self::focused_entry`] itself.
+    fn entry_enter(&self, document: &Document) -> Outcome {
+        if !document.has_ok() {
+            return Outcome::Continue;
+        }
+        match self.screen.choices.first() {
+            Some(first)
+                if first.enabled
+                    && !document.is_action(&first.id)
+                    && self.shown_first.as_deref() == Some(first.id.as_str()) =>
+            {
+                Outcome::Select(Select {
+                    screen_id: self.screen.id.clone(),
+                    choice_id: first.id.clone(),
+                })
+            }
+            _ => Outcome::Continue,
+        }
     }
 
     fn scroll_key(&mut self, up: bool) -> Outcome {
@@ -3105,14 +3167,22 @@ mod tests {
         }
     }
 
-    /// A form at this revision: a text entry, then OK.
+    /// A form at this revision, marked OK: a text entry, then OK.
     fn form(revision: u64, value: &str) -> Document {
         let children = vec![entry("host", value, true), choice("ok", true)];
-        document("form", 0, children).with_revision(revision)
+        document("form", 0, children)
+            .with_revision(revision)
+            .with_ok()
     }
 
     fn insert(text: &str) -> DocumentKey {
         DocumentKey::Edit(TextEdit::Insert(text.into()))
+    }
+
+    /// Draw `doc` once, as a host does before the next key.
+    fn shown(c: &mut DocumentController, doc: &Document) {
+        let mut terminal = Terminal::new(TestBackend::new(60, 24)).unwrap();
+        draw(&mut terminal, c, doc);
     }
 
     fn edited(revision: Option<u64>, edit: TextEdit) -> Result<Outcome, StaleScreen> {
@@ -3181,10 +3251,127 @@ mod tests {
         );
     }
 
+    /// A form marked OK: two entries, a table, then Next and Erase.
+    fn held_form(revision: u64) -> Document {
+        let rows = ["sda", "sdb"].map(|id| manyui_core::TableRow {
+            id: id.into(),
+            cells: vec![id.into()],
+        });
+        let disks = Widget::Table {
+            id: "disks".into(),
+            columns: vec![manyui_core::Column {
+                header: "Name".into(),
+                align: manyui_core::Align::Start,
+            }],
+            sort: None,
+            rows: rows.to_vec(),
+            window: None,
+            focused: None,
+        };
+        let children = vec![
+            entry("host", "ab", true),
+            entry("subject", "s", true),
+            disks,
+            choice("next", true),
+            choice("erase", true),
+        ];
+        document("form", 0, children)
+            .with_revision(revision)
+            .with_ok()
+            .with_initial_focus("host")
+            .unwrap()
+    }
+
+    /// MUI-048 §4: a focus move by the person drops the key held behind an
+    /// edit, so that Enter, pressed as the screen's OK, never acts on what
+    /// the focus reached afterwards (Installer's review).
+    #[test]
+    fn a_focus_move_drops_a_held_enter() {
+        let next = Outcome::Select(Select {
+            screen_id: "form".into(),
+            choice_id: "next".into(),
+        });
+        let (tab, back_tab) = (DocumentKey::NextZone, DocumentKey::PreviousZone);
+        // The moves, where they lead (entry, row, choice), and what the
+        // release gives.
+        let cases = [
+            (vec![], (Some("host"), None, None), next),
+            (
+                vec![tab.clone()],
+                (Some("subject"), None, None),
+                Outcome::Continue,
+            ),
+            (
+                vec![back_tab],
+                (None, Some(("disks", "sda")), None),
+                Outcome::Continue,
+            ),
+            (
+                vec![tab.clone(), tab, DocumentKey::Next],
+                (None, None, Some("erase")),
+                Outcome::Continue,
+            ),
+        ];
+        let mut wrong = Vec::new();
+        for (moves, reached, expected) in cases {
+            let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            let first = held_form(1);
+            let mut c = DocumentController::new(&first);
+            draw(&mut t, &mut c, &first);
+            assert!(is_edit(c.handle(&first, insert("x"))));
+            assert_eq!(
+                c.handle(&first, DocumentKey::Activate),
+                Ok(Outcome::Continue)
+            );
+            for key in moves {
+                draw(&mut t, &mut c, &first);
+                assert_eq!(c.handle(&first, key), Ok(Outcome::Continue));
+            }
+            let second = held_form(2);
+            draw(&mut t, &mut c, &second);
+            assert_eq!(
+                (c.focused_entry(), c.focused_item(), c.focused_choice()),
+                reached
+            );
+            let released = c.release(&second).unwrap();
+            if released != expected {
+                wrong.push((reached, released));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// MUI-048 §4: a key that moves nothing, Down in an entry, keeps the
+    /// key held behind an edit.
+    #[test]
+    fn a_key_that_moves_nothing_keeps_a_held_enter() {
+        let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let first = held_form(1);
+        let mut c = DocumentController::new(&first);
+        draw(&mut t, &mut c, &first);
+        assert!(is_edit(c.handle(&first, insert("x"))));
+        assert_eq!(
+            c.handle(&first, DocumentKey::Activate),
+            Ok(Outcome::Continue)
+        );
+        assert_eq!(c.handle(&first, DocumentKey::Next), Ok(Outcome::Continue));
+        assert_eq!(c.held_key(), Some(&DocumentKey::Activate));
+        let second = held_form(2);
+        draw(&mut t, &mut c, &second);
+        assert_eq!(
+            c.release(&second),
+            Ok(Outcome::Select(Select {
+                screen_id: "form".into(),
+                choice_id: "next".into(),
+            }))
+        );
+    }
+
     #[test]
     fn enter_is_held_while_an_edit_is_in_flight() {
         let first = form(1, "ab");
         let mut c = DocumentController::new(&first);
+        shown(&mut c, &first);
         // Nothing in flight: Enter is the screen's Enter at once.
         assert_eq!(c.handle(&first, DocumentKey::Activate), ok());
         assert!(is_edit(c.handle(&first, insert("c"))));
@@ -3218,12 +3405,133 @@ mod tests {
         let second = form(2, "abc");
         assert_eq!(c.release(&second), Ok(Outcome::Continue));
         assert_eq!(c.held_key(), Some(&DocumentKey::Activate));
-        // The answer to the last: Enter goes on that revision, once.
+        // The answer to the last, drawn: Enter goes on that revision, once.
         let third = form(3, "abcd");
+        shown(&mut c, &third);
         assert_eq!(c.release(&third), ok());
         assert_eq!(c.held_key(), None);
         assert_eq!(c.release(&third), Ok(Outcome::Continue));
         assert_eq!(c.handle(&third, DocumentKey::Activate), ok());
+    }
+
+    /// A screen holding the entry `host`, then `choices`, marked OK when
+    /// `ok`. When `marked`, another entry comes first and the host's
+    /// initial focus (MUI-075) puts the focus on `host`.
+    fn entry_screen(ok: bool, marked: bool, choices: Vec<Widget>) -> Document {
+        let mut children = vec![entry("host", "ab", true)];
+        if marked {
+            children.insert(0, entry("other", "", true));
+        }
+        children.extend(choices);
+        let mut doc = document("form", 0, children);
+        if marked {
+            doc = doc.with_initial_focus("host").unwrap();
+        }
+        if ok {
+            doc = doc.with_ok();
+        }
+        doc
+    }
+
+    fn selects(id: &str) -> Result<Outcome, StaleScreen> {
+        Ok(Outcome::Select(Select {
+            screen_id: "form".into(),
+            choice_id: id.into(),
+        }))
+    }
+
+    #[test]
+    fn enter_in_a_field_answers_only_a_screen_marked_ok_with_its_first_choice() {
+        for marked in [false, true] {
+            let enter = |doc: &Document| {
+                let mut c = DocumentController::new(doc);
+                assert_eq!(c.focused_entry(), Some("host"), "marked {marked}");
+                shown(&mut c, doc);
+                c.handle(doc, DocumentKey::Activate)
+            };
+            // Not marked OK: nothing, even with an enabled first choice.
+            let erase = entry_screen(
+                false,
+                marked,
+                vec![choice("erase", true), choice("keep", true)],
+            );
+            assert_eq!(enter(&erase), Ok(Outcome::Continue), "marked {marked}");
+            // Marked OK: its first choice.
+            let next = entry_screen(
+                true,
+                marked,
+                vec![choice("next", true), choice("back", true)],
+            );
+            assert_eq!(enter(&next), selects("next"), "marked {marked}");
+            // Its first choice disabled: nothing, never the next enabled one.
+            for choices in [
+                vec![choice("next", false), choice("back", true)],
+                vec![
+                    choice("connect", false),
+                    choice("save", true),
+                    choice("cancel", true),
+                ],
+            ] {
+                let doc = entry_screen(true, marked, choices);
+                assert_eq!(enter(&doc), Ok(Outcome::Continue), "marked {marked}");
+            }
+            // Its first choice an action, which acts only from the list
+            // (CA-03): nothing.
+            let action = entry_screen(true, marked, vec![choice("next", true), choice("b", true)])
+                .with_action("next")
+                .unwrap();
+            assert_eq!(enter(&action), Ok(Outcome::Continue), "marked {marked}");
+            // Without choices: this renderer has no confirm outcome, and the
+            // host reads Enter itself.
+            let text = entry_screen(true, marked, vec![]);
+            assert_eq!(enter(&text), Ok(Outcome::Continue), "marked {marked}");
+        }
+    }
+
+    #[test]
+    fn enter_in_a_field_takes_the_first_choice_not_the_one_the_choices_keep() {
+        let doc = entry_screen(
+            true,
+            false,
+            vec![choice("next", true), choice("back", true)],
+        );
+        let mut c = DocumentController::new(&doc);
+        shown(&mut c, &doc);
+        // To the choices, Down to Back, and back into the entry.
+        c.handle(&doc, DocumentKey::NextZone).unwrap();
+        c.handle(&doc, DocumentKey::Next).unwrap();
+        assert_eq!(c.focused_choice(), Some("back"));
+        c.handle(&doc, DocumentKey::PreviousZone).unwrap();
+        assert_eq!(c.focused_entry(), Some("host"));
+        assert_eq!(c.handle(&doc, DocumentKey::Activate), selects("next"));
+        // On the choices, Enter still takes the focused one.
+        c.handle(&doc, DocumentKey::NextZone).unwrap();
+        assert_eq!(c.handle(&doc, DocumentKey::Activate), selects("back"));
+    }
+
+    #[test]
+    fn enter_held_behind_an_edit_on_a_screen_without_ok_gives_nothing() {
+        let first = document(
+            "form",
+            0,
+            vec![entry("host", "ab", true), choice("ok", true)],
+        )
+        .with_revision(1);
+        let mut c = DocumentController::new(&first);
+        assert!(is_edit(c.handle(&first, insert("c"))));
+        assert_eq!(
+            c.handle(&first, DocumentKey::Activate),
+            Ok(Outcome::Continue)
+        );
+        assert_eq!(c.held_key(), Some(&DocumentKey::Activate));
+        let second = document(
+            "form",
+            0,
+            vec![entry("host", "abc", true), choice("ok", true)],
+        )
+        .with_revision(2);
+        assert_eq!(c.release(&second), Ok(Outcome::Continue));
+        assert_eq!(c.held_key(), None);
     }
 
     #[test]
@@ -3269,8 +3577,9 @@ mod tests {
     #[test]
     fn without_revisions_nothing_is_held() {
         let children = vec![entry("host", "ab", true), choice("ok", true)];
-        let doc = document("form", 0, children);
+        let doc = document("form", 0, children).with_ok();
         let mut c = DocumentController::new(&doc);
+        shown(&mut c, &doc);
         assert_eq!(
             c.handle(&doc, insert("c")),
             edited(None, TextEdit::Insert("c".into()))
