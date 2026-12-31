@@ -70,6 +70,9 @@ pub enum OnScreenError {
     /// The document holds a text entry (MUI-048), which is never in a
     /// private view; names the entry's public widget ID.
     EntryInPrivateView { widget: String },
+    /// The document holds a text area (MUI-059 TA-04), which is never in a
+    /// private view; names the area's public widget ID.
+    AreaInPrivateView { widget: String },
     /// The document declares an item command, a shortcut, a standard
     /// command or an item command set (MUI-068 MK-04, SC-02): a private
     /// view has no menu and takes no shortcut. Names the public ID of the
@@ -251,6 +254,16 @@ impl PrivateView {
             .find(|entry| matches!(entry.widget, Widget::TextEntry { .. }));
         if let Some(entry) = entry {
             return Err(OnScreenError::EntryInPrivateView {
+                widget: entry.widget.id().to_owned(),
+            });
+        }
+        // Only in the body: the footer refuses a text area already.
+        let area = document
+            .entries()
+            .into_iter()
+            .find(|entry| matches!(entry.widget, Widget::TextArea { .. }));
+        if let Some(entry) = area {
+            return Err(OnScreenError::AreaInPrivateView {
                 widget: entry.widget.id().to_owned(),
             });
         }
@@ -582,6 +595,38 @@ mod tests {
             PrivateView::new(doc, vec![("key".into(), OnScreen::text(MARKER.into()))]).unwrap_err(),
             OnScreenError::EntryInPrivateView {
                 widget: "host".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_text_area_is_never_in_a_private_view() {
+        let area = Widget::TextArea {
+            id: "body".into(),
+            label: "Message".into(),
+            value: "Hello\nworld".into(),
+            caret: 0,
+            anchor: 0,
+            max_length: 1000,
+            max_lines: 100,
+            enabled: true,
+            error: None,
+            marks: Vec::new(),
+        };
+        let doc = Document::new(
+            "reply".into(),
+            "Reply".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: String::new(),
+                children: vec![Widget::Slot { id: "key".into() }, area],
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            PrivateView::new(doc, vec![("key".into(), OnScreen::text(MARKER.into()))]).unwrap_err(),
+            OnScreenError::AreaInPrivateView {
+                widget: "body".into()
             }
         );
     }

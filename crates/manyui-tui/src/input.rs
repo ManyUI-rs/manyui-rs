@@ -1,4 +1,5 @@
 //! Toolkit-independent key handling for paged documents (MUI-022).
+use crate::area::Moves;
 use crate::{
     keys,
     menu::{self, Menu},
@@ -22,24 +23,33 @@ use ratatui::{layout::Rect, Frame};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentKey {
     /// Focus the previous enabled choice, or scroll one row without choices.
-    /// With no focused choice, focus the last enabled one.
+    /// With no focused choice, focus the last enabled one. In a text area
+    /// (MUI-059), the caret one row up, at the column it keeps (TA-21).
     Previous,
     /// Focus the next enabled choice, or scroll one row without choices.
-    /// With no focused choice, focus the first enabled one.
+    /// With no focused choice, focus the first enabled one. In a text area,
+    /// the caret one row down.
     Next,
     LineUp,
     LineDown,
+    /// Scroll a page up; in a text area, the caret as many rows up as the
+    /// area shows (TA-21).
     PageUp,
+    /// Scroll a page down; in a text area, the caret a page of rows down.
     PageDown,
-    /// Scroll to the top; in a text entry, the caret to its start.
+    /// Scroll to the top; in a text entry, the caret to its start; in a
+    /// text area, to the start of its visual line, Home (TA-21).
     Top,
-    /// Scroll to the bottom; in a text entry, the caret to its end.
+    /// Scroll to the bottom; in a text entry, the caret to its end; in a
+    /// text area, to the end of its visual line, End.
     Bottom,
     /// Return a selection event for the focused enabled choice, or activate
     /// the focused row once it has been drawn. In a text entry, the screen's
     /// Enter, only on a screen marked OK (MUI-052): the selection of its
     /// first choice when that choice is enabled and not an action, else
     /// nothing, never a later choice; see [`DocumentController::handle`].
+    /// In a text area (MUI-059), a line break, as
+    /// `Edit(TextEdit::Insert("\n"))` (TA-22).
     Activate,
     /// Move focus to the next zone: the next tree, table or tiles, then each
     /// enabled text entry, then the choices. Without any of them, the same
@@ -63,7 +73,9 @@ pub enum DocumentKey {
     Cancel,
     /// The user interrupted the program, for example with Ctrl+C.
     Interrupt,
-    /// An edit of the focused text entry (MUI-048); nothing elsewhere.
+    /// An edit of the focused text entry (MUI-048) or text area (MUI-059);
+    /// nothing elsewhere. The edits of MUI-059's stage 2
+    /// ([`TextEdit::is_stage_two`]) give nothing (TA-60).
     Edit(TextEdit),
     /// A shortcut the document may bind (MUI-061 IA-10, MUI-068 MK-02), as
     /// `DocumentController::decode_key` gives it: it gives what the
@@ -268,6 +280,19 @@ pub struct DocumentController {
     /// page to it, rather than to the entry's caret, until the next key
     /// (KG-08a).
     reveal_first: bool,
+    /// The text areas of the revision followed, by ID (MUI-059): the
+    /// entries that take line breaks and the keys of TA-21.
+    areas: Vec<String>,
+    /// Each text area's scroll position, by widget ID, as the last frame
+    /// drew it (TA-62): renderer state, never sent.
+    area_scrolls: Vec<(String, usize)>,
+    /// The focused text area's caret moves as the last frame drew them
+    /// (TA-21), with its widget ID and the revision drawn: Up, Down, Page
+    /// Up, Page Down, Home and End act only on them.
+    area_moves: Option<(String, Option<u64>, Moves)>,
+    /// The column Up and Down keep while they are pressed one after the
+    /// other, so that the caret comes back to it past a shorter row.
+    goal: Option<usize>,
 }
 
 /// The zone that last had the focus in a region (MUI-070 LR-19): a tree,
@@ -400,8 +425,8 @@ fn checked_command(
     }
 }
 
-/// The IDs of the enabled text entries of `document`, body then footer, in
-/// document order (MUI-048).
+/// The IDs of the enabled text entries and text areas of `document`, body
+/// then footer, in document order (MUI-048, MUI-059).
 fn enabled_entries(document: &Document) -> Vec<String> {
     document
         .entries()
@@ -410,10 +435,39 @@ fn enabled_entries(document: &Document) -> Vec<String> {
         .filter_map(|entry| match entry.widget {
             Widget::TextEntry {
                 id, enabled: true, ..
+            }
+            | Widget::TextArea {
+                id, enabled: true, ..
             } => Some(id.clone()),
             _ => None,
         })
         .collect()
+}
+
+/// The IDs of the text areas of `document` (MUI-059), in the body only.
+fn area_ids(document: &Document) -> Vec<String> {
+    document
+        .entries()
+        .into_iter()
+        .filter_map(|entry| match entry.widget {
+            Widget::TextArea { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `key` is one of a text area's caret moves computed from the
+/// frame drawn (MUI-059 TA-21), sent as `Caret(To(n))`.
+fn computed_move(key: &DocumentKey) -> bool {
+    matches!(
+        key,
+        DocumentKey::Previous
+            | DocumentKey::Next
+            | DocumentKey::PageUp
+            | DocumentKey::PageDown
+            | DocumentKey::Top
+            | DocumentKey::Bottom
+    )
 }
 
 impl DocumentController {
@@ -500,6 +554,10 @@ impl DocumentController {
             linux_console: false,
             shown_first: None,
             reveal_first: false,
+            areas: area_ids(document),
+            area_scrolls: Vec::new(),
+            area_moves: None,
+            goal: None,
         }
     }
 
@@ -598,9 +656,16 @@ impl DocumentController {
         Some((zone.widget(), zone.item()?))
     }
 
-    /// The widget ID of the focused text entry (MUI-048).
+    /// The widget ID of the focused text entry (MUI-048) or text area
+    /// (MUI-059).
     pub fn focused_entry(&self) -> Option<&str> {
         self.entries.get(self.entry_zone()?).map(String::as_str)
+    }
+
+    /// The widget ID of the focused text area (MUI-059).
+    pub fn focused_area(&self) -> Option<&str> {
+        self.focused_entry()
+            .filter(|id| self.areas.iter().any(|area| area == id))
     }
 
     /// Follow a new revision of the same screen (MUI-027): focus by ID or
@@ -667,6 +732,7 @@ impl DocumentController {
             .map(|choice| choice.id.clone())
             .or_else(|| self.kept_choice.take());
         let before = std::mem::replace(&mut self.entries, enabled_entries(document));
+        self.areas = area_ids(document);
         let lists = self.lists.len();
         let entry = match self.zone.and_then(|zone| zone.checked_sub(lists)) {
             Some(index) => before.get(index).cloned(),
@@ -956,6 +1022,8 @@ impl DocumentController {
             offsets: (!self.offsets.is_empty()).then_some(self.offsets.as_slice()),
             shown: viewing.or(empty),
             reveal_first_choice: self.reveal_first,
+            area_scrolls: &self.area_scrolls,
+            goal: self.goal,
         };
         let rendered = render_document_paged_hints(
             frame,
@@ -1007,6 +1075,17 @@ impl DocumentController {
                     .first()
                     .filter(|first| first.enabled && drawn.first_choice_shown)
                     .map(|first| first.id.clone());
+                // Each text area's scroll position, and the focused one's
+                // caret moves, as this frame laid them out (TA-21, TA-62).
+                self.area_scrolls = drawn
+                    .areas
+                    .iter()
+                    .map(|area| (area.widget.clone(), area.scroll))
+                    .collect();
+                self.area_moves = drawn.areas.iter().find_map(|area| {
+                    let moves = area.moves.clone()?;
+                    Some((area.widget.clone(), document.revision(), moves))
+                });
                 Ok(page)
             }
             Err(error) => {
@@ -1014,6 +1093,7 @@ impl DocumentController {
                 self.drawn = false;
                 self.drawn_item = None;
                 self.shown_first = None;
+                self.area_moves = None;
                 if let Some(open) = &mut self.menu {
                     open.drawn = None;
                 }
@@ -1174,6 +1254,15 @@ impl DocumentController {
     /// the menu open only with the same row and entries (CM-13); a key that
     /// arrives with the revision that closes it gives nothing, and the
     /// next frame says why ([`Labels::menu_closed`]).
+    ///
+    /// A text area (MUI-059): Enter there is a line break, an edit, never
+    /// held. Up, Down, Page Up, Page Down, Home and End are computed from
+    /// the frame drawn as `Caret(To(n))` (TA-21), so while an edit is in
+    /// flight they are held as Enter is, and under MUI-048's rule a key
+    /// typed after a held move drops it: with a host slower than the
+    /// person, `x`, Down, `y` puts `y` on the line of `x`, and Down pressed
+    /// three times quickly behind an edit moves once. A host that answers
+    /// each edit with a new revision at once never shows this.
     pub fn handle(
         &mut self,
         document: &Document,
@@ -1188,6 +1277,13 @@ impl DocumentController {
             // Meant for the menu, which this revision closed (CM-13).
             return Ok(Outcome::Continue);
         }
+        // In a text area, Enter inserts a line break (MUI-059 TA-22): an
+        // edit, never held.
+        let in_area = self.focused_area().is_some();
+        let key = match key {
+            DocumentKey::Activate if in_area => DocumentKey::Edit(TextEdit::Insert("\n".into())),
+            key => key,
+        };
         if self.edits_in_flight == 0 {
             // Held, then not released before this key: the person has gone
             // on, so it is dropped rather than acted on late.
@@ -1198,9 +1294,20 @@ impl DocumentController {
                 | DocumentKey::Back
                 | DocumentKey::Shortcut(_)
                 | DocumentKey::Standard(_)
-        ) {
+        ) || (in_area && computed_move(&key))
+        {
+            // A text area's Up, Down, Page Up, Page Down, Home and End are
+            // `Caret(To(n))`, computed from the frame drawn and bound to
+            // its revision: held as Enter is (TA-21).
             self.held = Some(key);
             return Ok(Outcome::Continue);
+        }
+        // Up and Down keep their column only one after the other.
+        if !matches!(
+            key,
+            DocumentKey::Previous | DocumentKey::Next | DocumentKey::PageUp | DocumentKey::PageDown
+        ) {
+            self.goal = None;
         }
         let focus = (self.zone, self.navigation.focused(), self.viewing.clone());
         let item = self
@@ -1668,6 +1775,9 @@ impl DocumentController {
         index: usize,
         key: DocumentKey,
     ) -> Result<Outcome, StaleScreen> {
+        if self.areas.contains(&self.entries[index]) {
+            return self.area_key(document, index, key);
+        }
         let edit = match key {
             DocumentKey::Edit(edit) => edit,
             DocumentKey::Left => TextEdit::Caret(CaretMove::Left),
@@ -1710,6 +1820,103 @@ impl DocumentController {
             Ok(()) => Outcome::Entry(intent),
             Err(_) => Outcome::Continue,
         })
+    }
+
+    /// A key while the text area `index` has the focus (MUI-059 TA-51):
+    /// edits and caret moves by cluster as in a text entry, Enter a line
+    /// break (TA-22); Up, Down, Page Up, Page Down, and Home and End, which
+    /// go to the ends of the visual line, give `Caret(To(n))` computed
+    /// from the layout of the frame drawn, only once a frame of the
+    /// revision followed has drawn the area focused, and nothing when the
+    /// caret would not move (TA-21). The edits of stage 2 give nothing
+    /// (TA-60).
+    fn area_key(
+        &mut self,
+        document: &Document,
+        index: usize,
+        key: DocumentKey,
+    ) -> Result<Outcome, StaleScreen> {
+        let widget = self.entries[index].clone();
+        let edit = match key {
+            DocumentKey::Edit(edit) if edit.is_stage_two() => return Ok(Outcome::Continue),
+            DocumentKey::Edit(edit) => edit,
+            DocumentKey::Left => TextEdit::Caret(CaretMove::Left),
+            DocumentKey::Right => TextEdit::Caret(CaretMove::Right),
+            DocumentKey::Activate => TextEdit::Insert("\n".into()),
+            DocumentKey::Cancel => return Ok(Outcome::Cancel),
+            DocumentKey::Interrupt => return Ok(Outcome::Interrupt),
+            DocumentKey::LineUp => return Ok(self.scroll_key(true)),
+            DocumentKey::LineDown => return Ok(self.scroll_key(false)),
+            ref key if computed_move(key) => {
+                let drawn = self.drawn;
+                let Some((_, _, moves)) = self.area_moves.as_ref().filter(|(id, revision, _)| {
+                    drawn && *id == widget && *revision == document.revision()
+                }) else {
+                    return Ok(Outcome::Continue);
+                };
+                let (target, goal) = match key {
+                    DocumentKey::Previous => (moves.up, Some(moves.goal)),
+                    DocumentKey::Next => (moves.down, Some(moves.goal)),
+                    DocumentKey::PageUp => (moves.page_up, Some(moves.goal)),
+                    DocumentKey::PageDown => (moves.page_down, Some(moves.goal)),
+                    DocumentKey::Top => (moves.home, None),
+                    _ => (moves.end, None),
+                };
+                if goal.is_some() {
+                    self.goal = goal;
+                }
+                let Some(target) = target else {
+                    return Ok(Outcome::Continue);
+                };
+                TextEdit::Caret(CaretMove::To(target))
+            }
+            _ => return Ok(Outcome::Continue),
+        };
+        let intent = EntryIntent {
+            screen_id: self.screen.id.clone(),
+            revision: document.revision(),
+            widget,
+            edit,
+        };
+        Ok(match document.check_entry_intent(&intent) {
+            Ok(()) => Outcome::Entry(intent),
+            Err(_) => Outcome::Continue,
+        })
+    }
+
+    /// The keys a paste gives the focused field (MUI-059 TA-30, TA-13;
+    /// MUI-048), in order, to be handed to [`Self::handle`] one by one, as
+    /// for the terminal's bracketed paste (`Event::Paste`, once the host
+    /// has enabled it with crossterm's `EnableBracketedPaste`): into a
+    /// text area, CR LF, CR, NEL, U+2028 and U+2029 turned into LF, every
+    /// other control removed, cut at grapheme-cluster boundaries into
+    /// inserts of at most [`manyui_core::MAX_AREA_INSERT_BYTES`] (TA-11,
+    /// TA-13); into a text entry, one insert, its line breaks turned into
+    /// spaces and its other controls removed, or nothing when it is longer
+    /// than [`manyui_core::MAX_INSERT_BYTES`], since a paste is never cut
+    /// there (MUI-048). Nothing elsewhere, nor while a row menu is open.
+    ///
+    /// Without bracketed paste, a terminal types a paste as keys, and each
+    /// line break in it arrives as Enter: harmless in a text area, where
+    /// Enter is a line break, but in a text entry on a screen marked OK
+    /// (MUI-052) it answers the screen. A host that edits text should
+    /// enable bracketed paste.
+    pub fn decode_paste(&self, text: &str) -> Vec<DocumentKey> {
+        if self.menu.is_some() || self.focused_entry().is_none() {
+            return Vec::new();
+        }
+        let insert = |text: String| DocumentKey::Edit(TextEdit::Insert(text));
+        if self.focused_area().is_some() {
+            crate::area::paste_inserts(text, manyui_core::MAX_AREA_INSERT_BYTES)
+                .into_iter()
+                .map(insert)
+                .collect()
+        } else {
+            crate::area::paste_into_entry(text)
+                .into_iter()
+                .map(insert)
+                .collect()
+        }
     }
 
     /// Enter in a text entry (MUI-052, amended by the owner on 2026-12-31):
@@ -2110,7 +2317,24 @@ impl DocumentController {
     /// visual order (MUI-057); Backspace and Delete give their edit, and Left, Right,
     /// Home and End move the caret. Enter, Escape, Ctrl+C, Tab and
     /// Shift+Tab, and every other key, are as [`decode_key`]. Otherwise this
-    /// is [`decode_key`]. Pasting with Ctrl+V is not decoded in this stage.
+    /// is [`decode_key`]. Pasting with Ctrl+V is not decoded in this stage;
+    /// a terminal's bracketed paste is [`Self::decode_paste`]'s.
+    ///
+    /// While a text area has the focus (MUI-059), as in a text entry, but
+    /// Enter, repeated too, inserts a line break (TA-22), and so does
+    /// Ctrl+J without the kitty protocol ([`KeyInput::Legacy`],
+    /// [`KeyInput::LegacyScreen`], [`KeyInput::LegacyXterm`]), since it is
+    /// the line feed a terminal sends for Ctrl+Enter. Ctrl+Enter reported
+    /// with Ctrl, and Ctrl+J under [`KeyInput::Kitty`], a real Ctrl+J, give
+    /// nothing, so that neither changes meaning when Ctrl+Enter becomes
+    /// OK or an action's key (TA-23, TA-60); Up, Down, Page Up and Page Down
+    /// stay [`DocumentKey::Previous`], [`DocumentKey::Next`],
+    /// [`DocumentKey::PageUp`] and [`DocumentKey::PageDown`], and Home and
+    /// End are [`DocumentKey::Top`] and [`DocumentKey::Bottom`], which
+    /// [`Self::handle`] turns into `Caret(To(n))` from the frame drawn
+    /// (TA-21); Ctrl+Home and Ctrl+End give the caret moves `Home` and
+    /// `End`. Shift with a caret key, Ctrl+A, Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z
+    /// and Ctrl+X give nothing until MUI-059's stage 2 (TA-60).
     ///
     /// Shortcuts (MUI-068 MK-13): Ctrl+C is [`DocumentKey::Interrupt`],
     /// checked first, whatever the screen declares (SC-07). Then a key
@@ -2172,6 +2396,41 @@ impl DocumentController {
             return decode_key(event);
         }
         let modifiers = event.modifiers;
+        // In a text area (MUI-059): Enter, repeated too, a line break
+        // (TA-22); without the kitty protocol, Ctrl+J too, the line feed a
+        // terminal sends for Ctrl+Enter. Ctrl+Enter reported as such, and
+        // Ctrl+J under the kitty protocol, give nothing, so that neither
+        // changes meaning when Ctrl+Enter becomes OK or an action's key
+        // (TA-23, MK-07c, TA-60). Home and End the ends of the visual
+        // line, Ctrl+Home and Ctrl+End those of the value (TA-21). Shift
+        // with a caret key, Ctrl+A, Ctrl+Z, Ctrl+Y and Ctrl+X give nothing,
+        // reserved for stage 2 (TA-60).
+        if self.focused_area().is_some() {
+            let plain = modifiers.is_empty();
+            let ctrl = modifiers == KeyModifiers::CONTROL;
+            let legacy = matches!(
+                self.key_input,
+                KeyInput::Legacy | KeyInput::LegacyScreen | KeyInput::LegacyXterm
+            );
+            match event.code {
+                KeyCode::Enter if plain => {
+                    return Some(DocumentKey::Edit(TextEdit::Insert("\n".into())));
+                }
+                KeyCode::Enter => return None,
+                KeyCode::Char('j') if ctrl && legacy => {
+                    return Some(DocumentKey::Edit(TextEdit::Insert("\n".into())));
+                }
+                KeyCode::Home if plain => return Some(DocumentKey::Top),
+                KeyCode::End if plain => return Some(DocumentKey::Bottom),
+                KeyCode::Home if ctrl => {
+                    return Some(DocumentKey::Edit(TextEdit::Caret(CaretMove::Home)))
+                }
+                KeyCode::End if ctrl => {
+                    return Some(DocumentKey::Edit(TextEdit::Caret(CaretMove::End)))
+                }
+                _ => {}
+            }
+        }
         let edit = match event.code {
             // A character with a modifier other than Shift inserts nothing.
             // Linux consoles send AltGr characters (French `@ # |`)
@@ -3806,3 +4065,6 @@ mod follow_tests;
 
 #[cfg(test)]
 mod need_tests;
+
+#[cfg(test)]
+mod area_tests;

@@ -1,7 +1,10 @@
 //! A small ordered widget tree, independent of presentation and execution.
 
-use alloc::{borrow::ToOwned, collections::BTreeSet, format, string::String, vec, vec::Vec};
+use alloc::{
+    borrow::ToOwned, collections::BTreeSet, format, string::String, sync::Arc, vec, vec::Vec,
+};
 
+use crate::area::{check_area, AreaProblem, TextMark};
 use crate::collections::{
     check_focused, check_table, check_tiles, check_tree, CollectionProblem, Column, Shading, Sort,
     TableRow, Tile, TreeRow, Window, ITEM_ID_BYTES,
@@ -462,6 +465,50 @@ pub enum Widget {
         /// description.
         error: Option<String>,
     },
+    /// A public multiline plain-text field (MUI-059, stage 1): a text
+    /// entry with line breaks. The host owns the value: renderers draw it
+    /// from the document only, never echo a key, and give what is typed as
+    /// relative edits ([`crate::EntryIntent`] naming the area), which the
+    /// host applies, for example with [`crate::TextEdit::apply_area`],
+    /// before it sends the new value and caret. Never a secret: use
+    /// [`Widget::SecretEntry`]. Only in the body: never in the footer, never
+    /// in a [`crate::PrivateView`] (TA-04); never a choice. Text renderers
+    /// draw the label, the value's lines indented under it, then `error` as
+    /// a warning (TA-50).
+    ///
+    /// Stage 1 has no selection and draws no marks: `anchor` must equal
+    /// `caret` ([`AreaProblem::Selection`]), and every renderer refuses an
+    /// area whose `marks` is not empty (TA-59).
+    TextArea {
+        id: String,
+        /// The accessible name, such as "Message": not empty, at most
+        /// [`crate::MAX_ENTRY_TEXT_BYTES`].
+        label: String,
+        /// The host's public value, shared so that a revision does not copy
+        /// it (TA-56): at most `max_length` scalar values, `max_lines`
+        /// logical lines and [`crate::MAX_AREA_BYTES`] bytes. LF is its only
+        /// line break (TA-10); any other character is accepted, other
+        /// controls drawn escaped.
+        value: Arc<str>,
+        /// The caret, in scalar values, on a grapheme-cluster boundary of
+        /// `value` ([`crate::entry_boundaries`]).
+        caret: u32,
+        /// The selection's other end (TA-24): equal to `caret`, since stage
+        /// 1 has no selection.
+        anchor: u32,
+        /// From 1 to [`crate::MAX_AREA_LENGTH`] scalar values.
+        max_length: u32,
+        /// From 1 to [`crate::MAX_AREA_LINES`] logical lines.
+        max_lines: u32,
+        enabled: bool,
+        /// The host's message for this field; shown with it and given as
+        /// its description.
+        error: Option<String>,
+        /// Host-supplied marks, such as spelling (TA-40): sorted, not
+        /// overlapping, at most [`crate::MAX_MARKS`]. Checked by the core;
+        /// refused by every renderer while not empty, until stage 2.
+        marks: Vec<TextMark>,
+    },
 }
 
 /// Which entry of a secret typed twice a [`Widget::SecretEntry`] is.
@@ -757,6 +804,7 @@ impl Widget {
             | Self::Drawing { id, .. }
             | Self::Instrument { id, .. }
             | Self::TextEntry { id, .. }
+            | Self::TextArea { id, .. }
             | Self::Slot { id } => id,
             Self::Choice(choice) => &choice.id,
         }
@@ -835,6 +883,13 @@ pub enum DocumentError {
     /// The footer holds a text entry beside another entry, text or secret
     /// (MUI-048). Secret entries without a text entry are not limited.
     EntriesInFooter,
+    /// A text area is invalid (MUI-059).
+    InvalidArea {
+        widget: String,
+        problem: AreaProblem,
+    },
+    /// A text area cannot be in the footer (MUI-059 TA-04).
+    AreaInFooter,
     /// A document's language is not a BCP 47 tag by syntax
     /// ([`Document::with_lang`], MUI-057).
     InvalidLang,
@@ -1010,6 +1065,12 @@ impl core::fmt::Debug for DocumentError {
                 .field("problem", problem)
                 .finish(),
             Self::EntriesInFooter => f.write_str("EntriesInFooter"),
+            Self::InvalidArea { widget, problem } => f
+                .debug_struct("InvalidArea")
+                .field("widget", &ShortId(widget))
+                .field("problem", problem)
+                .finish(),
+            Self::AreaInFooter => f.write_str("AreaInFooter"),
             Self::InvalidLang => f.write_str("InvalidLang"),
             Self::LiteralWidget { widget } => f
                 .debug_struct("LiteralWidget")
@@ -2230,6 +2291,7 @@ impl Document {
                 Widget::Untrusted { .. } => return Err(DocumentError::UntrustedInFooter),
                 Widget::Drawing { .. } => return Err(DocumentError::DrawingInFooter),
                 Widget::Instrument { .. } => return Err(DocumentError::InstrumentInFooter),
+                Widget::TextArea { .. } => return Err(DocumentError::AreaInFooter),
                 Widget::Group { children, .. } => pending.extend(children.iter()),
                 _ => {}
             }
@@ -2323,6 +2385,13 @@ impl Document {
             .any(|entry| matches!(entry.widget, Widget::TextEntry { .. }))
     }
 
+    /// Whether the body holds a [`Widget::TextArea`] (MUI-059).
+    pub fn has_text_area(&self) -> bool {
+        self.entries()
+            .iter()
+            .any(|entry| matches!(entry.widget, Widget::TextArea { .. }))
+    }
+
     /// Whether the body holds a [`Widget::Instrument`] (MUI-056).
     pub fn has_instrument(&self) -> bool {
         self.entries()
@@ -2374,6 +2443,7 @@ impl Document {
                     | Widget::Drawing { .. }
                     | Widget::Instrument { .. }
                     | Widget::TextEntry { .. }
+                    | Widget::TextArea { .. }
                     | Widget::Slot { .. } => None,
                 })
                 .collect(),
@@ -2568,6 +2638,31 @@ fn validate_ids<'a>(roots: impl Iterator<Item = &'a Widget>) -> Result<(), Docum
                     problem,
                 },
             )?,
+            Widget::TextArea {
+                id,
+                label,
+                value,
+                caret,
+                anchor,
+                max_length,
+                max_lines,
+                error,
+                marks,
+                ..
+            } => check_area(
+                label,
+                value,
+                *caret,
+                *anchor,
+                *max_length,
+                *max_lines,
+                error.as_deref(),
+                marks,
+            )
+            .map_err(|problem| DocumentError::InvalidArea {
+                widget: id.clone(),
+                problem,
+            })?,
             _ => {}
         }
     }

@@ -91,7 +91,8 @@ pub enum DocumentRenderError {
     /// A widget this renderer does not draw; nothing is written, never a
     /// partial view (MUI-010). Line mode draws every widget today: tiles are
     /// replaced by their fallback line, and their equivalent lists the
-    /// items.
+    /// items. A text area that holds marks is refused until MUI-059's
+    /// stage 2 draws them (TA-59).
     UnsupportedWidget,
 }
 
@@ -875,6 +876,33 @@ fn lay_out<'v>(
             } => {
                 let body = manyui_core::text_entry_text(labels.separator, label, value);
                 paragraph(&indent, "", &body, literal, footer, &mut lines)?;
+                if let Some(error) = error {
+                    let prefix = warning(&printer)?;
+                    paragraph(&indent, &prefix, error, literal, footer, &mut lines)?
+                }
+            }
+            // The label, then the value's lines indented under it, each
+            // as a line of paragraph text, then the error as a warning
+            // (MUI-059 TA-50). Line mode cannot edit and prints the whole
+            // value. Marks are not drawn before stage 2: an area that holds
+            // one is refused, never printed without them (TA-59).
+            Widget::TextArea {
+                label,
+                value,
+                error,
+                marks,
+                ..
+            } => {
+                if !marks.is_empty() {
+                    return Err(DocumentRenderError::UnsupportedWidget.into());
+                }
+                push(
+                    format!("{indent}{}{}", text(label)?, bidi::trim_end(&separator)),
+                    false,
+                    &mut lines,
+                );
+                let inner = format!("{indent}  ");
+                paragraph(&inner, "", value, literal, footer, &mut lines)?;
                 if let Some(error) = error {
                     let prefix = warning(&printer)?;
                     paragraph(&indent, &prefix, error, literal, footer, &mut lines)?
@@ -2942,6 +2970,81 @@ mod entry_tests {
         assert_eq!(
             render_document_with_labels(&with_error, &labels).unwrap(),
             expected
+        );
+    }
+
+    fn area(value: &str, error: Option<&str>) -> Widget {
+        Widget::TextArea {
+            id: "body".into(),
+            label: "Message".into(),
+            value: value.into(),
+            caret: 0,
+            anchor: 0,
+            max_length: 10_000,
+            max_lines: 1000,
+            enabled: true,
+            error: error.map(str::to_owned),
+            marks: Vec::new(),
+        }
+    }
+
+    /// MUI-059 TA-50: the label, then every line of the value indented
+    /// under it, then the error as a warning. The whole value, however
+    /// long: line mode has no height (TA-61).
+    #[test]
+    fn a_text_area_prints_its_label_then_every_line_of_its_value() {
+        let labels = Labels::english();
+        let value = "Hello,\n\nThanks for the logs.\n\u{7}bell";
+        let printed =
+            render_document_with_labels(&screen(vec![area(value, Some("Too long"))]), &labels)
+                .unwrap();
+        assert_eq!(
+            printed,
+            "Name\nMessage:\n  Hello,\n  \n  Thanks for the logs.\n  <U+0007>bell\nWarning: Too long\n"
+        );
+        let long: String = (0..500).map(|line| format!("line {line}\n")).collect();
+        let printed = render_document(&screen(vec![area(&long, None)])).unwrap();
+        assert_eq!(printed.lines().count(), 2 + 501, "{printed}");
+        assert!(printed.contains("\n  line 499\n"));
+    }
+
+    /// A value line that reads like a numbered choice is refused, or
+    /// hidden where the host asks, as a paragraph's line is.
+    #[test]
+    fn a_text_area_line_never_reads_as_a_choice() {
+        let document = screen(vec![
+            area("1) Erase", None),
+            Widget::Choice(manyui_core::Choice {
+                id: "send".into(),
+                label: "Send".into(),
+                enabled: true,
+            }),
+        ]);
+        let options = LineOptions {
+            numbered: true,
+            ..LineOptions::default()
+        };
+        assert!(matches!(
+            render_document_lines(&document, &Labels::english(), &options),
+            Err(DocumentRenderError::AmbiguousChoice)
+        ));
+    }
+
+    /// TA-59: an area that holds marks is refused until stage 2 draws them.
+    #[test]
+    fn a_text_area_with_marks_is_refused() {
+        let mut marked = area("Helo", None);
+        if let Widget::TextArea { marks, .. } = &mut marked {
+            marks.push(manyui_core::TextMark {
+                start: 0,
+                end: 4,
+                kind: manyui_core::MarkKind::Spelling,
+                note: None,
+            });
+        }
+        assert_eq!(
+            render_document(&screen(vec![marked])),
+            Err(DocumentRenderError::UnsupportedWidget)
         );
     }
 }

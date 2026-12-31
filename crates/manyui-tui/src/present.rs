@@ -414,10 +414,41 @@ impl<'d> Shown<'d> {
     }
 
     /// [`Shown::field`], and where byte `mark` of `text` is drawn in it.
-    fn field_marked<'t>(&self, text: &'t str, literal: bool, mark: usize) -> (Cow<'t, str>, usize) {
+    pub(crate) fn field_marked<'t>(
+        &self,
+        text: &'t str,
+        literal: bool,
+        mark: usize,
+    ) -> (Cow<'t, str>, usize) {
         match self.field_of(literal) {
             Some(field) => bidi::prepare_marked(text, field, mark),
             None => (Cow::Borrowed(text), mark),
+        }
+    }
+
+    /// The direction of `line`, one logical line of a field, as
+    /// [`Shown::field`] would draw it whole: by its first strong character,
+    /// else the screen's (UAX #9 P2, P3); `None` in a private view, which
+    /// is drawn as given.
+    pub(crate) fn line_direction(&self, line: &str, literal: bool) -> Option<Direction> {
+        self.field_of(literal)
+            .map(|field| bidi::field_direction(line, field))
+    }
+
+    /// [`Shown::field_marked`] for a part of a logical line, one row of a
+    /// wrapped text area, drawn in that line's `direction`
+    /// ([`Shown::line_direction`]) rather than by its own first strong
+    /// character.
+    pub(crate) fn field_marked_in<'t>(
+        &self,
+        text: &'t str,
+        literal: bool,
+        direction: Option<Direction>,
+        mark: usize,
+    ) -> (Cow<'t, str>, usize) {
+        match (self.field_of(literal), direction) {
+            (Some(field), Some(direction)) => bidi::prepare_marked_in(text, field, direction, mark),
+            _ => self.field_marked(text, literal, mark),
         }
     }
 
@@ -548,6 +579,19 @@ pub(crate) enum RowKind<'a> {
     Entry {
         caret: usize,
     },
+    /// A text area's rows (MUI-059): laid out, given a height and scrolled
+    /// by a paged view ([`crate::area::area_lines`]). Its text is empty:
+    /// its label and error are rows of their own (TA-61). `focused` when
+    /// it has the focus, enabled.
+    Area {
+        widget: &'a str,
+        value: &'a str,
+        caret: u32,
+        max_lines: u32,
+        literal: bool,
+        focused: bool,
+        depth: usize,
+    },
     /// The title of a layout region (MUI-070): its group's label, drawn as
     /// a group's heading; the region that holds the focus is marked by its
     /// title between brackets, in reverse video, never by colour alone and
@@ -578,8 +622,9 @@ pub enum Focus<'a> {
         widget: &'a str,
         item: &'a str,
     },
-    /// An enabled text entry, by widget ID (MUI-048): its caret is drawn in
-    /// reverse video, and a paged view places the terminal's cursor there.
+    /// An enabled text entry, by widget ID (MUI-048), or an enabled text
+    /// area (MUI-059): its caret is drawn in reverse video, and a paged view
+    /// places the terminal's cursor there.
     Entry(&'a str),
 }
 
@@ -617,6 +662,7 @@ impl Row<'_> {
             | RowKind::Choice { enabled: true }
             | RowKind::Matrix { .. }
             | RowKind::Entry { .. }
+            | RowKind::Area { .. }
             | RowKind::Region { focused: false } => Style::default(),
             RowKind::Region { focused: true } => Style::default().add_modifier(Modifier::REVERSED),
             RowKind::Warning => presentation.theme.warning,
@@ -1000,6 +1046,66 @@ pub(crate) fn shown_rows_in<'a>(
             (false, true) => |text| UnicodeWidthStr::width(console_safe(text).as_str()),
             (false, false) => UnicodeWidthStr::width,
         };
+        // A text area (MUI-059 TA-50): its label, then its rows, laid out
+        // by the paged view, indented under it, then its error exactly as
+        // a warning. Marks are not drawn before stage 2: an area that holds
+        // one refuses the frame, never drawn without them (TA-59).
+        if let Widget::TextArea {
+            id,
+            label,
+            value,
+            caret,
+            max_lines,
+            enabled,
+            error,
+            marks,
+            ..
+        } = entry.widget
+        {
+            if !marks.is_empty() {
+                return Err(RenderError::UnsupportedWidget);
+            }
+            let focused = matches!(focus, Some(Focus::Entry(widget)) if widget == id && *enabled);
+            result.push(Row {
+                text: shown.console(&format!(
+                    "{indent}{}{}",
+                    field(label),
+                    bidi::trim_end(labels.separator)
+                )),
+                choice: None,
+                item: None,
+                kind: RowKind::Normal,
+            });
+            result.push(Row {
+                text: String::new(),
+                choice: None,
+                item: None,
+                kind: RowKind::Area {
+                    widget: id,
+                    value,
+                    caret: *caret,
+                    max_lines: *max_lines,
+                    literal,
+                    focused,
+                    depth: entry.depth,
+                },
+            });
+            if let Some(error) = error {
+                let error = field(error);
+                let text = if labels.warning.is_empty() {
+                    format!("{indent}{error}")
+                } else {
+                    format!("{indent}{}{}{error}", labels.warning, labels.separator)
+                };
+                result.push(Row {
+                    text: shown.console(&text),
+                    choice: None,
+                    item: None,
+                    kind: RowKind::Warning,
+                });
+            }
+            continue;
+        }
         // A text entry (MUI-048): exactly as a text holding
         // `{label}{separator}{value}`, then its error exactly as a warning.
         // When focused, the row also knows where its caret is drawn.
@@ -1306,7 +1412,9 @@ pub(crate) fn shown_rows_in<'a>(
                 Widget::Tree { .. } | Widget::Table { .. } => unreachable!("handled above"),
                 Widget::Tiles { .. } => unreachable!("handled above"),
                 Widget::Untrusted { .. } => unreachable!("handled above"),
-                Widget::TextEntry { .. } => unreachable!("handled above"),
+                Widget::TextEntry { .. } | Widget::TextArea { .. } => {
+                    unreachable!("handled above")
+                }
                 // Console widgets (MUI-046), as in line mode. A critical
                 // status is drawn like a warning; its tone is in the text.
                 // Each piece is shown as a field, then the shared text is

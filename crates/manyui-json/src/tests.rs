@@ -1374,6 +1374,313 @@ mod entry {
     }
 }
 
+mod area {
+    use super::*;
+    use manyui_core::{
+        CaretMove, EntryIntent, MarkKind, TextEdit, TextMark, MAX_AREA_BYTES, MAX_AREA_LENGTH,
+        MAX_AREA_LINES,
+    };
+
+    fn area(value: &str, caret: u32, marks: Vec<TextMark>) -> Widget {
+        Widget::TextArea {
+            id: "body".into(),
+            label: "Message".into(),
+            value: value.into(),
+            caret,
+            anchor: caret,
+            max_length: 1000,
+            max_lines: 20,
+            enabled: true,
+            error: None,
+            marks,
+        }
+    }
+
+    fn base() -> Value {
+        json!({"type": "text_area", "id": "body", "label": "Message", "value": "Hi\nthere",
+               "caret": 2, "max_length": 1000, "max_lines": 20, "enabled": true})
+    }
+
+    fn schema_errors(value: &Value) -> Vec<String> {
+        validator()
+            .iter_errors(value)
+            .map(|error| error.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_text_area_round_trips_and_matches_the_schema() {
+        let marks = vec![
+            TextMark {
+                start: 0,
+                end: 2,
+                kind: MarkKind::Spelling,
+                note: Some("Unknown word".into()),
+            },
+            TextMark {
+                start: 3,
+                end: 8,
+                kind: MarkKind::Grammar,
+                note: None,
+            },
+            TextMark {
+                start: 8,
+                end: 9,
+                kind: MarkKind::Other,
+                note: None,
+            },
+        ];
+        let mut with_error = area("Hi\nthere!", 9, Vec::new());
+        if let Widget::TextArea { error, .. } = &mut with_error {
+            *error = Some("Too long".into());
+        }
+        for widget in [
+            area("", 0, Vec::new()),
+            area("Hi\n\nthere\n", 4, Vec::new()),
+            area("Hi\nthere!", 9, marks),
+            with_error,
+        ] {
+            let document = Document::new("reply".into(), "Reply".into(), widget)
+                .unwrap()
+                .with_revision(3);
+            let json = encode(&document).unwrap();
+            assert_eq!(decode(&json).unwrap(), document, "{json}");
+            let value: Value = serde_json::from_str(&json).unwrap();
+            let errors = schema_errors(&value);
+            assert!(errors.is_empty(), "{json}: {errors:#?}");
+        }
+    }
+
+    #[test]
+    fn the_wire_form_is_stable_without_anchor_or_empty_marks() {
+        let document = Document::new(
+            "reply".into(),
+            "Reply".into(),
+            area("Hi\nthere", 2, Vec::new()),
+        )
+        .unwrap();
+        let json = encode(&document).unwrap();
+        assert!(
+            json.contains(r#"{"type":"text_area","id":"body","label":"Message","value":"Hi\nthere","caret":2,"max_length":1000,"max_lines":20,"enabled":true}"#),
+            "{json}"
+        );
+        let mark = TextMark {
+            start: 3,
+            end: 8,
+            kind: MarkKind::Spelling,
+            note: Some("Unknown word".into()),
+        };
+        let marked = Document::new(
+            "reply".into(),
+            "Reply".into(),
+            area("Hi\nthere", 2, vec![mark]),
+        )
+        .unwrap();
+        let json = encode(&marked).unwrap();
+        assert!(
+            json.contains(r#""enabled":true,"marks":[{"start":3,"end":8,"kind":"spelling","note":"Unknown word"}]}"#),
+            "{json}"
+        );
+        // An anchor equal to the caret is read as absent, and not written.
+        let mut value = base();
+        value["anchor"] = json!(2);
+        let decoded = decode(&document_with(value).to_string()).unwrap();
+        assert!(!encode(&decoded).unwrap().contains("anchor"));
+    }
+
+    #[test]
+    fn invalid_areas_are_refused_with_their_code() {
+        for (field, value, code) in [
+            ("label", json!(""), "area.label"),
+            ("value", json!("a\rb"), "area.value"),
+            ("value", json!("a\r\nb"), "area.value"),
+            ("value", json!("a\u{85}b"), "area.value"),
+            ("value", json!("a\u{2028}b"), "area.value"),
+            ("value", json!("a\u{2029}b"), "area.value"),
+            ("value", json!("a\u{B}b"), "area.value"),
+            ("value", json!("a\u{C}b"), "area.value"),
+            ("max_length", json!(3), "area.too-long"),
+            ("max_length", json!(0), "area.max-length"),
+            ("max_length", json!(MAX_AREA_LENGTH + 1), "area.max-length"),
+            ("max_lines", json!(1), "area.too-many-lines"),
+            ("max_lines", json!(0), "area.max-lines"),
+            ("max_lines", json!(MAX_AREA_LINES + 1), "area.max-lines"),
+            ("caret", json!(9), "area.caret"),
+            ("anchor", json!(0), "area.selection"),
+            ("error", json!(""), "area.error"),
+            (
+                "marks",
+                json!([{"start": 2, "end": 1, "kind": "spelling"}]),
+                "area.mark",
+            ),
+            (
+                "marks",
+                json!([{"start": 0, "end": 1, "kind": "other", "note": ""}]),
+                "area.mark",
+            ),
+        ] {
+            let mut widget = base();
+            widget[field] = value;
+            if field == "value" {
+                widget["caret"] = json!(0);
+            }
+            let error = refused(&document_with(widget));
+            assert_eq!(error.code(), code, "{field}");
+            assert_eq!(error.widget_id(), Some("body"), "{field}");
+        }
+        for (field, value) in [
+            ("marks", json!([{"start": 0, "end": 1, "kind": "typo"}])),
+            ("marks", json!([{"start": 0, "end": 1}])),
+            ("rows", json!(3)),
+            ("max_lines", json!(null)),
+        ] {
+            let mut widget = base();
+            widget[field] = value;
+            assert_eq!(
+                refused(&document_with(widget)).code(),
+                "json.shape",
+                "{field}"
+            );
+        }
+        let footer = json!({"version": "manyui-document/1", "screen_id": "s", "title": "T",
+                            "root": {"type": "text", "id": "t", "text": "Reply"},
+                            "footer": [base()]});
+        assert_eq!(refused(&footer).code(), "area-in-footer");
+    }
+
+    /// TA-12 through JSON: the longest value decodes, one more is refused;
+    /// marks add three levels at most, within MAX_JSON_DEPTH.
+    #[test]
+    fn the_limits_and_the_depth_hold_through_json() {
+        let longest = "\u{1F600}".repeat(MAX_AREA_LENGTH as usize);
+        assert_eq!(longest.len(), MAX_AREA_BYTES);
+        let mut widget = base();
+        widget["value"] = json!(longest);
+        widget["caret"] = json!(0);
+        widget["max_length"] = json!(MAX_AREA_LENGTH);
+        assert!(decode(&document_with(widget.clone()).to_string()).is_ok());
+        widget["value"] = json!(format!("{longest}a"));
+        assert_eq!(refused(&document_with(widget)).code(), "area.too-long");
+        let lines = "\n".repeat(MAX_AREA_LINES as usize - 1);
+        let mut widget = base();
+        widget["value"] = json!(lines);
+        widget["caret"] = json!(0);
+        widget["max_lines"] = json!(MAX_AREA_LINES);
+        widget["max_length"] = json!(MAX_AREA_LENGTH);
+        assert!(decode(&document_with(widget.clone()).to_string()).is_ok());
+        widget["value"] = json!(format!("{lines}\n"));
+        assert_eq!(
+            refused(&document_with(widget)).code(),
+            "area.too-many-lines"
+        );
+        // An area with marks in the innermost of 32 groups.
+        let mut node = base();
+        node["marks"] = json!([{"start": 0, "end": 2, "kind": "spelling"}]);
+        for level in (1..=GROUP_DEPTH).rev() {
+            node = json!({"type": "group", "id": format!("g{level}"), "label": "", "children": [node]});
+        }
+        let deep = document_with(node);
+        assert!(decode(&deep.to_string()).is_ok());
+        assert!(check_depth(deep.to_string().as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn a_document_without_a_text_area_encodes_as_before() {
+        let document = Document::new(
+            "s".into(),
+            "T".into(),
+            Widget::Text {
+                id: "t".into(),
+                text: "x".into(),
+            },
+        )
+        .unwrap();
+        let json = encode(&document).unwrap();
+        assert_eq!(
+            json,
+            r#"{"version":"manyui-document/1","screen_id":"s","title":"T","root":{"type":"text","id":"t","text":"x"}}"#
+        );
+    }
+
+    fn event(revision: Option<u64>, edit: TextEdit) -> Event {
+        Event::Entry(EntryIntent {
+            screen_id: "reply".into(),
+            revision,
+            widget: "body".into(),
+            edit,
+        })
+    }
+
+    #[test]
+    fn area_edits_and_the_stage_two_edits_round_trip_and_match_the_schema() {
+        let schema: Value = serde_json::from_str(INTENT_SCHEMA).unwrap();
+        let validator = jsonschema::draft202012::new(&schema).unwrap();
+        for edit in [
+            TextEdit::Insert("Hi\nthere".into()),
+            TextEdit::Insert("x".repeat(65_536)),
+            TextEdit::Caret(CaretMove::To(MAX_AREA_LENGTH)),
+            TextEdit::Undo,
+            TextEdit::Redo,
+            TextEdit::Caret(CaretMove::ExtendLeft),
+            TextEdit::Caret(CaretMove::ExtendRight),
+            TextEdit::Caret(CaretMove::ExtendHome),
+            TextEdit::Caret(CaretMove::ExtendEnd),
+            TextEdit::Caret(CaretMove::ExtendTo(7)),
+            TextEdit::Caret(CaretMove::SelectAll),
+        ] {
+            let event = event(Some(5), edit);
+            let json = encode_event(&event).unwrap();
+            assert_eq!(decode_event(&json).unwrap(), event, "{json}");
+            let value: Value = serde_json::from_str(&json).unwrap();
+            let errors: Vec<String> = validator
+                .iter_errors(&value)
+                .map(|e| e.to_string())
+                .collect();
+            assert!(errors.is_empty(), "{json}: {errors:#?}");
+        }
+        let forms = [
+            (TextEdit::Undo, r#""edit":"undo""#),
+            (TextEdit::Redo, r#""edit":"redo""#),
+            (
+                TextEdit::Caret(CaretMove::ExtendLeft),
+                r#""edit":{"caret":"extend_left"}"#,
+            ),
+            (
+                TextEdit::Caret(CaretMove::SelectAll),
+                r#""edit":{"caret":"select_all"}"#,
+            ),
+            (
+                TextEdit::Caret(CaretMove::ExtendTo(3)),
+                r#""edit":{"caret":{"extend_to":3}}"#,
+            ),
+        ];
+        for (edit, form) in forms {
+            let json = encode_event(&event(Some(5), edit)).unwrap();
+            assert!(json.contains(form), "{json}");
+        }
+    }
+
+    #[test]
+    fn the_core_refuses_the_stage_two_edits_decoded() {
+        let document = Document::new("reply".into(), "Reply".into(), area("Hi", 0, Vec::new()))
+            .unwrap()
+            .with_revision(5);
+        let json = r#"{"type":"entry","version":"manyui-intent/1","screen_id":"reply","revision":5,"widget":"body","edit":"undo"}"#;
+        let Event::Entry(intent) = decode_event(json).unwrap() else {
+            panic!("an entry event");
+        };
+        assert_eq!(
+            document.check_entry_intent(&intent),
+            Err(manyui_core::IntentError::NotYetSupported)
+        );
+        let json = r#"{"type":"entry","version":"manyui-intent/1","screen_id":"reply","revision":5,"widget":"body","edit":{"insert":"a\nb"}}"#;
+        let Event::Entry(intent) = decode_event(json).unwrap() else {
+            panic!("an entry event");
+        };
+        assert_eq!(document.check_entry_intent(&intent), Ok(()));
+    }
+}
+
 mod unicode_text {
     use super::*;
 
@@ -3383,6 +3690,7 @@ mod depth {
         "untrusted",
         "drawing",
         "instrument",
+        "text_area",
     ];
 
     #[test]

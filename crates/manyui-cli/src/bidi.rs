@@ -262,18 +262,52 @@ pub fn prepare_marked(text: &str, field: Field, mark: usize) -> (Cow<'_, str>, u
     {
         return (Cow::Borrowed(text), mark);
     }
-    prepare_any(text, field, mark)
+    prepare_any(text, field, mark, None)
 }
 
-/// [`prepare_marked`] without its shortcut for printable ASCII.
-fn prepare_any(text: &str, field: Field, mark: usize) -> (Cow<'_, str>, usize) {
+/// [`prepare_marked`] for a part of a paragraph, such as one row of a
+/// wrapped text area (MUI-059), drawn in `direction`, the direction of the
+/// whole paragraph ([`field_direction`] of it), rather than by the part's
+/// own first strong character: every row of a paragraph then reads in the
+/// paragraph's order (UAX #9 P2, P3). `text` holds no line feed.
+pub fn prepare_marked_in(
+    text: &str,
+    field: Field,
+    direction: Direction,
+    mark: usize,
+) -> (Cow<'_, str>, usize) {
+    if text.is_empty() {
+        return (Cow::Borrowed(text), mark);
+    }
+    if field.base == Direction::Ltr
+        && direction == Direction::Ltr
+        && !field.literal
+        && text.bytes().all(|byte| (0x20..0x7f).contains(&byte))
+    {
+        return (Cow::Borrowed(text), mark);
+    }
+    prepare_any(text, field, mark, Some(direction))
+}
+
+/// [`prepare_marked`] without its shortcut for printable ASCII; with
+/// `forced`, one paragraph of that direction.
+fn prepare_any(
+    text: &str,
+    field: Field,
+    mark: usize,
+    forced: Option<Direction>,
+) -> (Cow<'_, str>, usize) {
     let isolated = field.base == Direction::Rtl
+        || forced == Some(Direction::Rtl)
         || text.chars().any(|c| {
             (right_to_left(c) && !console_escaped(c, &field))
                 || (placeholders(&field) && console_script(c).is_some())
                 || (!field.literal && is_bidi_control(c))
         });
-    let dirs = directions(text, &field);
+    let dirs = match forced {
+        Some(direction) => vec![direction],
+        None => directions(text, &field),
+    };
     if !isolated && dirs.iter().all(|d| *d == Direction::Ltr) {
         if !text.chars().any(|c| escaped(c, &field)) {
             return (Cow::Borrowed(text), mark);
@@ -1048,7 +1082,7 @@ mod tests {
                 for mark in [0, text.len() / 2, text.len()] {
                     assert_eq!(
                         prepare_marked(text, field, mark),
-                        prepare_any(text, field, mark),
+                        prepare_any(text, field, mark, None),
                         "{text:?}"
                     );
                 }

@@ -2,6 +2,7 @@
 use std::borrow::Cow;
 
 use crate::{
+    area::{self, AreaDrawn, AreaParts, AreaState},
     present::{self, drawn_width, Deferred, Focus, Presentation, Row, RowKind, Shown},
     regions::{self, Arrangement, Place, Plan, Region},
     KeyInput, RenderError,
@@ -293,6 +294,9 @@ pub(crate) struct Drawn {
     /// The document's first choice was drawn whole in view, on lines of
     /// its own: what Enter in a text entry may take (MUI-052).
     pub first_choice_shown: bool,
+    /// The text areas drawn (MUI-059): their heights, scroll positions and
+    /// the focused one's caret moves.
+    pub areas: Vec<AreaDrawn>,
 }
 
 /// What a controller keeps of the regions between frames (MUI-070): the
@@ -311,6 +315,10 @@ pub(crate) struct RegionState<'a> {
     /// focused text entry's caret: Enter there would take that choice, and
     /// shows it first (MUI-052, KG-08a).
     pub reveal_first_choice: bool,
+    /// Each text area's scroll position, by widget ID, as the last frame
+    /// drew it (MUI-059 TA-62), and the column Up and Down keep (TA-21).
+    pub area_scrolls: &'a [(String, usize)],
+    pub goal: Option<usize>,
 }
 
 /// The ID of the document's first choice, if it has one.
@@ -518,6 +526,12 @@ fn draw_layout(
             _ => regions::arrange(document, &ordered, area.width, place),
         };
         if let Arrangement::Arranged(plan) = arrangement {
+            let areas = AreaState {
+                heights: &[],
+                scrolls: state.area_scrolls,
+                goal: state.goal,
+                whole: false,
+            };
             let arranged = draw_arranged(
                 frame,
                 area,
@@ -532,6 +546,7 @@ fn draw_layout(
                 presentation,
                 &shown,
                 &title,
+                &areas,
             );
             if let Ok(drawn) = arranged {
                 return Ok(drawn);
@@ -592,10 +607,12 @@ fn draw_layout(
     let focus_index = present::focus_index(&rows, focus)?;
     // A focused text entry must be drawn, in the body or the footer.
     if matches!(focus, Some(Focus::Entry(_)))
-        && !rows
-            .iter()
-            .chain(&footer_rows)
-            .any(|row| matches!(row.kind, RowKind::Entry { .. }))
+        && !rows.iter().chain(&footer_rows).any(|row| {
+            matches!(
+                row.kind,
+                RowKind::Entry { .. } | RowKind::Area { focused: true, .. }
+            )
+        })
     {
         return Err(RenderError::InvalidFocus);
     }
@@ -611,32 +628,35 @@ fn draw_layout(
         })
         .collect();
     let block = tiles_size(area).map_or(height, |(_, rows)| usize::from(rows));
-    let Body {
-        lines: body,
-        detail,
-        focused_line,
-        focus_position,
-        tiles_focus,
-        entry_line,
-        caret: body_caret,
-        deferred: deferred_lines,
-        first_choice,
-    } = body_lines(
-        &rows,
-        &qr,
-        &shown,
-        presentation,
-        focus,
-        focus_index,
-        width,
-        height,
-        block,
-        first_id.as_deref(),
-    )?;
+    // Text areas take their minimum height first, then share the rows the
+    // body leaves (MUI-059 TA-61); a frame that must be seen whole shows
+    // every row of each value (TA-64).
+    let mut area_state = AreaState {
+        heights: &[],
+        scrolls: state.area_scrolls,
+        goal: state.goal,
+        whole: complete,
+    };
+    let lay_out = |area_state: &AreaState<'_>| {
+        body_lines(
+            &rows,
+            &qr,
+            &shown,
+            presentation,
+            focus,
+            focus_index,
+            width,
+            height,
+            block,
+            first_id.as_deref(),
+            area_state,
+        )
+    };
+    let mut built = lay_out(&area_state)?;
     // The line and column of the focused text entry's caret cell in the
     // footer.
     let mut footer_caret = None;
-    let mut footer = detail;
+    let mut footer = std::mem::take(&mut built.detail);
     for row in &footer_rows {
         if let RowKind::Entry { caret } = row.kind {
             let (lines, cell) = entry_lines(&shown, &row.text, caret, width)?;
@@ -651,6 +671,25 @@ fn draw_layout(
                 .map(|line| aligned(&shown, Line::styled(line, style))),
         );
     }
+    let room = height.saturating_sub(footer.len() + usize::from(built.focused_line.is_some()));
+    let heights;
+    if !built.areas.is_empty() && room > built.lines.len() {
+        heights = area::share(&built.areas, room - built.lines.len());
+        area_state.heights = &heights;
+        built = lay_out(&area_state)?;
+    }
+    let Body {
+        lines: body,
+        detail: _,
+        focused_line,
+        focus_position,
+        tiles_focus,
+        entry_line,
+        caret: body_caret,
+        deferred: deferred_lines,
+        first_choice,
+        areas,
+    } = built;
     let pinned = footer.len() + usize::from(focused_line.is_some());
     if pinned > height {
         return Err(if complete {
@@ -783,6 +822,7 @@ fn draw_layout(
         scrolled: None,
         offsets: None,
         first_choice_shown,
+        areas,
     })
 }
 
@@ -819,6 +859,7 @@ fn draw_arranged(
     presentation: &Presentation<'_>,
     shown: &Shown<'_>,
     title: &str,
+    area_state: &AreaState<'_>,
 ) -> Result<Drawn, RenderError> {
     let first_id = first_choice_id(document);
     let inner = Rect {
@@ -918,7 +959,12 @@ fn draw_arranged(
     }
     // A focused text entry must be drawn, in a region drawn or the footer.
     if matches!(focus, Some(Focus::Entry(_)))
-        && !all().any(|row| matches!(row.kind, RowKind::Entry { .. }))
+        && !all().any(|row| {
+            matches!(
+                row.kind,
+                RowKind::Entry { .. } | RowKind::Area { focused: true, .. }
+            )
+        })
     {
         return Err(RenderError::InvalidFocus);
     }
@@ -936,6 +982,7 @@ fn draw_arranged(
         height,
         block,
         first_id.as_deref(),
+        area_state,
     )?;
     let toolbar_focus = plan.toolbar.and_then(focus_in);
     let toolbar_index = present::focus_index(&toolbar_rows, toolbar_focus)?;
@@ -950,6 +997,7 @@ fn draw_arranged(
         height,
         block,
         first_id.as_deref(),
+        area_state,
     )?;
     // `Toolbar` collapses only when it would take more than a third of the
     // height, and never while it holds the focus or what LR-13 keeps.
@@ -988,6 +1036,7 @@ fn draw_arranged(
             height,
             block,
             first_id.as_deref(),
+            area_state,
         )?);
     }
     // The focused row's whole text, pinned with the footer, wherever it is.
@@ -1033,6 +1082,43 @@ fn draw_arranged(
         .checked_sub(above + below)
         .filter(|&rows| rows > 0)
         .ok_or(RenderError::AreaTooSmall)?;
+    // The text areas of each region share the rows it leaves, below its
+    // title (MUI-059 TA-61).
+    for (position, (rows, &(index, cells))) in pane_rows.iter().zip(&plan.row).enumerate() {
+        let body = &bodies[position];
+        let room = row_height
+            .saturating_sub(heads[position].len() + usize::from(body.focused_line.is_some()));
+        if body.areas.is_empty() || room <= body.lines.len() {
+            continue;
+        }
+        let heights = area::share(&body.areas, room - body.lines.len());
+        let grown = AreaState {
+            heights: &heights,
+            ..*area_state
+        };
+        let pane_focus = focus_in(index);
+        let focus_index = present::focus_index(rows, pane_focus)?;
+        let mut grown = body_lines(
+            rows,
+            &no_qr,
+            shown,
+            presentation,
+            pane_focus,
+            focus_index,
+            usize::from(cells),
+            height,
+            block,
+            first_id.as_deref(),
+            &grown,
+        )?;
+        // Pinned with the footer already.
+        grown.detail.clear();
+        bodies[position] = grown;
+    }
+    let mut areas: Vec<AreaDrawn> = std::mem::take(&mut toolbar.areas);
+    for body in &mut bodies {
+        areas.append(&mut body.areas);
+    }
     // The heading is drawn whole.
     let mut first_choice_shown = shows_first(&top.first_choice, first_id.as_deref(), 0, top_height);
     let toolbar = window(
@@ -1190,6 +1276,7 @@ fn draw_arranged(
         scrolled,
         offsets: Some(drawn_offsets),
         first_choice_shown,
+        areas,
     })
 }
 
@@ -1327,6 +1414,8 @@ struct Body<'t> {
     /// The document's first choice, when these rows hold it unfocused: its
     /// ID, its first body line and its lines.
     first_choice: Option<(String, usize, usize)>,
+    /// The text areas these rows hold, as drawn (MUI-059).
+    areas: Vec<AreaDrawn>,
 }
 
 /// Format the deferred rows that `lines`, the body's lines from `offset`,
@@ -1379,8 +1468,10 @@ fn body_lines<'t>(
     height: usize,
     tile_block: usize,
     first_id: Option<&str>,
+    area_state: &AreaState<'_>,
 ) -> Result<Body<'t>, RenderError> {
     let mut body = Vec::new();
+    let mut areas = Vec::new();
     // The focused row's full text when it was cut: pinned with the footer.
     let mut detail = Vec::new();
     let mut focused_line = None;
@@ -1468,6 +1559,39 @@ fn body_lines<'t>(
             body.extend(lines);
             continue;
         }
+        // A text area (MUI-059): its rows in its height, scrolled to its
+        // caret; the page scrolls to the caret's row as to an entry's.
+        if let RowKind::Area {
+            widget,
+            value,
+            caret,
+            max_lines,
+            literal,
+            focused,
+            depth,
+        } = row.kind
+        {
+            let indent = "  ".repeat(depth + 1);
+            let parts = AreaParts {
+                widget,
+                value,
+                caret,
+                max_lines,
+                literal,
+                focused,
+                indent: &indent,
+            };
+            let drawn = area::area_lines(shown, parts, width, area_state)?;
+            if let Some(line) = drawn.caret_line {
+                entry_line = Some(body.len() + line);
+            }
+            if let Some((line, column)) = drawn.caret {
+                body_caret = Some((body.len() + line, column));
+            }
+            body.extend(drawn.lines);
+            areas.push(drawn.drawn);
+            continue;
+        }
         let wrapped = drawn_lines(shown, &row.text, width)?;
         if matches!(row.kind, RowKind::Detail) {
             let style = row.style(presentation, false);
@@ -1527,6 +1651,7 @@ fn body_lines<'t>(
         caret: body_caret,
         deferred,
         first_choice,
+        areas,
     })
 }
 
@@ -1642,7 +1767,7 @@ fn tail_from(shown: &Shown<'_>, lead: &str, rest: &str, width: usize, cap: usize
 /// that the cursor is never placed on another cell. In a right-to-left
 /// document, lines are drawn against the right edge, and the space after
 /// the text at the line's logical end, on its left (UT-20).
-fn entry_lines<'t>(
+pub(crate) fn entry_lines<'t>(
     shown: &Shown<'_>,
     text: &'t str,
     caret: usize,
@@ -1731,7 +1856,7 @@ fn caret_line(line: Cow<'_, str>, range: std::ops::Range<usize>, rtl: bool) -> L
 
 /// The wrapped lines of a focused entry's row, and the line and column of
 /// its caret cell when it is certain.
-type EntryLines<'a> = (Vec<Line<'a>>, Option<(usize, usize)>);
+pub(crate) type EntryLines<'a> = (Vec<Line<'a>>, Option<(usize, usize)>);
 
 /// Wrap at word boundaries, breaking a word only when it is wider than the
 /// line, and never inside a grapheme cluster. Whitespace at a break is

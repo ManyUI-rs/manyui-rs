@@ -39,12 +39,13 @@ use alloc::{
 };
 
 use manyui_core::{
-    Align, CheckState, Choice, Column, CommandProblem, CommandSetProblem, ControlProblem,
-    Direction, Document, DocumentError, DrawingProblem, EntryProblem, FieldValue, FilterOption,
-    IconProblem, InitialFocusProblem, InstrumentKind, InstrumentProblem, LinkTarget, NonFinite,
-    PresentationProblem, Range, RangeRole, RegionProblem, RegionRole, SecretRepeat, Shading,
-    ShortcutProblem, Sort, SortDirection, SplitProblem, StandardProblem, StatusTone, StepState,
-    Stroke, StrokePoint, TableRow, Tile, Tone, TraitValue, TreeRow, Widget, Window,
+    Align, AreaProblem, CheckState, Choice, Column, CommandProblem, CommandSetProblem,
+    ControlProblem, Direction, Document, DocumentError, DrawingProblem, EntryProblem, FieldValue,
+    FilterOption, IconProblem, InitialFocusProblem, InstrumentKind, InstrumentProblem, LinkTarget,
+    NonFinite, PresentationProblem, Range, RangeRole, RegionProblem, RegionRole, SecretRepeat,
+    Shading, ShortcutProblem, Sort, SortDirection, SplitProblem, StandardProblem, StatusTone,
+    StepState, Stroke, StrokePoint, TableRow, TextMark, Tile, Tone, TraitValue, TreeRow, Widget,
+    Window,
 };
 use serde::{Deserialize, Serialize};
 
@@ -92,11 +93,12 @@ pub const GROUP_DEPTH: usize = 32;
 /// (`rows`, a row, its `cells`; `tiles`, a tile, its `{"category": n}`
 /// tone), an instrument 68 (its `traits`, then a trait's array, which
 /// holds no array: [`manyui_core::MAX_TRAIT_DEPTH`] is 1; its `ranges` no
-/// deeper), a filter's options 68, a field's `{"known": …}`, a
-/// link's target or an untrusted widget's lines 67. The footer starts
-/// one level deeper, at its `[`, but holds no drawing, instrument,
-/// collection, control or untrusted widget: its deepest leaf is a field
-/// in 32 groups, 68. The marks are shallow: `item_commands` and
+/// deeper), a filter's options and a text area's marks 68 (its `marks`,
+/// then a mark), a field's `{"known": …}`, a link's target or an untrusted
+/// widget's lines 67. The footer starts one level deeper, at its `[`, but
+/// holds no drawing, instrument, collection, control, untrusted widget or
+/// text area: its deepest leaf is a field in 32 groups, 68. The marks are
+/// shallow: `item_commands` and
 /// `standard_commands` reach 5 (a command's `shortcut`), the others 4 at
 /// most.
 ///
@@ -345,6 +347,23 @@ impl From<DocumentError> for JsonError {
             ),
             DocumentError::InstrumentInFooter => Self::new("instrument-in-footer"),
             DocumentError::EntriesInFooter => Self::new("entries-in-footer"),
+            DocumentError::AreaInFooter => Self::new("area-in-footer"),
+            DocumentError::InvalidArea { widget, problem } => Self::widget(
+                match problem {
+                    AreaProblem::Label => "area.label",
+                    AreaProblem::Value => "area.value",
+                    AreaProblem::TooLong => "area.too-long",
+                    AreaProblem::TooManyLines => "area.too-many-lines",
+                    AreaProblem::MaxLength => "area.max-length",
+                    AreaProblem::MaxLines => "area.max-lines",
+                    AreaProblem::Caret => "area.caret",
+                    AreaProblem::Selection => "area.selection",
+                    AreaProblem::Error => "area.error",
+                    AreaProblem::Mark => "area.mark",
+                    _ => "area.invalid",
+                },
+                &widget,
+            ),
             DocumentError::InvalidEntry { widget, problem } => Self::widget(
                 match problem {
                     EntryProblem::Label => "entry.label",
@@ -968,6 +987,24 @@ enum WidgetJson {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// A public text area (MUI-059): the host's value and caret; the
+    /// anchor only when it differs from the caret, the marks only when
+    /// there are some (TA-59).
+    TextArea {
+        id: String,
+        label: String,
+        value: String,
+        caret: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        anchor: Option<u32>,
+        max_length: u32,
+        max_lines: u32,
+        enabled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        marks: Vec<MarkJson>,
+    },
     /// A drawing area (MUI-055): public strokes the host owns.
     Drawing {
         id: String,
@@ -987,6 +1024,26 @@ enum WidgetJson {
         ranges: Vec<RangeJson>,
         traits: TraitsJson,
     },
+}
+
+/// A text area's mark (TA-40): `{"start": 3, "end": 6, "kind":
+/// "spelling", "note": "Unknown word"}`, the note only when present.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MarkJson {
+    start: u32,
+    end: u32,
+    kind: MarkKindJson,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MarkKindJson {
+    Spelling,
+    Grammar,
+    Other,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1666,6 +1723,41 @@ fn widget_from(json: WidgetJson, depth: usize) -> Result<Widget, JsonError> {
             enabled,
             error,
         },
+        WidgetJson::TextArea {
+            id,
+            label,
+            value,
+            caret,
+            anchor,
+            max_length,
+            max_lines,
+            enabled,
+            error,
+            marks,
+        } => Widget::TextArea {
+            id,
+            label,
+            value: value.into(),
+            caret,
+            anchor: anchor.unwrap_or(caret),
+            max_length,
+            max_lines,
+            enabled,
+            error,
+            marks: marks
+                .into_iter()
+                .map(|mark| TextMark {
+                    start: mark.start,
+                    end: mark.end,
+                    kind: match mark.kind {
+                        MarkKindJson::Spelling => manyui_core::MarkKind::Spelling,
+                        MarkKindJson::Grammar => manyui_core::MarkKind::Grammar,
+                        MarkKindJson::Other => manyui_core::MarkKind::Other,
+                    },
+                    note: mark.note,
+                })
+                .collect(),
+        },
         WidgetJson::Drawing {
             id,
             name,
@@ -2062,6 +2154,45 @@ fn widget_to(widget: &Widget, depth: usize) -> Result<WidgetJson, JsonError> {
             max_length: *max_length,
             enabled: *enabled,
             error: error.clone(),
+        },
+        Widget::TextArea {
+            id,
+            label,
+            value,
+            caret,
+            anchor,
+            max_length,
+            max_lines,
+            enabled,
+            error,
+            marks,
+        } => WidgetJson::TextArea {
+            id: id.clone(),
+            label: label.clone(),
+            value: String::from(&**value),
+            caret: *caret,
+            anchor: (anchor != caret).then_some(*anchor),
+            max_length: *max_length,
+            max_lines: *max_lines,
+            enabled: *enabled,
+            error: error.clone(),
+            marks: marks
+                .iter()
+                .map(|mark| {
+                    Ok(MarkJson {
+                        start: mark.start,
+                        end: mark.end,
+                        kind: match mark.kind {
+                            manyui_core::MarkKind::Spelling => MarkKindJson::Spelling,
+                            manyui_core::MarkKind::Grammar => MarkKindJson::Grammar,
+                            manyui_core::MarkKind::Other => MarkKindJson::Other,
+                            // A kind this version cannot write.
+                            _ => return Err(JsonError::widget("area.mark", id)),
+                        },
+                        note: mark.note.clone(),
+                    })
+                })
+                .collect::<Result<Vec<_>, JsonError>>()?,
         },
         Widget::Drawing {
             id,

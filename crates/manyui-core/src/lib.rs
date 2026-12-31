@@ -9,6 +9,7 @@
 
 extern crate alloc;
 
+mod area;
 mod collections;
 mod command;
 mod direction;
@@ -28,6 +29,10 @@ mod region;
 mod shortcut;
 mod untrusted;
 
+pub use area::{
+    area_lines, AreaApplied, AreaProblem, MarkKind, TextMark, MAX_AREA_BYTES,
+    MAX_AREA_INSERT_BYTES, MAX_AREA_LENGTH, MAX_AREA_LINES, MAX_MARKS, MAX_MARK_NOTE_BYTES,
+};
 pub use collections::{
     is_decimal_digit, is_decimal_mark, Align, CollectionProblem, Column, Shading, Sort,
     SortDirection, TableRow, Tile, Tone, TreeRow, Window, ITEM_ID_BYTES, MAX_TILES, TILE_GRID,

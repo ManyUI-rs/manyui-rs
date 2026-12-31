@@ -297,6 +297,13 @@
               "description": "Remove the grapheme cluster before or after the caret."
             },
             {
+              "enum": [
+                "undo",
+                "redo"
+              ],
+              "description": "Undo or redo, from the host's history (MUI-059 TA-25). Read and written from stage 1; refused by the core until stage 2."
+            },
+            {
               "type": "object",
               "properties": {
                 "insert": {
@@ -308,7 +315,7 @@
                 "insert"
               ],
               "additionalProperties": false,
-              "description": "Text typed, committed by an input method, or pasted: at most 1,024 bytes of UTF-8, no control, line or paragraph separator. Right-to-left text and bidirectional formatting characters are accepted (MUI-057)."
+              "description": "Text typed, committed by an input method, or pasted: into a text entry, at most 1,024 bytes of UTF-8, no control, line or paragraph separator; into a text area (MUI-059), at most 65,536 bytes, LF accepted, no other control, line or paragraph separator. Right-to-left text and bidirectional formatting characters are accepted (MUI-057)."
             },
             {
               "type": "object",
@@ -320,7 +327,12 @@
                         "left",
                         "right",
                         "home",
-                        "end"
+                        "end",
+                        "extend_left",
+                        "extend_right",
+                        "extend_home",
+                        "extend_end",
+                        "select_all"
                       ]
                     },
                     {
@@ -329,11 +341,25 @@
                         "to": {
                           "type": "integer",
                           "minimum": 0,
-                          "maximum": 1024
+                          "maximum": 262144
                         }
                       },
                       "required": [
                         "to"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "extend_to": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 262144
+                        }
+                      },
+                      "required": [
+                        "extend_to"
                       ],
                       "additionalProperties": false
                     }
@@ -344,7 +370,7 @@
                 "caret"
               ],
               "additionalProperties": false,
-              "description": "Move the caret by grapheme cluster, or to a position in Unicode scalar values (a pointer press)."
+              "description": "Move the caret by grapheme cluster, or to a position in Unicode scalar values (a pointer press; in a text area also Up, Down, Page Up, Page Down and the visual line's ends, MUI-059 TA-21). The extend moves and select_all are MUI-059's stage 2 (TA-24): read and written from stage 1, refused by the core until stage 2."
             }
           ]
         }
@@ -357,7 +383,7 @@
         "edit"
       ],
       "additionalProperties": false,
-      "description": "An edit of a text entry (MUI-048)."
+      "description": "An edit of a text entry (MUI-048) or a text area (MUI-059)."
     },
     {
       "type": "object",

@@ -3,10 +3,10 @@
 An experimental MIT Rust toolkit for presenting the same interaction through several interfaces. An application builds a validated document; renderers draw it; what the person does comes back as an intent, and the application decides. The independent [specification](https://github.com/ManyUI-rs/specification) is a draft. Website: <https://manyui-rs.github.io>.
 
 Crates of this workspace:
-- `manyui-core`: validated documents (groups, text, warnings, fields, choices, progress, trees and tables with windowing, tiles, links, statuses, filters, pagers, untrusted text, secret and text entries, drawing areas, instruments), revisions, intents and the checks applications run on them; no I/O or toolkit.
+- `manyui-core`: validated documents (groups, text, warnings, fields, choices, progress, trees and tables with windowing, tiles, links, statuses, filters, pagers, untrusted text, secret and text entries, text areas, drawing areas, instruments), revisions, intents and the checks applications run on them; no I/O or toolkit.
 - `manyui-json`: the `manyui-document/1` and `manyui-intent/1` JSON formats.
 - `manyui-cli`: line-mode rendering with numbered choices and explicit choice IDs. Public text in both directions: controls shown escaped (`<U+0007>`), each field a bidirectional isolate, lines in visual order (MUI-057); a private view still refuses controls.
-- `manyui-tui`: Ratatui rendering, focus zones, a paged-document key controller and text entry; optional crossterm key decoding.
+- `manyui-tui`: Ratatui rendering, focus zones, a paged-document key controller, text entry and text areas; optional crossterm key decoding.
 - `manyui-app`: product console engines (routes, live views, actions), run natively or in WebAssembly.
 - `manyui-cells`: documents drawn as bitmap console cells.
 - `manyui-gate`: the presentation gate shared by pixel renderers.
@@ -22,6 +22,7 @@ cargo run -p manyui-cli --example read_only -- first
 cargo run -p manyui-cli --example tree
 cargo run -p manyui-cli --example public_views
 cargo run -p manyui-tui --features crossterm --example paged_document
+cargo run -p manyui-tui --features crossterm --example compose
 cargo test --workspace --features manyui-tui/crossterm
 ```
 

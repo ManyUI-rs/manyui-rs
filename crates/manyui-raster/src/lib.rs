@@ -100,7 +100,8 @@ pub type ControllerGate = manyui_gate::ControllerGate<RasterController>;
 pub enum DrawError {
     /// The document has a slot for on-screen-only content.
     OnScreenOnly,
-    /// A widget this stage does not draw: a tree, table or tiles.
+    /// A widget this stage does not draw: a tree, table or tiles, a
+    /// drawing, an instrument, a text entry or a text area.
     Unsupported,
     /// Text needs a character the embedded font has no glyph for.
     MissingGlyph,
