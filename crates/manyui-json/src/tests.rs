@@ -3211,3 +3211,69 @@ fn safe_whole_matches_fract() {
 }
 
 mod initial_focus;
+/// `fixtures/hello.json`, the canonical document integrators copy: a
+/// title, a paragraph, a gauge, an option and an action (the choice drawn
+/// as a button). Canonical means byte-identical to what `encode` writes,
+/// with no trailing newline, so that a decode and encode round trip gives
+/// back the same bytes.
+mod fixture {
+    use super::*;
+    use manyui_core::{InstrumentKind, TraitValue};
+
+    const HELLO: &str = include_str!("../fixtures/hello.json");
+
+    fn hello() -> Document {
+        let choice = |id: &str, label: &str| {
+            Widget::Choice(Choice {
+                id: id.into(),
+                label: label.into(),
+                enabled: true,
+            })
+        };
+        let root = Widget::Group {
+            id: "main".into(),
+            label: String::new(),
+            children: vec![
+                Widget::Text {
+                    id: "intro".into(),
+                    text: "A small example screen for an instrument panel.".into(),
+                },
+                Widget::Instrument {
+                    id: "pressure".into(),
+                    kind: InstrumentKind::Gauge,
+                    name: "Pressure".into(),
+                    text: "4.2 bar, normal".into(),
+                    display: None,
+                    ranges: Vec::new(),
+                    traits: vec![
+                        ("value".into(), TraitValue::Number(4.2)),
+                        ("min".into(), TraitValue::Number(0.0)),
+                        ("max".into(), TraitValue::Number(10.0)),
+                        ("unit".into(), TraitValue::Text("bar".into())),
+                    ],
+                },
+                choice("details", "Show details"),
+                choice("start", "Start"),
+            ],
+        };
+        Document::new("hello".into(), "Hello".into(), root)
+            .unwrap()
+            .with_action("start")
+            .unwrap()
+    }
+
+    #[test]
+    fn the_hello_fixture_is_what_encode_writes() {
+        let document = hello();
+        assert_eq!(encode(&document).unwrap(), HELLO);
+        let decoded = decode(HELLO).unwrap();
+        assert_eq!(decoded, document);
+        assert_eq!(encode(&decoded).unwrap(), HELLO);
+        let value: Value = serde_json::from_str(HELLO).unwrap();
+        let errors: Vec<String> = validator()
+            .iter_errors(&value)
+            .map(|error| error.to_string())
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+}
