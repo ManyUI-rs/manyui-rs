@@ -314,8 +314,8 @@ fn groups_nest_within_the_limit() {
     assert!(decode(&nest(GROUP_DEPTH).to_string()).is_ok());
     let error = refused(&nest(GROUP_DEPTH + 1));
     assert_eq!(error.code(), "too-deep");
-    // Far deeper: refused by the parser, before any recursion of ours.
-    assert_eq!(refused(&nest(200)).code(), "json.syntax");
+    // Far deeper: refused by the depth scan, before anything parses it.
+    assert_eq!(refused(&nest(200)).code(), "json.depth");
 }
 
 #[test]
@@ -3275,5 +3275,422 @@ mod fixture {
             .map(|error| error.to_string())
             .collect();
         assert!(errors.is_empty(), "{errors:?}");
+    }
+}
+
+mod depth {
+    use super::*;
+    use manyui_core::{CaretMove, EntryIntent, TextEdit};
+
+    /// How deep `value` nests, each array and object one level.
+    fn nesting(value: &Value) -> usize {
+        match value {
+            Value::Array(items) => 1 + items.iter().map(nesting).max().unwrap_or(0),
+            Value::Object(members) => 1 + members.values().map(nesting).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// `levels` arrays, one in the other.
+    fn arrays(levels: usize) -> Value {
+        (1..levels).fold(json!([]), |inner, _| json!([inner]))
+    }
+
+    /// The deepest an instance of the schema's `node` nests, each array
+    /// and object one level, with the rules the schema cannot say: groups
+    /// at most `groups` more deep, and the widgets of `refused` types left
+    /// out. `None` when nothing valid has that shape. Panics on a shape
+    /// without a bound, a recursive one included: `calls` is how deep the
+    /// walk is.
+    fn schema_depth(
+        defs: &Value,
+        node: &Value,
+        groups: usize,
+        refused: &[&str],
+        calls: usize,
+    ) -> Option<usize> {
+        assert!(node.is_object(), "unbounded: {node}");
+        assert!(calls < 1_000, "recursive without a bound: {node}");
+        let calls = calls + 1;
+        if let Some(name) = node["$ref"].as_str() {
+            let name = name.trim_start_matches("#/$defs/");
+            return schema_depth(defs, &defs[name], groups, refused, calls);
+        }
+        if let Some(alternatives) = node["oneOf"].as_array().or(node["anyOf"].as_array()) {
+            return alternatives
+                .iter()
+                .filter_map(|node| schema_depth(defs, node, groups, refused, calls))
+                .max();
+        }
+        let types: Vec<&str> = match &node["type"] {
+            Value::String(name) => vec![name.as_str()],
+            Value::Array(names) => names.iter().filter_map(Value::as_str).collect(),
+            _ if node.get("const").is_some() || node.get("enum").is_some() => vec!["string"],
+            _ => panic!("no type: {node}"),
+        };
+        types
+            .into_iter()
+            .filter_map(|name| match name {
+                "object" => {
+                    let mut groups = groups;
+                    if let Some(kind) = node["properties"]["type"]["const"].as_str() {
+                        if refused.contains(&kind) || (kind == "group" && groups == 0) {
+                            return None;
+                        }
+                        groups -= usize::from(kind == "group");
+                    }
+                    let extra = &node["additionalProperties"];
+                    assert!(!extra.is_null(), "unbounded object: {node}");
+                    let inner = node["properties"]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|members| members.values())
+                        .chain(extra.is_object().then_some(extra))
+                        .filter_map(|node| schema_depth(defs, node, groups, refused, calls))
+                        .max();
+                    Some(1 + inner.unwrap_or(0))
+                }
+                "array" => {
+                    let items = &node["items"];
+                    assert!(
+                        items.is_object() || node["prefixItems"].is_array(),
+                        "unbounded array: {node}"
+                    );
+                    let inner = node["prefixItems"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .chain(items.is_object().then_some(items))
+                        .filter_map(|node| schema_depth(defs, node, groups, refused, calls))
+                        .max();
+                    Some(1 + inner.unwrap_or(0))
+                }
+                _ => Some(0),
+            })
+            .max()
+    }
+
+    /// The core refuses these widgets in the footer, in its groups too.
+    const NOT_IN_FOOTER: &[&str] = &[
+        "slot",
+        "choice",
+        "tree",
+        "table",
+        "tiles",
+        "link",
+        "filter",
+        "pager",
+        "untrusted",
+        "drawing",
+        "instrument",
+    ];
+
+    #[test]
+    fn the_schema_and_the_core_rules_give_max_json_depth() {
+        let schema: Value = serde_json::from_str(SCHEMA).unwrap();
+        let defs = &schema["$defs"];
+        let member = |name: &str, refused: &[&str]| {
+            1 + schema_depth(defs, &schema["properties"][name], GROUP_DEPTH, refused, 0).unwrap()
+        };
+        let members = schema["properties"].as_object().unwrap();
+        let deepest = members
+            .keys()
+            .map(|name| match name.as_str() {
+                "footer" => member(name, NOT_IN_FOOTER),
+                _ => member(name, &["slot"]),
+            })
+            .max()
+            .unwrap();
+        assert_eq!(deepest, MAX_JSON_DEPTH);
+        assert_eq!(member("root", &["slot"]), MAX_JSON_DEPTH);
+        // A drawing makes the root that deep: without it, one level less.
+        assert_eq!(member("root", &["slot", "drawing"]), MAX_JSON_DEPTH - 1);
+        // An instrument: its object, `traits`, then its arrays.
+        let shallow = ["slot", "drawing", "tree", "table", "tiles"];
+        assert_eq!(
+            member("root", &shallow),
+            1 + 2 * GROUP_DEPTH + 2 + manyui_core::MAX_TRAIT_DEPTH
+        );
+        assert_eq!(member("footer", NOT_IN_FOOTER), MAX_JSON_DEPTH - 2);
+        assert_eq!(member("item_commands", &[]), 5);
+        // The schema alone would let a footer hold a drawing in 32 groups.
+        assert_eq!(member("footer", &["slot"]), MAX_JSON_DEPTH + 1);
+
+        let schema: Value = serde_json::from_str(INTENT_SCHEMA).unwrap();
+        let depth = schema_depth(&schema["$defs"], &schema, 0, &[], 0);
+        assert_eq!(depth, Some(MAX_INTENT_DEPTH));
+    }
+
+    #[test]
+    fn a_trait_nests_at_most_max_trait_depth_arrays() {
+        assert_eq!(manyui_core::MAX_TRAIT_DEPTH, 1);
+        let tank = |markers: Value| {
+            document_with(json!({
+                "type": "instrument", "id": "tank", "kind": "tank", "name": "Tank",
+                "text": "half full", "traits": {"markers": markers}
+            }))
+        };
+        let flat = tank(json!([0.25, 0.5]));
+        assert!(validator().is_valid(&flat));
+        assert!(decode(&flat.to_string()).is_ok());
+        // An array in an array: refused by the schema, and by the core
+        // whatever the contract's type, as `instrument.value`.
+        for markers in [json!([[0.25], 0.5]), arrays(MAX_JSON_DEPTH - 5)] {
+            let value = tank(markers);
+            assert!(nesting(&value) <= MAX_JSON_DEPTH);
+            assert!(!validator().is_valid(&value));
+            let error = refused(&value);
+            assert_eq!(
+                (error.code(), error.trait_name()),
+                ("instrument.value", Some("markers"))
+            );
+        }
+    }
+
+    /// A drawing in the innermost of `GROUP_DEPTH` nested groups.
+    fn deepest() -> Document {
+        let mut widget = Widget::Drawing {
+            id: "pad".into(),
+            name: "Pad".into(),
+            text: "1 stroke".into(),
+            strokes: vec![Stroke {
+                points: vec![StrokePoint {
+                    x: 0.5,
+                    y: 0.25,
+                    width: 1.0,
+                }],
+            }],
+        };
+        for level in (1..=GROUP_DEPTH).rev() {
+            widget = Widget::Group {
+                id: format!("g{level}"),
+                label: String::new(),
+                children: vec![widget],
+            };
+        }
+        Document::new("deep".into(), "Deep".into(), widget).unwrap()
+    }
+
+    #[test]
+    fn the_deepest_valid_document_is_max_json_depth_deep_and_decodes() {
+        assert_eq!(MAX_JSON_DEPTH, 70);
+        let document = deepest();
+        let json = encode(&document).unwrap();
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(nesting(&value), MAX_JSON_DEPTH);
+        assert!(validator().is_valid(&value));
+        assert_eq!(check_depth(json.as_bytes()), Ok(()));
+        assert_eq!(decode(&json).unwrap(), document);
+        // One level deeper, a point's coordinate in an array: refused by
+        // depth, before its shape.
+        let deeper = json.replace("[0.5,0.25,1.0]", "[[0.5],0.25,1.0]");
+        assert_ne!(deeper, json);
+        let error = decode(&deeper).unwrap_err();
+        assert_eq!(error.code(), "json.depth");
+        assert_eq!(error.widget_id(), None);
+    }
+
+    #[test]
+    fn one_level_too_deep_is_refused_in_groups_and_unknown_members() {
+        // Groups alone: the innermost group's empty children one level too
+        // deep, before the groups are counted (`too-deep`).
+        let mut groups = json!({"type": "group", "id": "g", "label": "", "children": []});
+        // 35 groups: the innermost at 2 × 35, its children at 71.
+        for level in 1..MAX_JSON_DEPTH / 2 {
+            groups = json!({"type": "group", "id": format!("g{level}"), "label": "", "children": [groups]});
+        }
+        let value = document_with(groups);
+        assert_eq!(nesting(&value), MAX_JSON_DEPTH + 1);
+        let error = refused(&value);
+        assert_eq!(error.code(), "json.depth");
+        assert_eq!(error.position().map(|(line, _)| line), Some(1));
+        // The deepest root in the footer instead, one level deeper, where a
+        // drawing is refused anyway (`drawing-in-footer`).
+        let text = json!({"type": "text", "id": "t", "text": "x"});
+        let mut value: Value = serde_json::from_str(&encode(&deepest()).unwrap()).unwrap();
+        value["footer"] = json!([value["root"].take()]);
+        value["root"] = text.clone();
+        assert_eq!(nesting(&value), MAX_JSON_DEPTH + 1);
+        assert_eq!(refused(&value).code(), "json.depth");
+
+        // An unknown member of the document, then of a widget: refused by
+        // shape within the depth, by depth beyond it.
+        for levels in [MAX_JSON_DEPTH - 1, MAX_JSON_DEPTH] {
+            let mut value = document_with(text.clone());
+            value["extra"] = arrays(levels);
+            assert_eq!(nesting(&value), levels + 1);
+            let code = if levels < MAX_JSON_DEPTH {
+                "json.shape"
+            } else {
+                "json.depth"
+            };
+            assert_eq!(refused(&value).code(), code);
+            let mut value = document_with(text.clone());
+            value["root"]["extra"] = arrays(levels - 1);
+            assert_eq!(nesting(&value), levels + 1);
+            assert_eq!(refused(&value).code(), code);
+        }
+    }
+
+    #[test]
+    fn brackets_in_strings_and_escaped_quotes_are_not_counted() {
+        assert_eq!(check_depth_within(br#"["[[[{{{"]"#, 1), Ok(()));
+        assert_eq!(check_depth_within(br#"["\"[[[", "]]"]"#, 1), Ok(()));
+        assert_eq!(
+            check_depth_within(br#"{"[": "\u005b", "\"{": "{"}"#, 1),
+            Ok(())
+        );
+        assert_eq!(
+            check_depth_within("[\"é[\\\"\", \"日本[\"]".as_bytes(), 1),
+            Ok(())
+        );
+        // A closer too many is left to the parser.
+        assert_eq!(check_depth_within(b"]]]][", 1), Ok(()));
+        // An escaped backslash ends the escape: the quote closes the string.
+        let error = check_depth_within(br#"["\\", []]"#, 1).unwrap_err();
+        assert_eq!(
+            (error.code(), error.position()),
+            ("json.depth", Some((1, 8)))
+        );
+        let error = check_depth_within(br#"["\\\"", []]"#, 1).unwrap_err();
+        assert_eq!(error.position(), Some((1, 10)));
+        // Lines as serde_json counts them, a line feed in a string too.
+        let error = check_depth_within(b"[\"a\nb\",\n  [1]]", 1).unwrap_err();
+        assert_eq!(error.position(), Some((3, 3)));
+        assert_eq!(check_depth_within(b"[[]]", 2), Ok(()));
+        assert_eq!(
+            check_depth_within(b"{\"a\": [{}]}", 2)
+                .unwrap_err()
+                .position(),
+            Some((1, 8))
+        );
+
+        // A document whose texts hold far more brackets than the depth.
+        let text = "[{\"]}\\".repeat(200);
+        let document = Document::new(
+            "s".into(),
+            text.clone(),
+            Widget::Text {
+                id: "t".into(),
+                text: format!("\\\"{text}"),
+            },
+        )
+        .unwrap();
+        let json = encode(&document).unwrap();
+        assert!(json.matches('[').count() > MAX_JSON_DEPTH);
+        assert_eq!(decode(&json).unwrap(), document);
+    }
+
+    #[test]
+    fn a_firmware_may_check_a_lower_depth_of_its_own() {
+        let json = encode(&deepest()).unwrap();
+        assert_eq!(check_depth_within(json.as_bytes(), MAX_JSON_DEPTH), Ok(()));
+        assert!(decode(&json).is_ok());
+        // At 40 levels, the valid document is refused at its 41st: the
+        // `children` array of the 20th group (2 × 20 + 1).
+        let children = "\"children\":";
+        let (index, _) = json.match_indices(children).nth(19).unwrap();
+        let error = check_depth_within(json.as_bytes(), 40).unwrap_err();
+        assert_eq!(error.code(), "json.depth");
+        assert_eq!(error.position(), Some((1, index + children.len() + 1)));
+        assert_eq!(json.as_bytes()[index + children.len()], b'[');
+        assert_eq!(error.widget_id(), None);
+        // Not clamped: 0 refuses any array or object, and more than
+        // `MAX_JSON_DEPTH` lets through what `decode` still refuses.
+        assert_eq!(
+            check_depth_within(b"  {}", 0).unwrap_err().position(),
+            Some((1, 3))
+        );
+        assert_eq!(check_depth_within(b"1", 0), Ok(()));
+        let deeper = document_with(arrays(MAX_JSON_DEPTH));
+        let deeper = deeper.to_string();
+        assert_eq!(
+            check_depth_within(deeper.as_bytes(), MAX_JSON_DEPTH + 1),
+            Ok(())
+        );
+        assert_eq!(decode(&deeper).unwrap_err().code(), "json.depth");
+        // The public checks are this scan at their depth.
+        for input in [json.as_str(), "[[[[]]]]", "{\"a\": [[]]}"] {
+            let input = input.as_bytes();
+            assert_eq!(
+                check_depth(input),
+                check_depth_within(input, MAX_JSON_DEPTH)
+            );
+            assert_eq!(
+                check_intent_depth(input),
+                check_depth_within(input, MAX_INTENT_DEPTH)
+            );
+        }
+    }
+
+    #[test]
+    fn very_deep_input_is_refused_quickly_without_overflow() {
+        let inputs = [
+            "[".repeat(10_000),
+            "{\"a\":".repeat(10_000),
+            format!("{}{}", "[".repeat(10_000), "]".repeat(10_000)),
+        ];
+        // A small stack: serde's recursion to its own limit of 128 would
+        // need more in a debug build; the scan needs none.
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let start = std::time::Instant::now();
+                for input in &inputs {
+                    let error = decode(input).unwrap_err();
+                    assert_eq!(error.code(), "json.depth");
+                    assert_eq!(error.position().unwrap().0, 1);
+                    let error = decode_event(input).unwrap_err();
+                    assert_eq!(error.code(), "json.depth");
+                    assert_eq!(
+                        check_depth(input.as_bytes()),
+                        Err(decode(input).unwrap_err())
+                    );
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(1));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        // Within a string, the same brackets are text.
+        let value = document_with(json!({"type": "text", "id": "t", "text": "[".repeat(10_000)}));
+        assert!(decode(&value.to_string()).is_ok());
+    }
+
+    #[test]
+    fn an_event_deeper_than_max_intent_depth_is_refused() {
+        assert_eq!(MAX_INTENT_DEPTH, 3);
+        let event = Event::Entry(EntryIntent {
+            screen_id: "s".into(),
+            revision: Some(1),
+            widget: "name".into(),
+            edit: TextEdit::Caret(CaretMove::To(3)),
+        });
+        let json = encode_event(&event).unwrap();
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(nesting(&value), MAX_INTENT_DEPTH);
+        assert_eq!(check_intent_depth(json.as_bytes()), Ok(()));
+        assert_eq!(decode_event(&json).unwrap(), event);
+        // One level deeper, in the edit or in an unknown member.
+        let deeper = json.replace("{\"to\":3}", "{\"to\":[3]}");
+        assert_ne!(deeper, json);
+        assert_eq!(decode_event(&deeper).unwrap_err().code(), "json.depth");
+        for levels in [MAX_INTENT_DEPTH - 1, MAX_INTENT_DEPTH] {
+            let mut value = value.clone();
+            value["extra"] = arrays(levels);
+            let code = if levels < MAX_INTENT_DEPTH {
+                "json.shape"
+            } else {
+                "json.depth"
+            };
+            assert_eq!(decode_event(&value.to_string()).unwrap_err().code(), code);
+        }
+        // A document's depth is not an event's.
+        let document = encode(&deepest()).unwrap();
+        assert_eq!(check_depth(document.as_bytes()), Ok(()));
+        assert_eq!(
+            check_intent_depth(document.as_bytes()).unwrap_err().code(),
+            "json.depth"
+        );
     }
 }

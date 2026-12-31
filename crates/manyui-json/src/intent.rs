@@ -23,6 +23,21 @@ pub const INTENT_VERSION: &str = "manyui-intent/1";
 /// The JSON Schema (draft 2020-12) of `manyui-intent/1`.
 pub const INTENT_SCHEMA: &str = include_str!("../schema/manyui-intent-1.schema.json");
 
+/// How deep arrays and objects nest in a valid `manyui-intent/1` event,
+/// each `{` and `[` counting one level, the event's own object the first:
+/// 3, for an edit moving the caret, `{"edit": {"caret": {"to": 3}}}`.
+/// Every other event reaches 2 at most: an item's `action`, a command's
+/// `{"item": …}` target or `{"standard": …}` name.
+///
+/// A contract of this crate, as [`crate::MAX_JSON_DEPTH`] is for a
+/// document: no valid event is deeper, and [`decode_event`] refuses deeper
+/// JSON as `json.depth` before anything parses it. A later version of the
+/// format may raise it, for MUI-069's `{"selection": …}` target, say; its
+/// changelog will say so. Since the depth is checked before the version, a
+/// later version's event nested deeper is refused by this one as
+/// `json.depth`, not `version`.
+pub const MAX_INTENT_DEPTH: usize = 3;
+
 /// An event for the host.
 ///
 /// More events may come (MUI-069): match with a wildcard arm that fails
@@ -291,7 +306,12 @@ fn edit_from(edit: EditJson) -> TextEdit {
 
 /// Read a `manyui-intent/1` event, for a host in Rust. It is not checked
 /// against any document: the host does that with the document it showed.
+///
+/// JSON whose arrays and objects nest deeper than [`MAX_INTENT_DEPTH`],
+/// anywhere, is refused as `json.depth` by [`crate::check_intent_depth`]
+/// before anything parses it.
 pub fn decode_event(json: &str) -> Result<Event, JsonError> {
+    crate::check_intent_depth(json.as_bytes())?;
     #[derive(Deserialize)]
     struct Probe {
         version: Option<String>,
