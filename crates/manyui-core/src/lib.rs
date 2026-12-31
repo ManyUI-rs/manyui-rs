@@ -17,6 +17,7 @@ mod drawing;
 mod entry;
 mod focus;
 mod icon;
+mod initial_focus;
 mod instrument;
 mod intent;
 mod layout;
@@ -56,6 +57,7 @@ pub use entry::{
 };
 pub use focus::{ListFocus, ListKey, TileFocus, TileKey, NEED_BLOCK};
 pub use icon::{Icon, IconLabels, IconProblem};
+pub use initial_focus::InitialFocusProblem;
 pub use instrument::{
     instrument_text, InstrumentKind, InstrumentProblem, NonFinite, Range, RangeRole, TraitValue,
     INSTRUMENT_CONTRACT_NOTICE, INSTRUMENT_CONTRACT_VERSION, MAX_INSTRUMENT_ITEMS,

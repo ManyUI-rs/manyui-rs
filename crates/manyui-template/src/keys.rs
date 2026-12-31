@@ -193,6 +193,10 @@ pub(crate) const DOCUMENT: &[Key] = &[
     opt("back", BOOLEAN),
     opt("dir", DIR),
     opt("lang", Kind::Text(TextRule::Lang)),
+    // The focus zone a new screen starts in (MUI-075 IF-10): a literal, or
+    // a parameter, since where the person came from is run-time state; the
+    // filled document is checked by the core like any other.
+    opt("initial_focus", TEXT),
 ];
 
 const GROUP: &[Key] = &[req("label", TEXT), opt("children", Kind::Children)];

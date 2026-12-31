@@ -16,8 +16,10 @@
 //! `format = "manyui-template/1"`, on the first line that is neither blank
 //! nor a comment, then the document-level keys of
 //! `manyui-document/1` (`screen_id`, `title`, `ok`, `back`, `dir`, `lang`,
-//! `actions`, `literal`, `requires_full_view`), with the same names and
-//! meanings. The widget tree is flat: each widget is a `[[widget]]` table
+//! `actions`, `literal`, `requires_full_view`, `initial_focus`), with the
+//! same names and meanings. `initial_focus` (MUI-075 IF-10) may be a
+//! parameter, a text naming a widget, or absent: where the person came
+//! from is run-time state, and the filled document is checked as any is. The widget tree is flat: each widget is a `[[widget]]` table
 //! naming its group with `in`, depth first, each group's children
 //! contiguous; exactly one has no `in`, the root. Footer widgets are
 //! `[[footer]]` tables, without `in`, and hold no group. Column marks are

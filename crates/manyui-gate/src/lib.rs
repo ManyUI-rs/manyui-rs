@@ -43,6 +43,12 @@
 //! enabled choice of the document is refused, never moved: the gate then
 //! draws nothing until a document is accepted.
 //!
+//! A document may name the zone a new screen starts in
+//! ([`Document::initial_focus`], MUI-075): [`Controller::new`] focuses it,
+//! and a controller that follows a revision of the same screen ignores it
+//! (IF-11, IF-12). On a new screen, a focused choice the host gives wins
+//! over it, and `None` leaves it (IF-13, IF-14).
+//!
 //! On the same screen, the host says why its focus changed with
 //! [`ControllerGate::replace_document_focused_by`] and a [`FocusCause`]:
 //! the person's key, or anything else, such as a revision that made the
@@ -153,7 +159,13 @@ pub trait Controller: Clone {
     /// What a draw laid out, such as page bounds.
     type Page: Copy;
 
-    /// The initial state for `document`.
+    /// The initial state for `document`, a new screen: its focus on the
+    /// document's initial focus when it names one
+    /// ([`Document::initial_focus`], MUI-075 IF-11), else on the
+    /// renderer's first focus. The gate calls it for its first document
+    /// and for every document with another screen ID, never for a revision
+    /// of the screen on display, which the controller follows by ID and on
+    /// which it ignores the mark (IF-12).
     fn new(document: &Document) -> Self;
     /// Apply one key to the document drawn from this state.
     fn handle(&mut self, document: &Document, key: Self::Key)
@@ -313,11 +325,21 @@ impl<C: Controller> ControllerGate<C> {
     /// that enabled choice, `None` focuses no choice. Refused with
     /// [`GateError::UnknownChoice`] when `id` is not an enabled choice of
     /// the document.
+    ///
+    /// On a document that names an initial focus
+    /// ([`Document::initial_focus`], MUI-075), `Some(id)` wins over it, and
+    /// `None` means no choice from the host: the initial focus stands
+    /// (IF-13, IF-14). A gate built again on a screen already shown starts
+    /// again from the mark, so a host that rebuilds one gives the current
+    /// focus: its focused choice, or a mark naming the zone that has the
+    /// focus now (IF-12).
     pub fn new_focused(document: Document, focus: Option<&str>) -> Result<Self, GateError> {
         let mut gate = Self::new(document)?;
-        gate.controller
-            .set_focused_choice(&gate.document, focus)
-            .map_err(|_| GateError::UnknownChoice)?;
+        if focus.is_some() || gate.document.initial_focus().is_none() {
+            gate.controller
+                .set_focused_choice(&gate.document, focus)
+                .map_err(|_| GateError::UnknownChoice)?;
+        }
         Ok(gate)
     }
 
@@ -367,7 +389,11 @@ impl<C: Controller> ControllerGate<C> {
 
     /// [`Self::replace_document`] with the host's focused choice, which
     /// replaces the gate's own: `Some(id)` focuses that enabled choice,
-    /// `None` focuses no choice.
+    /// `None` focuses no choice. On a new screen whose document names an
+    /// initial focus ([`Document::initial_focus`], MUI-075), `Some(id)`
+    /// wins over it, and `None` means no choice from the host: the initial
+    /// focus stands (IF-13, IF-14). On the same screen, the mark is ignored
+    /// and `None` keeps this meaning (IF-12).
     ///
     /// When `id` is not an enabled choice of the new document, nothing is
     /// replaced, keys close, and draws are refused until a document is
@@ -392,7 +418,8 @@ impl<C: Controller> ControllerGate<C> {
     /// [`FocusCause::Revision`]. On the same screen ID the controller gets
     /// the cause ([`Controller::set_focused_choice_by`]); a new screen has
     /// no earlier focus, so nothing moved and the cause is not passed, as
-    /// with [`Self::new_focused`].
+    /// with [`Self::new_focused`], and `None` leaves a new screen's initial
+    /// focus, as there (MUI-075 IF-14).
     pub fn replace_document_focused_by(
         &mut self,
         document: Document,
@@ -407,6 +434,9 @@ impl<C: Controller> ControllerGate<C> {
         };
         let focused = if same {
             controller.set_focused_choice_by(&document, focus, cause)
+        } else if focus.is_none() && document.initial_focus().is_some() {
+            // No choice from the host: the initial focus stands (IF-14).
+            Ok(())
         } else {
             controller.set_focused_choice(&document, focus)
         };
