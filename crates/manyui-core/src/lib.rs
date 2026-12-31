@@ -64,7 +64,8 @@ pub use instrument::{
 };
 pub use intent::{IntentError, ItemAction, ItemIntent};
 pub use layout::{
-    collection_lines, CollectionLayout, CollectionLine, Fit, CUT_MARKER, TREE_INDENT_LEVELS,
+    collection_lines, CollectionLayout, CollectionLine, CollectionPlan, Fit, CUT_MARKER,
+    TREE_INDENT_LEVELS,
 };
 pub use menu::{
     bare_shortcut_refused, commands_act, has_menus, menu_entries, menu_separator_before,

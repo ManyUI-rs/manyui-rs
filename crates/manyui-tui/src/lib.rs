@@ -83,6 +83,8 @@ mod present;
 mod private;
 mod regions;
 mod tiles;
+#[cfg(test)]
+mod visible_tests;
 
 pub use copy::{CopyError, CopySent, TerminalClipboard, OSC52_MAX_TEXT};
 #[cfg(feature = "crossterm")]

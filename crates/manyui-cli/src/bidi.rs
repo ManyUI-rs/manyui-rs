@@ -254,6 +254,19 @@ pub fn prepare_marked(text: &str, field: Field, mark: usize) -> (Cow<'_, str>, u
     if text.is_empty() {
         return (Cow::Borrowed(text), mark);
     }
+    // Printable ASCII in a left-to-right screen, not literal (which shows
+    // `<` escaped): nothing to escape, isolate or replace, as below.
+    if field.base == Direction::Ltr
+        && !field.literal
+        && text.bytes().all(|byte| (0x20..0x7f).contains(&byte))
+    {
+        return (Cow::Borrowed(text), mark);
+    }
+    prepare_any(text, field, mark)
+}
+
+/// [`prepare_marked`] without its shortcut for printable ASCII.
+fn prepare_any(text: &str, field: Field, mark: usize) -> (Cow<'_, str>, usize) {
     let isolated = field.base == Direction::Rtl
         || text.chars().any(|c| {
             (right_to_left(c) && !console_escaped(c, &field))
@@ -1011,6 +1024,37 @@ pub fn collection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printable_ascii_is_prepared_as_it_was() {
+        let printable: String = (0x20u8..0x7f).map(char::from).collect();
+        let mut texts = vec![printable.clone(), "a".into(), " ".into(), "1.5 KiB".into()];
+        texts.extend(printable.chars().map(String::from));
+        texts.extend(printable.chars().map(|c| format!("x{c}<{c}y 0")));
+        for text in &texts {
+            for (breaks, placeholders, escapes) in [
+                (false, false, false),
+                (true, false, false),
+                (true, true, false),
+                (false, false, true),
+            ] {
+                let field = Field {
+                    base: Direction::Ltr,
+                    literal: false,
+                    breaks,
+                    placeholders,
+                    escapes,
+                };
+                for mark in [0, text.len() / 2, text.len()] {
+                    assert_eq!(
+                        prepare_marked(text, field, mark),
+                        prepare_any(text, field, mark),
+                        "{text:?}"
+                    );
+                }
+            }
+        }
+    }
 
     const HEBREW: &str = "\u{5E9}\u{5DC}\u{5D5}\u{5DD}";
     const ARABIC: &str = "\u{645}\u{631}\u{62D}\u{628}\u{627}";

@@ -97,74 +97,494 @@ pub const CUT_MARKER: &str = "~";
 /// up to [`TREE_INDENT_LEVELS`], after `[+]`, `[-]` or blanks; a windowed
 /// tree's ancestors come first as a path (`home > alice`) and a window
 /// last as `[first-last/total]`.
+///
+/// The same lines as [`CollectionPlan::head`], then
+/// [`CollectionPlan::row_line`] for each row held, then
+/// [`CollectionPlan::tail`].
 pub fn collection_lines<'a>(
     widget: &'a Widget,
     layout: &CollectionLayout<'_>,
 ) -> Option<Vec<CollectionLine<'a>>> {
-    let mut lines = Vec::new();
-    // Each row's icon marker, indexed once (GV-11); none without icons.
-    let icons: BTreeMap<&str, Icon> = layout
-        .icons
-        .iter()
-        .map(|(item, icon)| (item.as_str(), *icon))
-        .collect();
-    let icon_marker = |id: &str| -> String {
-        if layout.icons.is_empty() {
-            return String::new();
-        }
-        let marker = icons.get(id).map_or(' ', |icon| icon.text_marker());
-        format!("{marker} ")
-    };
-    let (columns, sort, window, rows): (_, _, _, Vec<(&str, String, &[String])>) = match widget {
-        Widget::Tree {
-            columns,
-            rows,
-            window,
-            ancestors,
-            ..
-        } => {
-            if !ancestors.is_empty() {
-                lines.push(CollectionLine {
-                    text: ancestors.join(" > "),
-                    item: None,
-                    position: None,
-                    cut: false,
-                });
-            }
-            let offset = window.map_or(0, |window| window.offset);
-            let indent = tree_indent(rows, columns.len(), offset, layout);
-            let rows = rows
-                .iter()
-                .map(|row| {
-                    let marker = match (row.expandable, row.expanded) {
-                        (true, true) => "[-] ",
-                        (true, false) => "[+] ",
-                        (false, _) => "    ",
-                    };
-                    let lead = indentation(row.depth, indent);
-                    let icon = icon_marker(&row.id);
-                    (row.id.as_str(), lead + marker + &icon, &row.cells[..])
-                })
-                .collect();
-            (columns, None, *window, rows)
-        }
-        Widget::Table {
-            columns,
-            sort,
-            rows,
-            window,
-            ..
-        } => {
-            let rows = rows
-                .iter()
-                .map(|row| (row.id.as_str(), icon_marker(&row.id), &row.cells[..]))
-                .collect();
-            (columns, *sort, *window, rows)
-        }
-        _ => return None,
-    };
-    rows_lines(columns, sort, window, rows, layout, &mut lines);
+    let (plan, texts) = CollectionPlan::measure(widget, layout)?;
+    let mut lines: Vec<CollectionLine<'a>> = plan.head();
+    let ids = row_ids(widget);
+    lines.reserve(texts.len() + 1);
+    for (index, (id, texts)) in ids.into_iter().zip(texts).enumerate() {
+        lines.push(plan.format_row(index, id, &texts));
+    }
+    lines.extend(plan.tail());
     Some(lines)
+}
+
+/// The item IDs of a tree's or table's rows, in order; empty otherwise.
+fn row_ids(widget: &Widget) -> Vec<&str> {
+    match widget {
+        Widget::Tree { rows, .. } => rows.iter().map(|row| row.id.as_str()).collect(),
+        Widget::Table { rows, .. } => rows.iter().map(|row| row.id.as_str()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The ID and cells of row `index` of a tree or table.
+fn row_at(widget: &Widget, index: usize) -> Option<(&str, &[String])> {
+    match widget {
+        Widget::Tree { rows, .. } => rows
+            .get(index)
+            .map(|row| (row.id.as_str(), row.cells.as_slice())),
+        Widget::Table { rows, .. } => rows
+            .get(index)
+            .map(|row| (row.id.as_str(), row.cells.as_slice())),
+        _ => None,
+    }
+}
+
+/// A tree's or table's layout, measured once over every row held: the
+/// widths of its columns, the columns shown and how each row starts. A
+/// renderer that draws only some rows formats just those with
+/// [`Self::row_line`], each exactly as [`collection_lines`] lays it out:
+/// the cost of formatting no longer grows with the rows held, only that of
+/// measuring them (MUI-026).
+#[derive(Clone, Debug)]
+pub struct CollectionPlan {
+    /// The path header and the column headers.
+    head: Vec<String>,
+    /// The window's range, `[first-last/total]`.
+    tail: Option<String>,
+    /// The absolute position of the first row held.
+    offset: u64,
+    /// Each row's indentation, `[+]` marker and icon marker, before its
+    /// first cell.
+    leads: Vec<String>,
+    aligns: Vec<Align>,
+    /// For each decimal column (GV-33), the widest parts before and after
+    /// the alignment point, and its mark.
+    decimal: Vec<Option<(char, usize, usize)>>,
+    widths: Vec<usize>,
+    /// The columns shown, from the left.
+    shown: usize,
+    number_width: usize,
+    lead_width: usize,
+    marker: bool,
+    focused: Option<String>,
+    width: fn(&str) -> usize,
+    fit: Option<Fit>,
+    untrusted: Vec<usize>,
+    direction: Direction,
+}
+
+impl CollectionPlan {
+    /// The plan of `widget` when it is a tree or table, else `None`.
+    pub fn new(widget: &Widget, layout: &CollectionLayout<'_>) -> Option<Self> {
+        Self::measure(widget, layout).map(|(plan, _)| plan)
+    }
+
+    /// The plan, and each row's cells as measured.
+    fn measure(widget: &Widget, layout: &CollectionLayout<'_>) -> Option<(Self, Vec<Vec<String>>)> {
+        // Each row's icon marker, indexed once (GV-11); none without icons.
+        let icons: BTreeMap<&str, Icon> = layout
+            .icons
+            .iter()
+            .map(|(item, icon)| (item.as_str(), *icon))
+            .collect();
+        let icon_marker = |id: &str| -> String {
+            if layout.icons.is_empty() {
+                return String::new();
+            }
+            let marker = icons.get(id).map_or(' ', |icon| icon.text_marker());
+            format!("{marker} ")
+        };
+        let mut head = Vec::new();
+        let (columns, sort, window, leads, cells): (_, _, _, Vec<String>, Vec<&[String]>) =
+            match widget {
+                Widget::Tree {
+                    columns,
+                    rows,
+                    window,
+                    ancestors,
+                    ..
+                } => {
+                    if !ancestors.is_empty() {
+                        head.push(ancestors.join(" > "));
+                    }
+                    let offset = window.map_or(0, |window| window.offset);
+                    let indent = tree_indent(rows, columns.len(), offset, layout);
+                    let leads = rows
+                        .iter()
+                        .map(|row| {
+                            let marker = match (row.expandable, row.expanded) {
+                                (true, true) => "[-] ",
+                                (true, false) => "[+] ",
+                                (false, _) => "    ",
+                            };
+                            let lead = indentation(row.depth, indent);
+                            let icon = icon_marker(&row.id);
+                            lead + marker + &icon
+                        })
+                        .collect();
+                    let cells = rows.iter().map(|row| &row.cells[..]).collect();
+                    (columns, None, *window, leads, cells)
+                }
+                Widget::Table {
+                    columns,
+                    sort,
+                    rows,
+                    window,
+                    ..
+                } => {
+                    let leads = rows.iter().map(|row| icon_marker(&row.id)).collect();
+                    let cells = rows.iter().map(|row| &row.cells[..]).collect();
+                    (columns, *sort, *window, leads, cells)
+                }
+                _ => return None,
+            };
+        let mut plan = Self {
+            head,
+            tail: None,
+            offset: window.map_or(0, |window| window.offset),
+            leads,
+            aligns: columns.iter().map(|column| column.align).collect(),
+            decimal: Vec::new(),
+            widths: Vec::new(),
+            shown: columns.len(),
+            number_width: 0,
+            lead_width: 0,
+            marker: layout.marker,
+            focused: layout.focused.map(ToOwned::to_owned),
+            width: layout.width,
+            fit: layout.fit,
+            untrusted: layout.untrusted.to_vec(),
+            direction: layout.direction,
+        };
+        let texts = plan.measure_rows(columns, sort, window, &cells, layout);
+        Some((plan, texts))
+    }
+
+    /// The path header and the column headers, before the rows.
+    pub fn head(&self) -> Vec<CollectionLine<'static>> {
+        self.head
+            .iter()
+            .map(|text| CollectionLine {
+                text: text.clone(),
+                item: None,
+                position: None,
+                cut: false,
+            })
+            .collect()
+    }
+
+    /// The window's range, after the rows, when the widget is windowed.
+    pub fn tail(&self) -> Option<CollectionLine<'static>> {
+        self.tail.as_ref().map(|text| CollectionLine {
+            text: text.clone(),
+            item: None,
+            position: None,
+            cut: false,
+        })
+    }
+
+    /// The number of rows held.
+    pub fn rows(&self) -> usize {
+        self.leads.len()
+    }
+
+    /// The line of row `index` of `widget`, the widget this plan was made
+    /// for, exactly as [`collection_lines`] lays it out; `None` beyond the
+    /// rows held or for another kind of widget. A widget other than the one
+    /// measured gives a line laid out with this plan's widths and columns,
+    /// which may be misaligned, cut or padded otherwise, never a panic.
+    pub fn row_line<'w>(&self, widget: &'w Widget, index: usize) -> Option<CollectionLine<'w>> {
+        let (id, cells) = row_at(widget, index)?;
+        let lead = self.leads.get(index)?;
+        let mut texts = self.texts(lead, cells);
+        self.pad_decimal(&mut texts);
+        Some(self.format_row(index, id, &texts))
+    }
+
+    /// The widest a row's line can be: the sum of the widths of its parts,
+    /// the marker, the number, each column shown at its width and the gaps
+    /// between them. A renderer that measures a line as the sum of its
+    /// parts' widths, as when no part joins the next into one grapheme
+    /// cluster, can tell from it alone that every row fits a width.
+    pub fn max_row_width(&self) -> usize {
+        match self.shown {
+            // `{position}) ~`, or `{position})` without columns.
+            0 => self.lead_width + 1,
+            shown => self.lead_width + self.widths[..shown].iter().sum::<usize>() + 2 * (shown - 1),
+        }
+    }
+
+    /// A row's cells before decimal padding: untrusted ones escaped, the
+    /// first after `lead`.
+    fn texts(&self, lead: &str, cells: &[String]) -> Vec<String> {
+        cells
+            .iter()
+            .enumerate()
+            .map(|(index, cell)| {
+                let cell = if self.untrusted.contains(&index) {
+                    crate::escape_untrusted(cell)
+                } else {
+                    cell.clone()
+                };
+                if index == 0 {
+                    format!("{lead}{cell}")
+                } else {
+                    cell
+                }
+            })
+            .collect()
+    }
+
+    /// The width of `text`'s parts before and after its alignment point.
+    fn split(&self, text: &str, mark: char) -> (usize, usize) {
+        let point = alignment_point(text, mark);
+        ((self.width)(&text[..point]), (self.width)(&text[point..]))
+    }
+
+    /// Cells of a decimal column padded to their alignment point (GV-33),
+    /// to be end-aligned as a block.
+    fn pad_decimal(&self, texts: &mut [String]) {
+        for (index, decimal) in self.decimal.iter().enumerate() {
+            let (Some((mark, before, after)), Some(text)) = (decimal, texts.get_mut(index)) else {
+                continue;
+            };
+            let (left, right) = self.split(text, *mark);
+            // Saturating: a widget other than the one measured may hold a
+            // wider cell, which is then misaligned, never a panic.
+            let (start, end) = match self.direction {
+                Direction::Ltr => (before.saturating_sub(left), after.saturating_sub(right)),
+                Direction::Rtl => (after.saturating_sub(right), before.saturating_sub(left)),
+            };
+            *text = format!("{}{text}{}", " ".repeat(start), " ".repeat(end));
+        }
+    }
+
+    /// Measure every row: the header, the decimal columns, the widths and
+    /// the columns shown. Returns each row's cells as measured.
+    fn measure_rows(
+        &mut self,
+        columns: &[Column],
+        sort: Option<Sort>,
+        window: Option<Window>,
+        cells: &[&[String]],
+        layout: &CollectionLayout<'_>,
+    ) -> Vec<Vec<String>> {
+        let width = self.width;
+        let count = cells.len() as u64;
+        let last = self.offset + count;
+        self.number_width = last.max(1).to_string().len();
+        let header: Vec<String> = columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| {
+                let mark = match sort {
+                    Some(sort) if sort.column == index => match sort.direction {
+                        SortDirection::Ascending => " ^",
+                        SortDirection::Descending => " v",
+                    },
+                    _ => "",
+                };
+                if layout.untrusted.contains(&index) {
+                    format!("{}{mark} ({})", column.header, layout.untrusted_mark)
+                } else {
+                    format!("{}{mark}", column.header)
+                }
+            })
+            .collect();
+        // The widest indentation and marker before a name (trees only).
+        let lead_max = self.leads.iter().map(|lead| width(lead)).max().unwrap_or(0);
+        let mut body: Vec<Vec<String>> = self
+            .leads
+            .iter()
+            .zip(cells)
+            .map(|(lead, cells)| self.texts(lead, cells))
+            .collect();
+        // Cells of a decimal column padded to their alignment point (GV-33),
+        // then end-aligned as a block.
+        self.decimal = columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| match column.align {
+                Align::Decimal(mark) => {
+                    let (before, after) = body
+                        .iter()
+                        .filter_map(|texts| texts.get(index))
+                        .map(|text| self.split(text, mark))
+                        .fold((0, 0), |(b, a), (before, after)| {
+                            (b.max(before), a.max(after))
+                        });
+                    Some((mark, before, after))
+                }
+                _ => None,
+            })
+            .collect();
+        for texts in &mut body {
+            self.pad_decimal(texts);
+        }
+        let mut widths: Vec<usize> = header.iter().map(|text| width(text)).collect();
+        for texts in &body {
+            for (column, text) in widths.iter_mut().zip(texts) {
+                *column = (*column).max(width(text));
+            }
+        }
+        let lead_width = if layout.marker { 2 } else { 0 } + self.number_width + 2;
+        // Columns shown: all, unless fitting drops some from the right.
+        let mut shown = columns.len();
+        if let Some(fit) = layout.fit {
+            let total = |widths: &[usize], shown: usize| {
+                lead_width + widths[..shown].iter().sum::<usize>() + 2 * shown.saturating_sub(1)
+            };
+            // Hidden columns are counted in the header (` +2`), which must fit.
+            let hidden = |shown: usize| match columns.len() - shown {
+                0 => 0,
+                n => format!(" +{n}").len(),
+            };
+            let fits = |widths: &[usize], shown: usize| {
+                total(widths, shown) + hidden(shown) <= fit.columns
+            };
+            // The first start-aligned column is the one cut, else the first
+            // centred one, cut as a start-aligned one (GV-31).
+            let name = columns
+                .iter()
+                .position(|c| c.align == Align::Start)
+                .or_else(|| columns.iter().position(|c| c.align == Align::Center));
+            let natural = name.map(|name| widths[name]);
+            // The name absorbs the shortage, down to a few columns...
+            if let Some(name) = name {
+                let over = total(&widths, shown).saturating_sub(fit.columns);
+                // The lead is part of the first cell; the floor is the name's.
+                let lead = if name == 0 { lead_max } else { 0 };
+                let floor = widths[name].min(lead + NAME_COLUMNS);
+                widths[name] = widths[name].saturating_sub(over).max(floor);
+            }
+            // ...then columns after it are dropped from the right...
+            let keep = name.map_or(0, |name| name + 1);
+            while shown > keep && !fits(&widths, shown) {
+                shown -= 1;
+            }
+            if let (Some(name), Some(natural)) = (name.filter(|name| *name < shown), natural) {
+                // ...the name shrinks further only if it still does not fit, and
+                // gets back any room the dropped columns freed.
+                let excess = (total(&widths, shown) + hidden(shown)).saturating_sub(fit.columns);
+                // A first column keeps its icon markers whole (GV-11), and the
+                // lead before them.
+                let keep = match name == 0 && !layout.icons.is_empty() {
+                    true => lead_max + CUT_MARKER.len(),
+                    false => CUT_MARKER.len(),
+                };
+                widths[name] = widths[name].saturating_sub(excess).max(keep);
+                let room = fit
+                    .columns
+                    .saturating_sub(total(&widths, shown) + hidden(shown));
+                widths[name] = natural.min(widths[name] + room);
+            }
+            while shown > 0 && !fits(&widths, shown) {
+                shown -= 1;
+            }
+        }
+        self.widths = widths;
+        self.shown = shown;
+        self.lead_width = lead_width;
+        if !columns.is_empty() {
+            let mut text = format!("{}{}", " ".repeat(lead_width), self.align(&header));
+            text.truncate(text.trim_end().len());
+            if shown < columns.len() {
+                text.push_str(&format!(" +{}", columns.len() - shown));
+            }
+            self.head.push(text);
+        }
+        self.tail = window.map(|window| {
+            if count == 0 {
+                format!("[0/{}]", window.total)
+            } else {
+                format!("[{}-{last}/{}]", self.offset + 1, window.total)
+            }
+        });
+        body
+    }
+
+    /// A cell fitted in its column: cut with [`CUT_MARKER`] when wider.
+    fn cell(&self, text: &str, column_width: usize, untrusted: bool) -> String {
+        match self.fit {
+            Some(fit) if (self.width)(text) > column_width => {
+                let room = column_width.saturating_sub(CUT_MARKER.len());
+                // Untrusted text is cut between escapes, on its own text:
+                // an escape is shown whole or not at all.
+                let kept = if untrusted {
+                    crate::untrusted::cut_escaped(text, room, self.width, fit.cut)
+                } else {
+                    (fit.cut)(text, room)
+                };
+                format!("{kept}{CUT_MARKER}")
+            }
+            _ => text.to_owned(),
+        }
+    }
+
+    /// The columns shown of `texts`, each fitted, padded and aligned.
+    fn align(&self, texts: &[String]) -> String {
+        let mut line = String::new();
+        for (index, ((text, column_width), align)) in texts
+            .iter()
+            .zip(&self.widths)
+            .zip(&self.aligns)
+            .take(self.shown)
+            .enumerate()
+        {
+            if index > 0 {
+                line.push_str("  ");
+            }
+            let text = &self.cell(text, *column_width, self.untrusted.contains(&index));
+            let pad = " ".repeat(column_width.saturating_sub((self.width)(text)));
+            match align {
+                Align::Start => {
+                    line.push_str(text);
+                    line.push_str(&pad);
+                }
+                // The odd cell of padding on the end side (GV-31).
+                Align::Center => {
+                    let (start, end) = pad.split_at(pad.len() / 2);
+                    line.push_str(start);
+                    line.push_str(text);
+                    line.push_str(end);
+                }
+                // A number is drawn as `End` (GV-32), and a decimal cell,
+                // already padded to its point, as one block (GV-33).
+                Align::End | Align::Number | Align::Decimal(_) => {
+                    line.push_str(&pad);
+                    line.push_str(text);
+                }
+            }
+        }
+        line.trim_end().to_owned()
+    }
+
+    /// The line of row `index`, `id`, from its measured cells.
+    fn format_row<'w>(&self, index: usize, id: &'w str, texts: &[String]) -> CollectionLine<'w> {
+        let position = self.offset + index as u64 + 1;
+        let number_width = self.number_width;
+        let marker = match self.marker {
+            true if self.focused.as_deref() == Some(id) => "> ",
+            true => "  ",
+            false => "",
+        };
+        let cut = self.shown < self.aligns.len()
+            || texts
+                .iter()
+                .zip(&self.widths)
+                .any(|(text, column_width)| (self.width)(text) > *column_width);
+        let cells = if self.shown == 0 && !self.aligns.is_empty() {
+            CUT_MARKER.to_owned()
+        } else {
+            self.align(texts)
+        };
+        let text = format!("{marker}{position:>number_width$}) {cells}");
+        CollectionLine {
+            text: text.trim_end().to_owned(),
+            item: Some(id),
+            position: Some(position),
+            cut: cut && self.fit.is_some(),
+        }
+    }
 }
 
 /// How a tree indents its rows: up to `levels` levels, a deeper row then
@@ -244,256 +664,6 @@ fn tree_indent(
                 .min_by_key(|indent| (lead(*indent), core::cmp::Reverse(indent.levels)))
         })
         .unwrap_or(INDENT)
-}
-
-fn rows_lines<'a>(
-    columns: &[Column],
-    sort: Option<Sort>,
-    window: Option<Window>,
-    rows: Vec<(&'a str, String, &[String])>,
-    layout: &CollectionLayout<'_>,
-    lines: &mut Vec<CollectionLine<'a>>,
-) {
-    let width = layout.width;
-    let offset = window.map_or(0, |window| window.offset);
-    let count = rows.len() as u64;
-    let last = offset + count;
-    let number_width = last.max(1).to_string().len();
-    let header: Vec<String> = columns
-        .iter()
-        .enumerate()
-        .map(|(index, column)| {
-            let mark = match sort {
-                Some(sort) if sort.column == index => match sort.direction {
-                    SortDirection::Ascending => " ^",
-                    SortDirection::Descending => " v",
-                },
-                _ => "",
-            };
-            if layout.untrusted.contains(&index) {
-                format!("{}{mark} ({})", column.header, layout.untrusted_mark)
-            } else {
-                format!("{}{mark}", column.header)
-            }
-        })
-        .collect();
-    // The widest indentation and marker before a name (trees only).
-    let lead_max = rows
-        .iter()
-        .map(|(_, lead, _)| width(lead))
-        .max()
-        .unwrap_or(0);
-    let mut body: Vec<(u64, &str, Vec<String>)> = (offset + 1..)
-        .zip(rows)
-        .map(|(position, (id, lead, cells))| {
-            let texts = cells
-                .iter()
-                .enumerate()
-                .map(|(index, cell)| {
-                    let cell = if layout.untrusted.contains(&index) {
-                        crate::escape_untrusted(cell)
-                    } else {
-                        cell.clone()
-                    };
-                    if index == 0 {
-                        format!("{lead}{cell}")
-                    } else {
-                        cell
-                    }
-                })
-                .collect();
-            (position, id, texts)
-        })
-        .collect();
-    // Cells of a decimal column padded to their alignment point (GV-33),
-    // then end-aligned as a block.
-    for (index, column) in columns.iter().enumerate() {
-        if let Align::Decimal(mark) = column.align {
-            let split = |text: &String| {
-                let point = alignment_point(text, mark);
-                (width(&text[..point]), width(&text[point..]))
-            };
-            let (before, after) = body
-                .iter()
-                .filter_map(|(_, _, texts)| texts.get(index))
-                .map(split)
-                .fold((0, 0), |(b, a), (before, after)| {
-                    (b.max(before), a.max(after))
-                });
-            for (_, _, texts) in &mut body {
-                if let Some(text) = texts.get_mut(index) {
-                    let (left, right) = split(text);
-                    let (start, end) = match layout.direction {
-                        Direction::Ltr => (before - left, after - right),
-                        Direction::Rtl => (after - right, before - left),
-                    };
-                    *text = format!("{}{text}{}", " ".repeat(start), " ".repeat(end));
-                }
-            }
-        }
-    }
-    let mut widths: Vec<usize> = header.iter().map(|text| width(text)).collect();
-    for (_, _, texts) in &body {
-        for (column, text) in widths.iter_mut().zip(texts) {
-            *column = (*column).max(width(text));
-        }
-    }
-    let lead_width = if layout.marker { 2 } else { 0 } + number_width + 2;
-    // Columns shown: all, unless fitting drops some from the right.
-    let mut shown = columns.len();
-    if let Some(fit) = layout.fit {
-        let total = |widths: &[usize], shown: usize| {
-            lead_width + widths[..shown].iter().sum::<usize>() + 2 * shown.saturating_sub(1)
-        };
-        // Hidden columns are counted in the header (` +2`), which must fit.
-        let hidden = |shown: usize| match columns.len() - shown {
-            0 => 0,
-            n => format!(" +{n}").len(),
-        };
-        let fits =
-            |widths: &[usize], shown: usize| total(widths, shown) + hidden(shown) <= fit.columns;
-        // The first start-aligned column is the one cut, else the first
-        // centred one, cut as a start-aligned one (GV-31).
-        let name = columns
-            .iter()
-            .position(|c| c.align == Align::Start)
-            .or_else(|| columns.iter().position(|c| c.align == Align::Center));
-        let natural = name.map(|name| widths[name]);
-        // The name absorbs the shortage, down to a few columns...
-        if let Some(name) = name {
-            let over = total(&widths, shown).saturating_sub(fit.columns);
-            // The lead is part of the first cell; the floor is the name's.
-            let lead = if name == 0 { lead_max } else { 0 };
-            let floor = widths[name].min(lead + NAME_COLUMNS);
-            widths[name] = widths[name].saturating_sub(over).max(floor);
-        }
-        // ...then columns after it are dropped from the right...
-        let keep = name.map_or(0, |name| name + 1);
-        while shown > keep && !fits(&widths, shown) {
-            shown -= 1;
-        }
-        if let (Some(name), Some(natural)) = (name.filter(|name| *name < shown), natural) {
-            // ...the name shrinks further only if it still does not fit, and
-            // gets back any room the dropped columns freed.
-            let excess = (total(&widths, shown) + hidden(shown)).saturating_sub(fit.columns);
-            // A first column keeps its icon markers whole (GV-11), and the
-            // lead before them.
-            let keep = match name == 0 && !layout.icons.is_empty() {
-                true => lead_max + CUT_MARKER.len(),
-                false => CUT_MARKER.len(),
-            };
-            widths[name] = widths[name].saturating_sub(excess).max(keep);
-            let room = fit
-                .columns
-                .saturating_sub(total(&widths, shown) + hidden(shown));
-            widths[name] = natural.min(widths[name] + room);
-        }
-        while shown > 0 && !fits(&widths, shown) {
-            shown -= 1;
-        }
-    }
-    let cell = |text: &String, column_width: usize, untrusted: bool| -> String {
-        match layout.fit {
-            Some(fit) if width(text) > column_width => {
-                let room = column_width.saturating_sub(CUT_MARKER.len());
-                // Untrusted text is cut between escapes, on its own text:
-                // an escape is shown whole or not at all.
-                let kept = if untrusted {
-                    crate::untrusted::cut_escaped(text, room, width, fit.cut)
-                } else {
-                    (fit.cut)(text, room)
-                };
-                format!("{kept}{CUT_MARKER}")
-            }
-            _ => text.clone(),
-        }
-    };
-    let align = |texts: &[String]| -> String {
-        let mut line = String::new();
-        for (index, ((text, column_width), column)) in texts
-            .iter()
-            .zip(&widths)
-            .zip(columns)
-            .take(shown)
-            .enumerate()
-        {
-            if index > 0 {
-                line.push_str("  ");
-            }
-            let text = &cell(text, *column_width, layout.untrusted.contains(&index));
-            let pad = " ".repeat(column_width.saturating_sub(width(text)));
-            match column.align {
-                Align::Start => {
-                    line.push_str(text);
-                    line.push_str(&pad);
-                }
-                // The odd cell of padding on the end side (GV-31).
-                Align::Center => {
-                    let (start, end) = pad.split_at(pad.len() / 2);
-                    line.push_str(start);
-                    line.push_str(text);
-                    line.push_str(end);
-                }
-                // A number is drawn as `End` (GV-32), and a decimal cell,
-                // already padded to its point, as one block (GV-33).
-                Align::End | Align::Number | Align::Decimal(_) => {
-                    line.push_str(&pad);
-                    line.push_str(text);
-                }
-            }
-        }
-        line.trim_end().to_owned()
-    };
-    if !columns.is_empty() {
-        let mut text = format!("{}{}", " ".repeat(lead_width), align(&header));
-        text.truncate(text.trim_end().len());
-        if shown < columns.len() {
-            text.push_str(&format!(" +{}", columns.len() - shown));
-        }
-        lines.push(CollectionLine {
-            text,
-            item: None,
-            position: None,
-            cut: false,
-        });
-    }
-    for (position, id, texts) in body {
-        let marker = match layout.marker {
-            true if layout.focused == Some(id) => "> ",
-            true => "  ",
-            false => "",
-        };
-        let cut = shown < columns.len()
-            || texts
-                .iter()
-                .zip(&widths)
-                .any(|(text, column_width)| width(text) > *column_width);
-        let cells = if shown == 0 && !columns.is_empty() {
-            CUT_MARKER.to_owned()
-        } else {
-            align(&texts)
-        };
-        let text = format!("{marker}{position:>number_width$}) {cells}");
-        lines.push(CollectionLine {
-            text: text.trim_end().to_owned(),
-            item: Some(id),
-            position: Some(position),
-            cut: cut && layout.fit.is_some(),
-        });
-    }
-    if let Some(window) = window {
-        let text = if count == 0 {
-            format!("[0/{}]", window.total)
-        } else {
-            format!("[{}-{last}/{}]", offset + 1, window.total)
-        };
-        lines.push(CollectionLine {
-            text,
-            item: None,
-            position: None,
-            cut: false,
-        });
-    }
 }
 
 /// The byte offset of a cell's alignment point in a column aligned on
@@ -1318,5 +1488,186 @@ mod tests {
                 "> 7) (6)     / folder6",
             ]
         );
+    }
+
+    /// Trees and tables of every kind of column, fitted or not.
+    fn planned() -> Vec<Widget> {
+        let column = |header: &str, align| Column {
+            header: header.into(),
+            align,
+        };
+        let columns = vec![
+            column("Name", Align::Start),
+            column("Size", Align::End),
+            column("Mid", Align::Center),
+            column("Share", Align::Decimal('.')),
+        ];
+        let cells = |n: usize| -> Vec<String> {
+            vec![
+                format!("{}{n}", "name-".repeat(n % 7)),
+                format!("{} KiB", n * 37),
+                "x".repeat(n % 4),
+                format!("{}.{}", n * 13 % 1000, n % 10),
+            ]
+        };
+        let table = Widget::Table {
+            id: "t".into(),
+            columns: columns.clone(),
+            sort: Some(Sort {
+                column: 3,
+                direction: SortDirection::Descending,
+            }),
+            rows: (0..40)
+                .map(|n| TableRow {
+                    id: format!("r{n}"),
+                    cells: cells(n),
+                })
+                .collect(),
+            window: Some(Window {
+                offset: 95,
+                total: 1000,
+            }),
+            focused: None,
+        };
+        let tree = Widget::Tree {
+            id: "t".into(),
+            columns,
+            rows: (0..40)
+                .map(|n| crate::TreeRow {
+                    id: format!("r{n}"),
+                    depth: 2 + n % 20,
+                    expandable: true,
+                    expanded: true,
+                    cells: cells(n),
+                })
+                .collect(),
+            window: Some(Window {
+                offset: 7,
+                total: 47,
+            }),
+            ancestors: vec!["home".into(), "alice".into()],
+            focused: None,
+        };
+        vec![table, tree]
+    }
+
+    #[test]
+    fn a_plan_lays_out_each_row_as_the_whole_does() {
+        let icons: Vec<(String, Icon)> = (0..40)
+            .step_by(3)
+            .map(|n| (format!("r{n}"), Icon::Folder))
+            .collect();
+        for widget in planned() {
+            for fit in [None, Some(12), Some(30), Some(60), Some(200)] {
+                for (untrusted, icons) in [(&[][..], &[][..]), (&[0, 2][..], &icons[..])] {
+                    for direction in [Direction::Ltr, Direction::Rtl] {
+                        let layout = CollectionLayout {
+                            marker: true,
+                            focused: Some("r5"),
+                            width: |text| text.chars().count(),
+                            fit: fit.map(|columns| Fit {
+                                columns,
+                                cut: |text, room| text.chars().take(room).collect(),
+                            }),
+                            untrusted,
+                            untrusted_mark: "untrusted",
+                            direction,
+                            icons,
+                        };
+                        let whole = collection_lines(&widget, &layout).unwrap();
+                        let plan = CollectionPlan::new(&widget, &layout).unwrap();
+                        let mut parts = plan.head();
+                        parts.extend(
+                            (0..plan.rows()).map(|row| plan.row_line(&widget, row).unwrap()),
+                        );
+                        parts.extend(plan.tail());
+                        assert_eq!(parts, whole);
+                        assert_eq!(plan.row_line(&widget, plan.rows()), None);
+                        // No row is wider than the plan says.
+                        let widest = whole
+                            .iter()
+                            .filter(|line| line.item.is_some())
+                            .map(|line| line.text.chars().count())
+                            .max()
+                            .unwrap();
+                        assert!(widest <= plan.max_row_width(), "{widest} {fit:?}");
+                        if fit.is_some_and(|columns| columns >= 30) {
+                            assert!(plan.max_row_width() <= fit.unwrap());
+                        }
+                    }
+                }
+            }
+        }
+        // Neither a tree nor a table.
+        let text = Widget::Text {
+            id: "x".into(),
+            text: "x".into(),
+        };
+        let layout = CollectionLayout {
+            marker: false,
+            focused: None,
+            width: |text| text.len(),
+            fit: None,
+            untrusted: &[],
+            untrusted_mark: "",
+            direction: Direction::Ltr,
+            icons: &[],
+        };
+        assert!(CollectionPlan::new(&text, &layout).is_none());
+    }
+
+    #[test]
+    fn a_plan_given_another_widget_misaligns_and_never_panics() {
+        let table = |cells: &[&[&str]], columns: usize| Widget::Table {
+            id: "t".into(),
+            columns: (0..columns)
+                .map(|index| Column {
+                    header: format!("C{index}"),
+                    align: [Align::Decimal('.'), Align::Start, Align::Center][index % 3],
+                })
+                .collect(),
+            sort: None,
+            rows: cells
+                .iter()
+                .enumerate()
+                .map(|(n, cells)| TableRow {
+                    id: format!("r{n}"),
+                    cells: cells.iter().map(|cell| (*cell).into()).collect(),
+                })
+                .collect(),
+            window: None,
+            focused: None,
+        };
+        let measured = table(&[&["1.5", "a", "b"]], 3);
+        let others = [
+            table(&[&["12345.678", "a much longer name", "centred text"]], 3),
+            table(&[&["12345.678"], &["9.99999"]], 1),
+            table(&[&["1.5", "a", "b", "c", "d"], &["", "", "", "", ""]], 5),
+        ];
+        for direction in [Direction::Ltr, Direction::Rtl] {
+            for fit in [None, Some(10)] {
+                let layout = CollectionLayout {
+                    marker: true,
+                    focused: Some("r0"),
+                    width: |text| text.chars().count(),
+                    fit: fit.map(|columns| Fit {
+                        columns,
+                        cut: |text, room| text.chars().take(room).collect(),
+                    }),
+                    untrusted: &[],
+                    untrusted_mark: "",
+                    direction,
+                    icons: &[],
+                };
+                let plan = CollectionPlan::new(&measured, &layout).unwrap();
+                for other in &others {
+                    let line = plan.row_line(other, 0).unwrap();
+                    assert_eq!(line.item, Some("r0"));
+                    assert_eq!(line.position, Some(1));
+                    // Rows beyond those measured have no lead: none.
+                    assert_eq!(plan.row_line(other, 1), None);
+                }
+            }
+        }
     }
 }
