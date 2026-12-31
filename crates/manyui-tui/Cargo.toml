@@ -33,3 +33,7 @@ required-features = ["crossterm"]
 [[example]]
 name = "pump_station"
 required-features = ["crossterm"]
+
+[[example]]
+name = "compose"
+required-features = ["crossterm"]

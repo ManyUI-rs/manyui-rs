@@ -22,6 +22,7 @@ cargo run -p manyui-cli --example read_only -- first
 cargo run -p manyui-cli --example tree
 cargo run -p manyui-cli --example public_views
 cargo run -p manyui-tui --features crossterm --example paged_document
+cargo run -p manyui-tui --features crossterm --example compose
 cargo test --workspace --features manyui-tui/crossterm
 ```
 
