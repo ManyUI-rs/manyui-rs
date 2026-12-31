@@ -426,6 +426,32 @@ impl<'d> Shown<'d> {
         }
     }
 
+    /// The direction of `line`, one logical line of a field, as
+    /// [`Shown::field`] would draw it whole: by its first strong character,
+    /// else the screen's (UAX #9 P2, P3); `None` in a private view, which
+    /// is drawn as given.
+    pub(crate) fn line_direction(&self, line: &str, literal: bool) -> Option<Direction> {
+        self.field_of(literal)
+            .map(|field| bidi::field_direction(line, field))
+    }
+
+    /// [`Shown::field_marked`] for a part of a logical line, one row of a
+    /// wrapped text area, drawn in that line's `direction`
+    /// ([`Shown::line_direction`]) rather than by its own first strong
+    /// character.
+    pub(crate) fn field_marked_in<'t>(
+        &self,
+        text: &'t str,
+        literal: bool,
+        direction: Option<Direction>,
+        mark: usize,
+    ) -> (Cow<'t, str>, usize) {
+        match (self.field_of(literal), direction) {
+            (Some(field), Some(direction)) => bidi::prepare_marked_in(text, field, direction, mark),
+            _ => self.field_marked(text, literal, mark),
+        }
+    }
+
     /// The text of a row through the console font, when the presentation
     /// has it; a private view's as [`console_safe`] gives it, except that a
     /// character the font cannot draw is left for [`Shown::check`] to

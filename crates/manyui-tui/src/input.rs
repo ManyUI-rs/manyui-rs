@@ -1254,6 +1254,15 @@ impl DocumentController {
     /// the menu open only with the same row and entries (CM-13); a key that
     /// arrives with the revision that closes it gives nothing, and the
     /// next frame says why ([`Labels::menu_closed`]).
+    ///
+    /// A text area (MUI-059): Enter there is a line break, an edit, never
+    /// held. Up, Down, Page Up, Page Down, Home and End are computed from
+    /// the frame drawn as `Caret(To(n))` (TA-21), so while an edit is in
+    /// flight they are held as Enter is, and under MUI-048's rule a key
+    /// typed after a held move drops it: with a host slower than the
+    /// person, `x`, Down, `y` puts `y` on the line of `x`, and Down pressed
+    /// three times quickly behind an edit moves once. A host that answers
+    /// each edit with a new revision at once never shows this.
     pub fn handle(
         &mut self,
         document: &Document,
@@ -1886,6 +1895,12 @@ impl DocumentController {
     /// spaces and its other controls removed, or nothing when it is longer
     /// than [`manyui_core::MAX_INSERT_BYTES`], since a paste is never cut
     /// there (MUI-048). Nothing elsewhere, nor while a row menu is open.
+    ///
+    /// Without bracketed paste, a terminal types a paste as keys, and each
+    /// line break in it arrives as Enter: harmless in a text area, where
+    /// Enter is a line break, but in a text entry on a screen marked OK
+    /// (MUI-052) it answers the screen. A host that edits text should
+    /// enable bracketed paste.
     pub fn decode_paste(&self, text: &str) -> Vec<DocumentKey> {
         if self.menu.is_some() || self.focused_entry().is_none() {
             return Vec::new();
@@ -2306,8 +2321,13 @@ impl DocumentController {
     /// a terminal's bracketed paste is [`Self::decode_paste`]'s.
     ///
     /// While a text area has the focus (MUI-059), as in a text entry, but
-    /// Enter, repeated too, and Ctrl+Enter, which a terminal sends as
-    /// Enter, insert a line break (TA-22); Up, Down, Page Up and Page Down
+    /// Enter, repeated too, inserts a line break (TA-22), and so does
+    /// Ctrl+J without the kitty protocol ([`KeyInput::Legacy`],
+    /// [`KeyInput::LegacyScreen`], [`KeyInput::LegacyXterm`]), since it is
+    /// the line feed a terminal sends for Ctrl+Enter. Ctrl+Enter reported
+    /// with Ctrl, and Ctrl+J under [`KeyInput::Kitty`], a real Ctrl+J, give
+    /// nothing, so that neither changes meaning when Ctrl+Enter becomes
+    /// OK or an action's key (TA-23, TA-60); Up, Down, Page Up and Page Down
     /// stay [`DocumentKey::Previous`], [`DocumentKey::Next`],
     /// [`DocumentKey::PageUp`] and [`DocumentKey::PageDown`], and Home and
     /// End are [`DocumentKey::Top`] and [`DocumentKey::Bottom`], which
@@ -2377,16 +2397,27 @@ impl DocumentController {
         }
         let modifiers = event.modifiers;
         // In a text area (MUI-059): Enter, repeated too, a line break
-        // (TA-22), Ctrl+Enter included, since a terminal sends it as Enter;
-        // Home and End the ends of the visual line, Ctrl+Home and Ctrl+End
-        // those of the value (TA-21). Shift with a caret key, Ctrl+A,
-        // Ctrl+Z, Ctrl+Y and Ctrl+X give nothing, reserved for stage 2
-        // (TA-60).
+        // (TA-22); without the kitty protocol, Ctrl+J too, the line feed a
+        // terminal sends for Ctrl+Enter. Ctrl+Enter reported as such, and
+        // Ctrl+J under the kitty protocol, give nothing, so that neither
+        // changes meaning when Ctrl+Enter becomes OK or an action's key
+        // (TA-23, MK-07c, TA-60). Home and End the ends of the visual
+        // line, Ctrl+Home and Ctrl+End those of the value (TA-21). Shift
+        // with a caret key, Ctrl+A, Ctrl+Z, Ctrl+Y and Ctrl+X give nothing,
+        // reserved for stage 2 (TA-60).
         if self.focused_area().is_some() {
             let plain = modifiers.is_empty();
             let ctrl = modifiers == KeyModifiers::CONTROL;
+            let legacy = matches!(
+                self.key_input,
+                KeyInput::Legacy | KeyInput::LegacyScreen | KeyInput::LegacyXterm
+            );
             match event.code {
-                KeyCode::Enter if (modifiers - KeyModifiers::CONTROL).is_empty() => {
+                KeyCode::Enter if plain => {
+                    return Some(DocumentKey::Edit(TextEdit::Insert("\n".into())));
+                }
+                KeyCode::Enter => return None,
+                KeyCode::Char('j') if ctrl && legacy => {
                     return Some(DocumentKey::Edit(TextEdit::Insert("\n".into())));
                 }
                 KeyCode::Home if plain => return Some(DocumentKey::Top),

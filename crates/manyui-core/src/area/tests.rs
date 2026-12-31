@@ -495,3 +495,188 @@ fn errors_name_no_value() {
     );
     assert!(!debug.contains("ab\""), "{debug}");
 }
+
+/// Installer's review: the parts a removed cluster separated may join into
+/// one cluster. The caret goes after it, on a boundary of the result, so
+/// that the host's next document is valid.
+#[test]
+fn a_deletion_that_joins_clusters_keeps_the_caret_on_a_boundary() {
+    for (value, caret, edit, result, expected) in [
+        ("a\n\u{301}b", 2, TextEdit::Backspace, "a\u{301}b", 2),
+        ("a\n\u{301}b", 1, TextEdit::Delete, "a\u{301}b", 2),
+        (
+            "\u{1112}\n\u{1161}",
+            2,
+            TextEdit::Backspace,
+            "\u{1112}\u{1161}",
+            2,
+        ),
+        (
+            "\u{1F1EB}x\u{1F1F7}",
+            2,
+            TextEdit::Backspace,
+            "\u{1F1EB}\u{1F1F7}",
+            2,
+        ),
+        (
+            "\u{1F1EB}x\u{1F1F7}",
+            1,
+            TextEdit::Delete,
+            "\u{1F1EB}\u{1F1F7}",
+            2,
+        ),
+        // Nothing joins: the caret stays where the cluster was.
+        ("a\nb", 2, TextEdit::Backspace, "ab", 1),
+    ] {
+        let applied = edit.apply_area(&value.into(), caret, caret, 100, 10);
+        assert_eq!(
+            (&*applied.value, applied.caret, applied.anchor),
+            (result, expected, expected),
+            "{value:?} {caret} {edit:?}"
+        );
+        assert!(document(area(&applied.value, applied.caret)).is_ok());
+    }
+    // A text entry's apply had the same defect, with `x` between the parts
+    // (a combining mark after `x` is one cluster with it).
+    for (value, caret, edit, result, expected) in [
+        (
+            "\u{1112}x\u{1161}",
+            1,
+            TextEdit::Delete,
+            "\u{1112}\u{1161}",
+            2,
+        ),
+        (
+            "\u{1112}x\u{1161}",
+            2,
+            TextEdit::Backspace,
+            "\u{1112}\u{1161}",
+            2,
+        ),
+        (
+            "\u{1F1EB}x\u{1F1F7}",
+            2,
+            TextEdit::Backspace,
+            "\u{1F1EB}\u{1F1F7}",
+            2,
+        ),
+    ] {
+        let applied = edit.apply(value, caret, 100);
+        assert_eq!(
+            (applied.value.as_str(), applied.caret),
+            (result, expected),
+            "{value:?} {caret} {edit:?}"
+        );
+        assert!(crate::entry_boundaries(&applied.value).contains(&applied.caret));
+    }
+}
+
+/// A small deterministic generator (xorshift), as the TUI's random
+/// comparisons use: no dependency.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as usize % n
+    }
+}
+
+/// Every result of `apply_area` and `apply` builds a valid document, after
+/// random edits of values made of pieces that join, reorder or combine:
+/// combining marks, regional indicators, joiners, Hangul jamo, a virama,
+/// wide and right-to-left letters (Installer's review found 788 bad
+/// results in 160,320 random edits before the fix).
+#[test]
+fn every_edit_applied_gives_a_valid_document() {
+    const PIECES: [&str; 16] = [
+        "a",
+        " ",
+        "\n",
+        "\u{301}",
+        "\u{1F1EB}",
+        "\u{1F1F7}",
+        "\u{200D}",
+        "\u{1F469}",
+        "\u{1112}",
+        "\u{1161}",
+        "\u{11A8}",
+        "\u{5D0}",
+        "\u{4E2D}",
+        "\t",
+        "\u{915}",
+        "\u{94D}",
+    ];
+    let (max_length, max_lines) = (60, 6);
+    let entry = |value: &str, caret: u32| {
+        Document::new(
+            "s".into(),
+            "S".into(),
+            Widget::TextEntry {
+                id: "e".into(),
+                label: "Name".into(),
+                value: value.into(),
+                caret,
+                max_length,
+                enabled: true,
+                error: None,
+            },
+        )
+    };
+    let in_area = |value: &str, caret: u32| {
+        document(with(value, caret, |widget| {
+            *fields(widget).max_length = max_length;
+            *fields(widget).max_lines = max_lines;
+        }))
+    };
+    let mut edits = 0;
+    for seed in 1..=4u64 {
+        let mut r = Rng(0x9e37_79b9_7f4a_7c15 ^ seed.wrapping_mul(7919));
+        for _ in 0..500 {
+            let (mut value, mut caret): (Arc<str>, u32) = ("".into(), 0);
+            let (mut line, mut at) = (String::new(), 0u32);
+            for _ in 0..60 {
+                let edit = match r.below(10) {
+                    0..=3 => TextEdit::Insert(
+                        (0..1 + r.below(3))
+                            .map(|_| PIECES[r.below(PIECES.len())])
+                            .collect(),
+                    ),
+                    4 | 5 => TextEdit::Backspace,
+                    6 => TextEdit::Delete,
+                    7 => TextEdit::Caret(CaretMove::Left),
+                    8 => TextEdit::Caret(CaretMove::Right),
+                    _ => TextEdit::Caret(CaretMove::Home),
+                };
+                let applied = edit.apply_area(&value, caret, caret, max_length, max_lines);
+                assert!(
+                    in_area(&applied.value, applied.caret).is_ok(),
+                    "{value:?} {caret} {edit:?} gave {:?} {}",
+                    applied.value,
+                    applied.caret
+                );
+                assert_eq!(applied.anchor, applied.caret);
+                (value, caret) = (applied.value, applied.caret);
+                // The same edit in a text entry, without its line feeds.
+                let edit = match edit {
+                    TextEdit::Insert(text) if text.contains('\n') => {
+                        TextEdit::Insert(text.replace('\n', "x"))
+                    }
+                    edit => edit,
+                };
+                let applied = edit.apply(&line, at, max_length);
+                assert!(
+                    entry(&applied.value, applied.caret).is_ok(),
+                    "{line:?} {at} {edit:?} gave {:?} {}",
+                    applied.value,
+                    applied.caret
+                );
+                (line, at) = (applied.value, applied.caret);
+                edits += 2;
+            }
+        }
+    }
+    assert_eq!(edits, 240_000);
+}

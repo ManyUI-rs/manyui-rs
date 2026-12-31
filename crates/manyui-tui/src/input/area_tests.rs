@@ -216,8 +216,31 @@ fn keys_decode_for_a_text_area() {
         KeyModifiers::CONTROL,
     );
     assert_eq!(key(KeyCode::Enter, none), Some(insert("\n")));
-    // A terminal sends Ctrl+Enter as Enter: a line break, never OK.
-    assert_eq!(key(KeyCode::Enter, ctrl), Some(insert("\n")));
+    // Ctrl+Enter reported as such gives nothing, and so does Enter with
+    // another modifier: none of them changes meaning when Ctrl+Enter
+    // becomes OK or an action's key (TA-23, MK-07c, TA-60).
+    for modifiers in [ctrl, shift, KeyModifiers::ALT, ctrl | shift] {
+        assert_eq!(key(KeyCode::Enter, modifiers), None, "{modifiers:?}");
+    }
+    // Without the kitty protocol, Ctrl+J is the line feed a terminal sends
+    // for Ctrl+Enter: a line break. With it, a real Ctrl+J: nothing.
+    for (input, expected) in [
+        (KeyInput::Legacy, Some(insert("\n"))),
+        (KeyInput::LegacyScreen, Some(insert("\n"))),
+        (KeyInput::LegacyXterm, Some(insert("\n"))),
+        (KeyInput::Kitty, None),
+    ] {
+        let c = DocumentController::new(&doc).with_key_input(input);
+        let ctrl_j = KeyEvent::new(KeyCode::Char('j'), ctrl);
+        assert_eq!(c.decode_key(&ctrl_j), expected, "{input:?}");
+        let enter = KeyEvent::new(KeyCode::Enter, none);
+        assert_eq!(c.decode_key(&enter), Some(insert("\n")), "{input:?}");
+        assert_eq!(
+            c.decode_key(&KeyEvent::new(KeyCode::Enter, ctrl)),
+            None,
+            "{input:?}"
+        );
+    }
     let mut repeated = KeyEvent::new(KeyCode::Enter, none);
     repeated.kind = KeyEventKind::Repeat;
     assert_eq!(c.decode_key(&repeated), Some(insert("\n")));
@@ -713,5 +736,45 @@ fn a_text_area_takes_the_rest_of_its_region() {
         assert!(!rows[send - 1].contains("SEND"), "{width}");
         assert_eq!(at, cursor, "{width}");
         assert_eq!(c.focused_area(), Some("body"));
+    }
+}
+
+/// Each row of a wrapped logical line reads in that line's direction, by
+/// its first strong character (UAX #9 P2, P3), not by the row's own
+/// (Installer's review): a right-to-left line whose second row starts
+/// with Latin, and a left-to-right one whose second row starts with
+/// Hebrew.
+#[test]
+fn every_row_of_a_line_reads_in_the_line_direction() {
+    // Seven cells a row: 12 columns, less the border, the indent and the
+    // column kept for the caret.
+    for (value, first, second) in [
+        (
+            "\u{5D0}\u{5D1}\u{5D2} \u{5D3}\u{5D4}\u{5D5}abc \u{5D6}\u{5D7}\u{5D8}",
+            "\u{5D5}\u{5D4}\u{5D3} \u{5D2}\u{5D1}\u{5D0}",
+            "\u{5D8}\u{5D7}\u{5D6} abc",
+        ),
+        (
+            "abc def\u{5D0}\u{5D1}\u{5D2} xyz",
+            "abc def",
+            "\u{5D2}\u{5D1}\u{5D0} xyz",
+        ),
+        // A line of its own keeps its own direction.
+        (
+            "abc\n\u{5D0}\u{5D1}\u{5D2} xyz",
+            "abc",
+            "xyz \u{5D2}\u{5D1}\u{5D0}",
+        ),
+    ] {
+        let doc = screen(1, vec![area("body", value, 0), choice("ok")]);
+        for focused in [true, false] {
+            let mut c = DocumentController::new(&doc);
+            if !focused {
+                c.handle(&doc, DocumentKey::NextZone).unwrap();
+            }
+            let (rows, _) = drawn(&mut c, &doc, 12, 10).unwrap();
+            let row = |y: usize| rows[y].trim_matches('│').trim().to_owned();
+            assert_eq!((row(2), row(3)), (first.into(), second.into()), "{value:?}");
+        }
     }
 }

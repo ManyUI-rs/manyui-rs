@@ -258,8 +258,10 @@ impl TextEdit {
     /// boundary so that the result holds at most `max_length` scalar
     /// values, `max_lines` logical lines and [`MAX_AREA_BYTES`] bytes.
     /// `Home` and `End` go to the start and end of the value. A caret not
-    /// on a boundary is first moved back to the one before it. The text of
-    /// an insert is taken as given: check the intent first.
+    /// on a boundary is first moved back to the one before it. The caret
+    /// returned is always on a cluster boundary of the result, after the
+    /// cluster an insert or a deletion joined. The text of an insert is
+    /// taken as given: check the intent first.
     ///
     /// On [`TextEdit::Undo`], [`TextEdit::Redo`] and the extending caret
     /// moves it changes nothing and returns the value, caret and anchor

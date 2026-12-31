@@ -249,8 +249,11 @@ impl TextEdit {
     /// cluster: an insert goes in at the caret and is cut at a cluster
     /// boundary so that the result holds at most `max_length` scalar values
     /// and [`MAX_ENTRY_BYTES`] bytes. A caret not on a boundary is first
-    /// moved back to the one before it. The text of an insert is taken as
-    /// given: check the intent first.
+    /// moved back to the one before it. The caret returned is always on a
+    /// cluster boundary of the result, after the cluster an insert or a
+    /// deletion joined (a combining mark, Hangul jamo, regional
+    /// indicators). The text of an insert is taken as given: check the
+    /// intent first.
     ///
     /// On [`Self::Undo`], [`Self::Redo`] and the extending caret moves it
     /// changes nothing, since the history and the selection are the
@@ -309,9 +312,9 @@ impl TextEdit {
     }
 
     /// Every edit but an insert, by grapheme cluster: the new value when it
-    /// changed, and the new caret; `None` for an insert. A caret not on a
-    /// boundary is first moved back to the one before it. The stage 2
-    /// edits change nothing.
+    /// changed, and the new caret, always on a cluster boundary of the
+    /// result; `None` for an insert. A caret not on a boundary is first
+    /// moved back to the one before it. The stage 2 edits change nothing.
     pub(crate) fn move_or_delete(&self, value: &str, caret: u32) -> Option<(Option<String>, u32)> {
         if matches!(self, Self::Insert(_)) {
             return None;
@@ -357,7 +360,22 @@ impl TextEdit {
                     }
                 };
                 let (start, stop) = (byte_at(value, from), byte_at(value, to));
-                Some((Some(format!("{}{}", &value[..start], &value[stop..])), from))
+                let result = format!("{}{}", &value[..start], &value[stop..]);
+                // The parts the removed cluster separated may join into one
+                // (a combining mark after a line feed, Hangul jamo, a
+                // regional indicator): keep the caret on a boundary of the
+                // result, after that cluster, as an insert does.
+                let after = entry_boundaries(&result);
+                let caret = if after.contains(&from) {
+                    from
+                } else {
+                    after
+                        .iter()
+                        .copied()
+                        .find(|&boundary| boundary > from)
+                        .unwrap_or_else(|| length(&result))
+                };
+                Some((Some(result), caret))
             }
             // Handled above.
             Self::Insert(_)

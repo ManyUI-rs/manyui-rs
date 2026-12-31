@@ -19,6 +19,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::paging::{aligned, drawn_lines, entry_lines};
 use crate::present::{drawn_width, Shown};
 use crate::RenderError;
+use manyui_core::Direction;
 
 /// The fewest rows an area gets, or `max_lines` when that is fewer
 /// (TA-61).
@@ -355,27 +356,43 @@ pub(crate) fn area_lines(
     };
     let mut lines = Vec::with_capacity(height);
     let mut caret = None;
+    // The direction of the logical line a row belongs to, and where that
+    // line ends: every row of it reads in its order (UAX #9 P2, P3), not
+    // by the row's own first strong character.
+    let mut paragraph: Option<(usize, Option<Direction>)> = None;
     for (index, row) in rows.iter().enumerate().skip(scroll).take(height) {
         let slice = &parts.value[row.from..row.to];
+        let direction = match paragraph {
+            Some((end, direction)) if row.from <= end => direction,
+            _ => {
+                let start = parts.value[..row.from].rfind('\n').map_or(0, |at| at + 1);
+                let end = parts.value[row.from..]
+                    .find('\n')
+                    .map_or(parts.value.len(), |at| row.from + at);
+                let direction = shown.line_direction(&parts.value[start..end], parts.literal);
+                paragraph = Some((end, direction));
+                direction
+            }
+        };
         let holds = parts.focused && index == at_caret;
-        let (text, mark) = if holds {
-            let at = parts
+        let at = if holds {
+            parts
                 .value
                 .char_indices()
                 .nth(parts.caret as usize)
                 .map_or(parts.value.len(), |(at, _)| at)
                 .clamp(row.from, row.to)
-                - row.from;
-            let (prepared, mark) = shown.field_marked(slice, parts.literal, at);
-            let before = shown.console(&format!("{}{}", parts.indent, &prepared[..mark]));
-            (
-                shown.console(&format!("{}{prepared}", parts.indent)),
-                Some(before.len()),
-            )
+                - row.from
         } else {
-            let prepared = shown.field(slice, parts.literal);
-            (shown.console(&format!("{}{prepared}", parts.indent)), None)
+            slice.len()
         };
+        let (prepared, mark) = shown.field_marked_in(slice, parts.literal, direction, at);
+        let text = shown.console(&format!("{}{prepared}", parts.indent));
+        let mark = holds.then(|| {
+            shown
+                .console(&format!("{}{}", parts.indent, &prepared[..mark]))
+                .len()
+        });
         // Escaped already: what remains is a bug, refused.
         if text.chars().any(char::is_control) {
             return Err(RenderError::UnsupportedControl);
