@@ -290,6 +290,9 @@ pub(crate) struct Drawn {
     /// With regions drawn apart, each region's offset as drawn, clamped,
     /// for the regions of [`regions::ordered`]; `None` when unchanged.
     pub offsets: Option<Vec<usize>>,
+    /// The document's first choice was drawn whole in view, on lines of
+    /// its own: what Enter in a text entry may take (MUI-052).
+    pub first_choice_shown: bool,
 }
 
 /// What a controller keeps of the regions between frames (MUI-070): the
@@ -304,6 +307,53 @@ pub(crate) struct RegionState<'a> {
     /// The region shown read-only, with no focus (LR-18): drawn as the
     /// focus's region is, its title marked (LR-25).
     pub shown: Option<usize>,
+    /// Scroll the document's first choice whole into view, rather than a
+    /// focused text entry's caret: Enter there would take that choice, and
+    /// shows it first (MUI-052, KG-08a).
+    pub reveal_first_choice: bool,
+}
+
+/// The ID of the document's first choice, if it has one.
+fn first_choice_id(document: &Document) -> Option<String> {
+    document
+        .entries()
+        .into_iter()
+        .find_map(|entry| match entry.widget {
+            manyui_core::Widget::Choice(choice) => Some(choice.id.clone()),
+            _ => None,
+        })
+}
+
+/// Whether `body`'s first choice is `first`, drawn on its lines whole in
+/// the page from `offset`, `height` lines high.
+fn shows_first(
+    body_first: &Option<(String, usize, usize)>,
+    first: Option<&str>,
+    offset: usize,
+    height: usize,
+) -> bool {
+    match (body_first, first) {
+        (Some((id, start, lines)), Some(first)) => {
+            id == first && *start >= offset && start + lines <= offset + height
+        }
+        _ => false,
+    }
+}
+
+/// The offset that shows `body_first`'s lines whole from `requested` in a
+/// page `height` lines high, or `requested` when they are shown.
+fn reveal_offset(
+    body_first: &Option<(String, usize, usize)>,
+    requested: usize,
+    height: usize,
+) -> usize {
+    match body_first {
+        Some((_, start, _)) if *start < requested => *start,
+        Some((_, start, lines)) if start + lines > requested + height => {
+            (start + lines).saturating_sub(height).min(*start)
+        }
+        _ => requested,
+    }
 }
 
 /// [`render_document_paged_focus`] with the hints of the shortcuts `input`
@@ -478,6 +528,7 @@ fn draw_layout(
                 focus,
                 requested_offset,
                 state.offsets,
+                state.reveal_first_choice,
                 presentation,
                 &shown,
                 &title,
@@ -490,6 +541,7 @@ fn draw_layout(
     let entries = document.display_entries();
     let footer_entries = document.footer_entries();
     let untrusted = document.untrusted_columns();
+    let first_id = first_choice_id(document);
     // Tree and table rows formatted once a page shows them (MUI-026).
     let mut deferred = Vec::new();
     let rows = if ordered.is_empty() {
@@ -568,6 +620,7 @@ fn draw_layout(
         entry_line,
         caret: body_caret,
         deferred: deferred_lines,
+        first_choice,
     } = body_lines(
         &rows,
         &qr,
@@ -578,6 +631,7 @@ fn draw_layout(
         width,
         height,
         block,
+        first_id.as_deref(),
     )?;
     // The line and column of the focused text entry's caret cell in the
     // footer.
@@ -638,6 +692,13 @@ fn draw_layout(
             }
             _ => requested_offset,
         },
+        // Enter there would take the first choice: shown whole first.
+        Some(Focus::Entry(_))
+            if state.reveal_first_choice
+                && matches!((&first_choice, first_id.as_deref()), (Some((id, _, _)), Some(first)) if id == first) =>
+        {
+            reveal_offset(&first_choice, requested_offset, body_height)
+        }
         // A focused text entry scrolls the page to its caret's line.
         Some(Focus::Entry(_)) => match entry_line {
             Some(line) if line < requested_offset => line,
@@ -647,6 +708,7 @@ fn draw_layout(
         _ => requested_offset,
     };
     let offset = requested_offset.min(max_offset);
+    let first_choice_shown = shows_first(&first_choice, first_id.as_deref(), offset, body_height);
     // The caret cell in the frame's inner area: its row and column. The
     // footer ends the frame; no choice line is inserted with an entry's
     // focus, so body lines keep their place.
@@ -720,6 +782,7 @@ fn draw_layout(
         arrangement: (!ordered.is_empty()).then_some(Arrangement::Stacked),
         scrolled: None,
         offsets: None,
+        first_choice_shown,
     })
 }
 
@@ -752,10 +815,12 @@ fn draw_arranged(
     focus: Option<Focus<'_>>,
     requested_offset: usize,
     offsets: Option<&[usize]>,
+    reveal_first_choice: bool,
     presentation: &Presentation<'_>,
     shown: &Shown<'_>,
     title: &str,
 ) -> Result<Drawn, RenderError> {
+    let first_id = first_choice_id(document);
     let inner = Rect {
         x: area.x + 1,
         y: area.y + 1,
@@ -870,6 +935,7 @@ fn draw_arranged(
         width,
         height,
         block,
+        first_id.as_deref(),
     )?;
     let toolbar_focus = plan.toolbar.and_then(focus_in);
     let toolbar_index = present::focus_index(&toolbar_rows, toolbar_focus)?;
@@ -883,6 +949,7 @@ fn draw_arranged(
         width,
         height,
         block,
+        first_id.as_deref(),
     )?;
     // `Toolbar` collapses only when it would take more than a third of the
     // height, and never while it holds the focus or what LR-13 keeps.
@@ -920,6 +987,7 @@ fn draw_arranged(
             usize::from(cells),
             height,
             block,
+            first_id.as_deref(),
         )?);
     }
     // The focused row's whole text, pinned with the footer, wherever it is.
@@ -965,7 +1033,17 @@ fn draw_arranged(
         .checked_sub(above + below)
         .filter(|&rows| rows > 0)
         .ok_or(RenderError::AreaTooSmall)?;
-    let toolbar = window(toolbar, toolbar_height, 0, toolbar_focus, |_, _, _| Ok(()))?;
+    // The heading is drawn whole.
+    let mut first_choice_shown = shows_first(&top.first_choice, first_id.as_deref(), 0, top_height);
+    let toolbar = window(
+        toolbar,
+        toolbar_height,
+        0,
+        toolbar_focus,
+        (false, first_id.as_deref()),
+        |_, _, _| Ok(()),
+    )?;
+    first_choice_shown |= toolbar.first_choice_shown;
     // The region scrolled: the one that holds the focus, else `Main`.
     let scroll = plan
         .row
@@ -994,6 +1072,7 @@ fn draw_arranged(
             room,
             requested,
             focus_in(index),
+            (reveal_first_choice, first_id.as_deref()),
             |lines, offset, deferred_lines| {
                 fill(
                     lines,
@@ -1008,6 +1087,7 @@ fn draw_arranged(
         if let Some(offset) = drawn_offsets.get_mut(index) {
             *offset = pane.page.offset;
         }
+        first_choice_shown |= pane.first_choice_shown;
         panes.push(pane);
     }
     // Everything fits: draw. The frame and title first, as a page has them.
@@ -1109,6 +1189,7 @@ fn draw_arranged(
         arrangement: Some(Arrangement::Arranged(plan)),
         scrolled,
         offsets: Some(drawn_offsets),
+        first_choice_shown,
     })
 }
 
@@ -1119,6 +1200,8 @@ struct Pane<'t> {
     focus_line: Option<usize>,
     cursor: Option<(usize, usize)>,
     page: PageInfo,
+    /// The document's first choice is drawn whole in this pane.
+    first_choice_shown: bool,
 }
 
 /// `body` paged in `height` lines from `requested_offset`, as
@@ -1132,6 +1215,7 @@ fn window<'t>(
     height: usize,
     requested_offset: usize,
     focus: Option<Focus<'_>>,
+    (reveal_first_choice, first_id): (bool, Option<&str>),
     fill: impl FnOnce(&mut [Line<'t>], usize, &[(usize, usize, usize)]) -> Result<(), RenderError>,
 ) -> Result<Pane<'t>, RenderError> {
     let Body {
@@ -1142,8 +1226,12 @@ fn window<'t>(
         entry_line,
         caret,
         deferred,
+        first_choice,
         ..
     } = body;
+    // Revealed only where it is: the document's first choice.
+    let reveal = reveal_first_choice
+        && matches!((&first_choice, first_id), (Some((id, _, _)), Some(first)) if id == first);
     let body_height = height
         .checked_sub(usize::from(focused_line.is_some()))
         .ok_or(RenderError::AreaTooSmall)?;
@@ -1169,6 +1257,8 @@ fn window<'t>(
             }
             _ => requested_offset,
         },
+        // Enter in an entry would take the first choice: shown whole first.
+        _ if reveal => reveal_offset(&first_choice, requested_offset, body_height),
         Some(Focus::Entry(_)) => match entry_line {
             Some(line) if line < requested_offset => line,
             Some(line) if line >= requested_offset + body_height => line + 1 - body_height,
@@ -1177,6 +1267,7 @@ fn window<'t>(
         _ => requested_offset,
     };
     let offset = requested_offset.min(max_offset);
+    let first_choice_shown = shows_first(&first_choice, first_id, offset, body_height);
     let cursor = caret
         .filter(|(line, _)| (offset..offset + body_height).contains(line))
         .map(|(line, column)| (line - offset, column));
@@ -1209,6 +1300,7 @@ fn window<'t>(
             content_rows,
             visible_content_rows,
         },
+        first_choice_shown,
     })
 }
 
@@ -1232,6 +1324,9 @@ struct Body<'t> {
     /// it: its line, then its collection and row in the [`Deferred`] list,
     /// in line order.
     deferred: Vec<(usize, usize, usize)>,
+    /// The document's first choice, when these rows hold it unfocused: its
+    /// ID, its first body line and its lines.
+    first_choice: Option<(String, usize, usize)>,
 }
 
 /// Format the deferred rows that `lines`, the body's lines from `offset`,
@@ -1283,6 +1378,7 @@ fn body_lines<'t>(
     width: usize,
     height: usize,
     tile_block: usize,
+    first_id: Option<&str>,
 ) -> Result<Body<'t>, RenderError> {
     let mut body = Vec::new();
     // The focused row's full text when it was cut: pinned with the footer.
@@ -1297,6 +1393,7 @@ fn body_lines<'t>(
     let mut entry_line = None;
     let mut body_caret = None;
     let mut deferred = Vec::new();
+    let mut first_choice = None;
     for (index, row) in rows.iter().enumerate() {
         // One blank line, until a page shows it.
         if let RowKind::Deferred { at, row } = row.kind {
@@ -1394,6 +1491,9 @@ fn body_lines<'t>(
             continue;
         }
         let focused = Some(index) == focus_index;
+        if let Some(id) = row.choice.filter(|&id| first_id == Some(id) && !focused) {
+            first_choice.get_or_insert_with(|| (id.to_owned(), body.len(), wrapped.len()));
+        }
         if focused {
             if wrapped.len() != 1 {
                 return Err(RenderError::FocusedChoiceTooWide);
@@ -1426,6 +1526,7 @@ fn body_lines<'t>(
         entry_line,
         caret: body_caret,
         deferred,
+        first_choice,
     })
 }
 

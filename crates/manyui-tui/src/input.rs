@@ -257,11 +257,17 @@ pub struct DocumentController {
     /// keymap sends for Shift+F6, moves to the previous region (LR-18b).
     linux_console: bool,
     /// The screen's first choice, by ID, as the last frame drawn showed it
-    /// enabled; `None` before a frame, after a refused one, or when it was
-    /// disabled. Enter in a text entry takes the first choice only while it
-    /// is this one, so that a revision that puts another choice first, or
-    /// enables it, is shown before Enter acts on it (MUI-052, KG-08d).
+    /// enabled and whole in view; `None` before a frame, after a refused
+    /// one, when it was disabled or when it was not drawn whole. Enter in a
+    /// text entry takes the first choice only while it is this one, so that
+    /// a revision that puts another choice first, or enables it, and a
+    /// choice paged out of view, are shown before Enter acts on them
+    /// (MUI-052, KG-08a, KG-08d).
     shown_first: Option<String>,
+    /// Enter in a text entry found the first choice not shown: the frames
+    /// page to it, rather than to the entry's caret, until the next key
+    /// (KG-08a).
+    reveal_first: bool,
 }
 
 /// The zone that last had the focus in a region (MUI-070 LR-19): a tree,
@@ -493,6 +499,7 @@ impl DocumentController {
             viewing: None,
             linux_console: false,
             shown_first: None,
+            reveal_first: false,
         }
     }
 
@@ -948,6 +955,7 @@ impl DocumentController {
             previous,
             offsets: (!self.offsets.is_empty()).then_some(self.offsets.as_slice()),
             shown: viewing.or(empty),
+            reveal_first_choice: self.reveal_first,
         };
         let rendered = render_document_paged_hints(
             frame,
@@ -997,7 +1005,7 @@ impl DocumentController {
                     .screen
                     .choices
                     .first()
-                    .filter(|first| first.enabled)
+                    .filter(|first| first.enabled && drawn.first_choice_shown)
                     .map(|first| first.id.clone());
                 Ok(page)
             }
@@ -1198,6 +1206,9 @@ impl DocumentController {
         let item = self
             .focused_item()
             .map(|(w, i)| (w.to_owned(), i.to_owned()));
+        // The first choice Enter paged to stays in view until another key:
+        // Enter there asks for it again (KG-08a).
+        self.reveal_first = false;
         let outcome = self.key_outcome(document, key)?;
         if self.held.is_some()
             && ((self.zone, self.navigation.focused(), self.viewing.clone()) != focus
@@ -1705,27 +1716,32 @@ impl DocumentController {
     /// it answers only a screen marked OK, with the `Select` of its first
     /// choice when that choice is enabled and is not an action (CA-03), and
     /// otherwise gives nothing, never a later choice. It acts only on the
-    /// first choice a frame drew enabled ([`Self::render`]): a revision that
-    /// puts another choice first is shown before Enter takes it. The choice
+    /// first choice the last frame drew enabled and whole in view
+    /// ([`Self::render`]): a revision that puts another choice first, and a
+    /// first choice paged out of view, are shown first. Enter on such a
+    /// choice asks the next frame to page to it and gives nothing; the next
+    /// Enter, once it is drawn, takes it (KG-08a). The choice
     /// the choices keep is not taken: no frame draws it focused while an
     /// entry has the focus. This renderer has no `confirm` outcome, so on a
     /// screen marked OK without choices Enter gives nothing either, and a
     /// host that answers such a screen reads [`DocumentKey::Activate`] with
     /// [`Self::focused_entry`] itself.
-    fn entry_enter(&self, document: &Document) -> Outcome {
+    fn entry_enter(&mut self, document: &Document) -> Outcome {
         if !document.has_ok() {
             return Outcome::Continue;
         }
         match self.screen.choices.first() {
-            Some(first)
-                if first.enabled
-                    && !document.is_action(&first.id)
-                    && self.shown_first.as_deref() == Some(first.id.as_str()) =>
-            {
-                Outcome::Select(Select {
-                    screen_id: self.screen.id.clone(),
-                    choice_id: first.id.clone(),
-                })
+            Some(first) if first.enabled && !document.is_action(&first.id) => {
+                if self.shown_first.as_deref() == Some(first.id.as_str()) {
+                    Outcome::Select(Select {
+                        screen_id: self.screen.id.clone(),
+                        choice_id: first.id.clone(),
+                    })
+                } else {
+                    // Shown first, whole in view; the next Enter acts.
+                    self.reveal_first = true;
+                    Outcome::Continue
+                }
             }
             _ => Outcome::Continue,
         }
@@ -3507,6 +3523,57 @@ mod tests {
         // On the choices, Enter still takes the focused one.
         c.handle(&doc, DocumentKey::NextZone).unwrap();
         assert_eq!(c.handle(&doc, DocumentKey::Activate), selects("back"));
+    }
+
+    /// KG-08a: Enter in an entry never takes a first choice the frame did
+    /// not draw whole in view. It pages to it, which stays in view until
+    /// another key, and the next Enter takes it (Installer's review).
+    #[test]
+    fn enter_in_a_field_shows_a_first_choice_out_of_view_first() {
+        let mut children = vec![entry("host", "ab", true)];
+        children.extend((0..60).map(|index| Widget::Text {
+            id: format!("line-{index}"),
+            text: format!("Information {index}"),
+        }));
+        children.push(choice("next", true));
+        let doc = Document::new(
+            "form".into(),
+            "Plan".into(),
+            Widget::Group {
+                id: "root".into(),
+                label: String::new(),
+                children,
+            },
+        )
+        .unwrap()
+        .with_ok();
+        let mut t = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        let shows_next = |t: &Terminal<TestBackend>| {
+            let buffer = t.backend().buffer();
+            let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+            text.contains("NEXT")
+        };
+        let mut c = DocumentController::new(&doc);
+        draw(&mut t, &mut c, &doc);
+        assert_eq!(c.focused_entry(), Some("host"));
+        assert!(!shows_next(&t));
+        // Out of view: shown first, and nothing is selected.
+        assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
+        draw(&mut t, &mut c, &doc);
+        assert!(shows_next(&t));
+        // Another frame keeps it in view; the next Enter takes it.
+        draw(&mut t, &mut c, &doc);
+        assert!(shows_next(&t));
+        assert_eq!(c.focused_entry(), Some("host"));
+        assert_eq!(c.handle(&doc, DocumentKey::Activate), selects("next"));
+        // Another key pages back to the caret, and Enter shows it again.
+        assert!(is_edit(c.handle(&doc, DocumentKey::Bottom)));
+        draw(&mut t, &mut c, &doc);
+        assert!(!shows_next(&t));
+        assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
+        draw(&mut t, &mut c, &doc);
+        assert!(shows_next(&t));
+        assert_eq!(c.handle(&doc, DocumentKey::Activate), selects("next"));
     }
 
     #[test]
