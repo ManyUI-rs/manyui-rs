@@ -56,11 +56,13 @@ fn group(id: &str, label: &str, children: Vec<Widget>) -> Widget {
     }
 }
 
-/// The screen `s` at `revision`, holding `children`.
+/// The screen `s` at `revision`, holding `children`, marked OK, so that
+/// Enter in an entry answers it with its first choice (MUI-052).
 fn screen(revision: u64, children: Vec<Widget>) -> Document {
     Document::new("s".into(), "Folder".into(), group("root", "", children))
         .unwrap()
         .with_revision(revision)
+        .with_ok()
 }
 
 fn select(id: &str) -> Result<Outcome, StaleScreen> {
@@ -150,30 +152,31 @@ fn a_focused_choice_is_kept_by_id_when_choices_are_added() {
 }
 
 /// A screen with no choice and an entry: Enter in the entry selects
-/// nothing until a choice is focused, and a revision that adds one does not
-/// focus it by itself (never activate what the person did not choose).
+/// nothing, and a revision that adds a first choice does not focus it by
+/// itself (never activate what the person did not choose). Enter in the
+/// entry takes it only once a frame has shown it (MUI-052).
 #[test]
-fn a_choice_a_revision_adds_is_not_taken_by_enter_in_an_entry() {
+fn a_choice_a_revision_adds_is_taken_by_enter_in_an_entry_once_drawn() {
     let first = screen(1, vec![entry("user", true)]);
     let mut c = DocumentController::new(&first);
+    draw(&mut c, &first);
     assert_eq!(c.focused_entry(), Some("user"));
     assert_eq!(
         c.handle(&first, DocumentKey::Activate),
         Ok(Outcome::Continue)
     );
     let second = screen(2, vec![entry("user", true), choice("ok", true)]);
-    draw(&mut c, &second);
-    assert_eq!(c.focused_entry(), Some("user"));
     assert_eq!(
         c.handle(&second, DocumentKey::Activate),
         Ok(Outcome::Continue)
     );
-    // Tab reaches it; then Enter, in the entry too, selects it.
+    draw(&mut c, &second);
+    assert_eq!(c.focused_entry(), Some("user"));
+    assert_eq!(c.focused_choice(), None);
+    assert_eq!(c.handle(&second, DocumentKey::Activate), select("ok"));
+    // Tab reaches it; Enter there selects it too.
     c.handle(&second, DocumentKey::NextZone).unwrap();
     assert_eq!(c.focused_choice(), Some("ok"));
-    assert_eq!(c.handle(&second, DocumentKey::Activate), select("ok"));
-    c.handle(&second, DocumentKey::NextZone).unwrap();
-    assert_eq!(c.focused_entry(), Some("user"));
     assert_eq!(c.handle(&second, DocumentKey::Activate), select("ok"));
 }
 
@@ -255,10 +258,11 @@ fn a_focused_choice_follows_its_id_when_choices_are_reordered() {
     assert_eq!(c.handle(&second, DocumentKey::Activate), select("b"));
 }
 
-/// The choice Enter takes from an entry is kept by ID too, and dropped when
-/// the revision removes it.
+/// Enter in an entry takes the screen's first choice as a frame showed it:
+/// a revision that puts another choice first, or removes it, gives nothing
+/// until a frame shows the new first choice (MUI-052, KG-08d).
 #[test]
-fn the_choice_enter_takes_from_an_entry_follows_the_revision() {
+fn enter_in_an_entry_takes_the_first_choice_a_frame_showed() {
     let first = screen(
         1,
         vec![
@@ -269,6 +273,12 @@ fn the_choice_enter_takes_from_an_entry_follows_the_revision() {
     );
     let mut c = DocumentController::new(&first);
     assert_eq!(c.focused_entry(), Some("user"));
+    // Not drawn yet: nothing.
+    assert_eq!(
+        c.handle(&first, DocumentKey::Activate),
+        Ok(Outcome::Continue)
+    );
+    draw(&mut c, &first);
     assert_eq!(c.handle(&first, DocumentKey::Activate), select("ok"));
     let second = screen(
         2,
@@ -278,13 +288,29 @@ fn the_choice_enter_takes_from_an_entry_follows_the_revision() {
             choice("ok", true),
         ],
     );
-    assert_eq!(c.handle(&second, DocumentKey::Activate), select("ok"));
-    let third = screen(3, vec![entry("user", true), choice("back", true)]);
+    assert_eq!(
+        c.handle(&second, DocumentKey::Activate),
+        Ok(Outcome::Continue)
+    );
+    draw(&mut c, &second);
+    assert_eq!(c.handle(&second, DocumentKey::Activate), select("back"));
+    let third = screen(3, vec![entry("user", true), choice("ok", true)]);
     assert_eq!(
         c.handle(&third, DocumentKey::Activate),
         Ok(Outcome::Continue)
     );
     assert_eq!(c.focused_entry(), Some("user"));
+    // A first choice drawn disabled, then enabled by a revision: shown
+    // first, then taken.
+    let fourth = screen(4, vec![entry("user", true), choice("ok", false)]);
+    draw(&mut c, &fourth);
+    let fifth = screen(5, vec![entry("user", true), choice("ok", true)]);
+    assert_eq!(
+        c.handle(&fifth, DocumentKey::Activate),
+        Ok(Outcome::Continue)
+    );
+    draw(&mut c, &fifth);
+    assert_eq!(c.handle(&fifth, DocumentKey::Activate), select("ok"));
 }
 
 /// An entry added before the focused one: the focus stays on its ID, and
@@ -432,8 +458,8 @@ fn a_region_remembers_its_entry_by_id_across_revisions() {
 }
 
 /// A field greyed during a connection and given back after the error, with
-/// no key in between: the focus is given back to it, and so is the choice
-/// Enter takes from it (Installer's review).
+/// no key in between: the focus is given back to it, and Enter there
+/// answers the screen again (Installer's review).
 #[test]
 fn an_entry_disabled_then_enabled_again_gets_the_focus_back() {
     let first = screen(1, vec![entry("user", true), choice("ok", true)]);
@@ -621,7 +647,6 @@ fn a_letter_alone_is_no_shortcut_after_the_focused_entry_is_lost() {
 
 /// The two-field form (Installer's review): OK disabled by validation, the
 /// person Tabs to the next field, OK enabled again: Enter there selects it.
-/// A move between entries does not replace the choice Enter takes.
 #[test]
 fn the_choice_enter_takes_survives_a_tab_between_entries() {
     let form = |revision: u64, ok: bool| {
@@ -648,8 +673,8 @@ fn the_choice_enter_takes_survives_a_tab_between_entries() {
 }
 
 /// A focused choice disabled, then the person Tabs to an entry, then the
-/// choice enabled again: the focus stays in the entry, and the choice is
-/// the one Enter takes there.
+/// choice enabled again: the focus stays in the entry, the choices keep
+/// it, and Enter there takes the screen's first choice (MUI-052).
 #[test]
 fn a_choice_enabled_again_after_a_tab_to_an_entry_keeps_the_entry_focused() {
     let form = |revision: u64, b: bool| {
@@ -670,11 +695,13 @@ fn a_choice_enabled_again_after_a_tab_to_an_entry_keeps_the_entry_focused() {
     draw(&mut c, &third);
     assert_eq!(c.focused_entry(), Some("user"));
     assert_eq!(c.focused_choice(), None);
-    assert_eq!(c.handle(&third, DocumentKey::Activate), select("b"));
+    assert_eq!(c.handle(&third, DocumentKey::Activate), select("a"));
+    c.handle(&third, DocumentKey::NextZone).unwrap();
+    assert_eq!(c.focused_choice(), Some("b"));
 }
 
 /// The focused entry lost, then Tab to another entry with no revision in
-/// between: Enter there takes the choice the lost entry hid.
+/// between: Enter there answers the screen.
 #[test]
 fn tab_off_a_lost_entry_gives_enter_its_choice_back() {
     let first = screen(

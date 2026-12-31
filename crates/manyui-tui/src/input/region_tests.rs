@@ -844,3 +844,62 @@ fn a_region_shown_read_only_follows_revisions() {
     assert_eq!(c.focused_item(), Some(("file-list", "a1")));
     assert_eq!(inside(&buffer, 3), "[Files]");
 }
+
+/// MUI-048 §4: F6, a focus move by the person, drops the Enter held
+/// behind an edit in the path bar; without it, the release gives the
+/// screen's first choice.
+#[test]
+fn f6_drops_a_held_enter() {
+    let doc = |revision: u64| {
+        let root = group(
+            "root",
+            "",
+            vec![
+                group("bar", "Location", vec![entry("path"), choice("go")]),
+                group("files", "Files", vec![table("file-list", &["a1", "b7"])]),
+            ],
+        );
+        let roles = [("bar", RegionRole::Toolbar), ("files", RegionRole::Main)];
+        Document::new("browser".into(), "Home".into(), root)
+            .unwrap()
+            .with_regions(&roles)
+            .unwrap()
+            .with_ok()
+            .with_revision(revision)
+            .with_initial_focus("path")
+            .unwrap()
+    };
+    for f6 in [false, true] {
+        let first = doc(1);
+        let mut c = DocumentController::new(&first);
+        frame(&mut c, &first).0.unwrap();
+        assert_eq!(c.focused_entry(), Some("path"));
+        let typed = c.handle(&first, DocumentKey::Edit(TextEdit::Insert("x".into())));
+        assert!(matches!(typed, Ok(Outcome::Entry(_))), "{typed:?}");
+        assert_eq!(
+            c.handle(&first, DocumentKey::Activate),
+            Ok(Outcome::Continue)
+        );
+        assert_eq!(c.held_key(), Some(&DocumentKey::Activate));
+        if f6 {
+            frame(&mut c, &first).0.unwrap();
+            assert_eq!(
+                c.handle(&first, DocumentKey::NextRegion),
+                Ok(Outcome::Continue)
+            );
+            assert_eq!(c.focused_item(), Some(("file-list", "a1")));
+            assert_eq!(c.held_key(), None);
+        }
+        let second = doc(2);
+        frame(&mut c, &second).0.unwrap();
+        let expected = if f6 {
+            Outcome::Continue
+        } else {
+            Outcome::Select(Select {
+                screen_id: "browser".into(),
+                choice_id: "go".into(),
+            })
+        };
+        assert_eq!(c.release(&second), Ok(expected), "F6 {f6}");
+    }
+}
