@@ -1,6 +1,14 @@
 # SPDX-FileCopyrightText: 2027 ManyUI-rs contributors
 # SPDX-License-Identifier: MIT
 
+[advisories]
+# Fail on every unmaintained crate, whatever the cargo-deny version's default.
+unmaintained = "all"
+ignore = [
+    # Revisit when ratatui drops it, or by 2027-04-01.
+    { id = "RUSTSEC-2024-0436", reason = "paste, a macro crate pulled in by ratatui 0.29 (manyui-tui, manyui-cells); no maintained version or safe upgrade; revisit when ratatui drops it, or by 2027-04-01" },
+]
+
 # MUI-054: permissive licences only, checked with `cargo deny check licenses`.
 [licenses]
 allow = [
