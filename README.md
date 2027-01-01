@@ -24,6 +24,7 @@ cargo run -p manyui-cli --example public_views
 cargo run -p manyui-tui --features crossterm --example paged_document
 cargo run -p manyui-tui --features crossterm --example compose
 cargo test --workspace --features manyui-tui/crossterm
+cargo deny check
 ```
 
 `manyui-core` and `manyui-gate` are `no_std` with `alloc`, and so is `manyui-json` without its default `std` feature, so that documents can be built and checked on a microcontroller without an operating system. `tools/no-std/check.sh` checks them for `riscv32imafc-unknown-none-elf` (no 64-bit atomics), or for the target given as its argument, after `rustup target add riscv32imafc-unknown-none-elf`. The renderers and other crates use `std`.
