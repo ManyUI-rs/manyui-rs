@@ -260,7 +260,9 @@ fn a_focused_choice_follows_its_id_when_choices_are_reordered() {
 
 /// Enter in an entry takes the screen's first choice as a frame showed it:
 /// a revision that puts another choice first, or removes it, gives nothing
-/// until a frame shows the new first choice (MUI-052, KG-08d).
+/// until a frame shows the new first choice (MUI-052). Here the Enter
+/// before that frame is also the one that confirms the move, since another
+/// choice answered before (KG-08e), so the Enter after it acts.
 #[test]
 fn enter_in_an_entry_takes_the_first_choice_a_frame_showed() {
     let first = screen(
@@ -720,4 +722,334 @@ fn tab_off_a_lost_entry_gives_enter_its_choice_back() {
     c.handle(&second, DocumentKey::NextZone).unwrap();
     assert_eq!(c.focused_entry(), Some("host"));
     assert_eq!(c.handle(&second, DocumentKey::Activate), select("ok"));
+}
+
+/// MailClient's reply (KG-08e): a subject, then the message, marked OK,
+/// then `choices`, both fields holding `text`.
+fn reply(revision: u64, text: &str, choices: Vec<Widget>) -> Document {
+    screen(revision, reply_children(text, choices))
+}
+
+/// The reply's widgets: a subject, then the message, both holding `text`,
+/// then `choices`.
+fn reply_children(text: &str, choices: Vec<Widget>) -> Vec<Widget> {
+    let subject = Widget::TextEntry {
+        id: "subject".into(),
+        label: "Subject".into(),
+        value: text.into(),
+        caret: text.chars().count() as u32,
+        max_length: 63,
+        enabled: true,
+        error: None,
+    };
+    let message = Widget::TextArea {
+        id: "body".into(),
+        label: "Message".into(),
+        value: text.into(),
+        caret: text.chars().count() as u32,
+        anchor: text.chars().count() as u32,
+        max_length: 10_000,
+        max_lines: 1000,
+        enabled: true,
+        error: None,
+        marks: Vec::new(),
+    };
+    let mut children = vec![subject, message];
+    children.extend(choices);
+    children
+}
+
+/// A controller on `doc`, the focus in the subject or, `in_area`, in the
+/// message, once a frame has drawn it.
+fn reply_controller(doc: &Document, in_area: bool) -> DocumentController {
+    let mut c = DocumentController::new(doc);
+    assert_eq!(c.focused_entry(), Some("subject"));
+    if in_area {
+        c.handle(doc, DocumentKey::NextZone).unwrap();
+        assert_eq!(c.focused_area(), Some("body"));
+    }
+    draw(&mut c, doc);
+    c
+}
+
+/// The person types `x` in the focused field: an edit, which the host
+/// answers with the next revision.
+fn types_x(c: &mut DocumentController, doc: &Document) {
+    let typed = c.handle(doc, insert("x"));
+    assert!(matches!(typed, Ok(Outcome::Entry(_))), "{typed:?}");
+}
+
+/// Enter as the screen's OK from the field that has the focus. In the
+/// message, Enter is a line break (TA-22) and the terminal gives no
+/// Primary+Enter, which the area never takes as OK (TA-23), so the person
+/// answers from the subject, after Shift+Tab: the rule is the same
+/// whichever field had the focus when the revision came.
+fn field_enter(c: &mut DocumentController, doc: &Document) -> Result<Outcome, StaleScreen> {
+    if c.focused_area().is_some() {
+        c.handle(doc, DocumentKey::PreviousZone).unwrap();
+        assert_eq!(c.focused_entry(), Some("subject"));
+    }
+    c.handle(doc, DocumentKey::Activate)
+}
+
+/// KG-08e (the owner, 2027-01-01): `a` answered, and the revision that
+/// answers a letter typed puts `new` first. The first Enter only shows
+/// `new`, even drawn, and takes nothing; the next Enter takes it. Before
+/// the change, the TUI took `new` at once.
+#[test]
+fn a_new_first_choice_after_another_answered_is_shown_first() {
+    for in_area in [false, true] {
+        let first = reply(1, "", vec![choice("a", true), choice("b", true)]);
+        let mut c = reply_controller(&first, in_area);
+        types_x(&mut c, &first);
+        let second = reply(
+            2,
+            "x",
+            vec![choice("new", true), choice("a", true), choice("b", true)],
+        );
+        draw(&mut c, &second);
+        assert_eq!(
+            field_enter(&mut c, &second),
+            Ok(Outcome::Continue),
+            "area {in_area}"
+        );
+        // Shown: the next frame pages to it, whole in view.
+        assert!(c.reveal_first, "area {in_area}");
+        draw(&mut c, &second);
+        assert_eq!(
+            field_enter(&mut c, &second),
+            select("new"),
+            "area {in_area}"
+        );
+        // Confirmed once: a later Enter takes it too.
+        assert_eq!(
+            field_enter(&mut c, &second),
+            select("new"),
+            "area {in_area}"
+        );
+    }
+}
+
+/// The same move behind an edit: Enter pressed while `a` answered, held
+/// until the host's answer (MUI-048 §4), which puts `new` first. Released,
+/// it shows `new` and takes nothing, as before; the next Enter takes it.
+#[test]
+fn a_held_enter_released_on_a_new_first_choice_shows_it() {
+    let first = reply(1, "", vec![choice("a", true), choice("b", true)]);
+    let mut c = reply_controller(&first, false);
+    types_x(&mut c, &first);
+    assert_eq!(
+        c.handle(&first, DocumentKey::Activate),
+        Ok(Outcome::Continue)
+    );
+    assert_eq!(c.held_key(), Some(&DocumentKey::Activate));
+    let second = reply(
+        2,
+        "x",
+        vec![choice("new", true), choice("a", true), choice("b", true)],
+    );
+    assert_eq!(c.release(&second), Ok(Outcome::Continue));
+    draw(&mut c, &second);
+    assert_eq!(c.handle(&second, DocumentKey::Activate), select("new"));
+}
+
+/// The owner's case (KG-08e): Send disabled until there is text, Discard
+/// an action, so that nothing answered. The revision that answers the
+/// letter typed enables Send, and the first Enter, once drawn, sends.
+#[test]
+fn send_enabled_by_a_revision_is_taken_by_the_first_enter() {
+    for in_area in [false, true] {
+        let compose = |revision: u64, text: &str, send: bool| {
+            reply(
+                revision,
+                text,
+                vec![choice("send", send), choice("discard", true)],
+            )
+            .with_action("discard")
+            .unwrap()
+        };
+        let first = compose(1, "", false);
+        let mut c = reply_controller(&first, in_area);
+        types_x(&mut c, &first);
+        let second = compose(2, "x", true);
+        draw(&mut c, &second);
+        assert_eq!(
+            field_enter(&mut c, &second),
+            select("send"),
+            "area {in_area}"
+        );
+    }
+}
+
+/// The first choice disabled, then enabled by a revision, while `a`,
+/// enabled, was never an answer, even with the list's cursor put on it by
+/// the person: nothing answered, and the first Enter takes it at once.
+#[test]
+fn a_first_choice_enabled_when_nothing_answered_is_taken_at_once() {
+    for in_area in [false, true] {
+        let first = reply(1, "", vec![choice("next", false), choice("a", true)]);
+        let mut c = reply_controller(&first, in_area);
+        let field = c.focused_entry().map(str::to_owned);
+        // To the choices, where the cursor is on `a`, and back.
+        while c.focused_choice().is_none() {
+            c.handle(&first, DocumentKey::NextZone).unwrap();
+        }
+        assert_eq!(c.focused_choice(), Some("a"));
+        while c.focused_entry() != field.as_deref() {
+            c.handle(&first, DocumentKey::PreviousZone).unwrap();
+        }
+        draw(&mut c, &first);
+        assert_eq!(
+            field_enter(&mut c, &first),
+            Ok(Outcome::Continue),
+            "area {in_area}"
+        );
+        let second = reply(2, "", vec![choice("next", true), choice("a", true)]);
+        draw(&mut c, &second);
+        assert_eq!(
+            field_enter(&mut c, &second),
+            select("next"),
+            "area {in_area}"
+        );
+    }
+}
+
+/// A revision that changes no choice, a letter typed and echoed, changes
+/// nothing: `a` is still taken at once, and a move not confirmed yet still
+/// needs its confirming Enter (KG-08e: the first Enter shows `new`, the
+/// second takes it).
+#[test]
+fn an_echoed_letter_changes_nothing() {
+    for in_area in [false, true] {
+        let first = reply(1, "", vec![choice("a", true), choice("b", true)]);
+        let mut c = reply_controller(&first, in_area);
+        types_x(&mut c, &first);
+        let second = reply(2, "x", vec![choice("a", true), choice("b", true)]);
+        draw(&mut c, &second);
+        assert_eq!(field_enter(&mut c, &second), select("a"), "area {in_area}");
+        // `new` put first, then a letter echoed before any Enter.
+        let mut c = reply_controller(&second, in_area);
+        let third = reply(3, "x", vec![choice("new", true), choice("a", true)]);
+        draw(&mut c, &third);
+        types_x(&mut c, &third);
+        let fourth = reply(4, "xx", vec![choice("new", true), choice("a", true)]);
+        draw(&mut c, &fourth);
+        assert_eq!(
+            field_enter(&mut c, &fourth),
+            Ok(Outcome::Continue),
+            "area {in_area}"
+        );
+        draw(&mut c, &fourth);
+        assert_eq!(
+            field_enter(&mut c, &fourth),
+            select("new"),
+            "area {in_area}"
+        );
+    }
+}
+
+/// A move not confirmed yet is not lifted by a revision after which
+/// nothing answers (text entry §5: only the confirming Enter lifts it), as
+/// in `manyui-raster`: `a` answers, `new` comes first, `new` is disabled,
+/// then enabled again, with no Enter in between. The first Enter only
+/// shows `new`, and the second takes it.
+#[test]
+fn a_move_is_kept_when_nothing_answers() {
+    for in_area in [false, true] {
+        let first = reply(1, "", vec![choice("a", true)]);
+        let mut c = reply_controller(&first, in_area);
+        let second = reply(2, "", vec![choice("new", true), choice("a", true)]);
+        draw(&mut c, &second);
+        let third = reply(3, "", vec![choice("new", false), choice("a", true)]);
+        draw(&mut c, &third);
+        let fourth = reply(4, "", vec![choice("new", true), choice("a", true)]);
+        draw(&mut c, &fourth);
+        assert_eq!(
+            field_enter(&mut c, &fourth),
+            Ok(Outcome::Continue),
+            "area {in_area}"
+        );
+        draw(&mut c, &fourth);
+        assert_eq!(
+            field_enter(&mut c, &fourth),
+            select("new"),
+            "area {in_area}"
+        );
+    }
+}
+
+/// An action first never answered (CA-03), so a revision that puts Send
+/// before Discard, an action, moves no answer: the first Enter sends.
+#[test]
+fn send_put_before_an_action_is_taken_by_the_first_enter() {
+    for in_area in [false, true] {
+        let first = reply(1, "", vec![choice("discard", true), choice("send", true)])
+            .with_action("discard")
+            .unwrap();
+        let mut c = reply_controller(&first, in_area);
+        assert_eq!(
+            field_enter(&mut c, &first),
+            Ok(Outcome::Continue),
+            "area {in_area}"
+        );
+        let second = reply(2, "", vec![choice("send", true), choice("discard", true)])
+            .with_action("discard")
+            .unwrap();
+        draw(&mut c, &second);
+        assert_eq!(
+            field_enter(&mut c, &second),
+            select("send"),
+            "area {in_area}"
+        );
+    }
+}
+
+/// A screen not marked OK has no answer (MUI-052), so a revision that
+/// marks it OK and puts `new` first moves no answer: the first Enter takes
+/// `new`.
+#[test]
+fn a_first_choice_on_a_screen_marked_ok_by_a_revision_is_taken_at_once() {
+    for in_area in [false, true] {
+        let unmarked = reply_children("", vec![choice("a", true), choice("b", true)]);
+        let first = Document::new("s".into(), "Folder".into(), group("root", "", unmarked))
+            .unwrap()
+            .with_revision(1);
+        assert!(!first.has_ok());
+        let mut c = reply_controller(&first, in_area);
+        assert_eq!(
+            field_enter(&mut c, &first),
+            Ok(Outcome::Continue),
+            "area {in_area}"
+        );
+        let second = reply(2, "", vec![choice("new", true), choice("a", true)]);
+        draw(&mut c, &second);
+        assert_eq!(
+            field_enter(&mut c, &second),
+            select("new"),
+            "area {in_area}"
+        );
+    }
+}
+
+/// Primary+Enter (TA-23, TA-23a): in the subject, where the terminal sends
+/// it as Enter, it is Enter, under the rule above; reported as Ctrl+Enter
+/// it gives nothing, in the subject as in the message, where Enter is a
+/// line break: it never takes a choice from a field by another path.
+#[cfg(feature = "crossterm")]
+#[test]
+fn primary_enter_is_enter_or_nothing() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let first = reply(1, "", vec![choice("a", true)]);
+    let ctrl_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL);
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    for in_area in [false, true] {
+        let c = reply_controller(&first, in_area).with_key_input(KeyInput::Kitty);
+        assert_eq!(c.decode_key(&ctrl_enter), None, "area {in_area}");
+        let expected = if in_area {
+            insert("\n")
+        } else {
+            DocumentKey::Activate
+        };
+        assert_eq!(c.decode_key(&enter), Some(expected), "area {in_area}");
+    }
 }
