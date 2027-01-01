@@ -283,9 +283,9 @@ pub struct DocumentController {
     /// A revision put another choice first while one already answered
     /// (KG-08e, the owner, 2027-01-01): a KG-08d move, so the next Enter in
     /// a text entry only shows the new first choice, and the one after
-    /// acts. A revision after which nothing answers lifts it, so that a
-    /// first choice enabled later is taken at once, as when nothing
-    /// answered before.
+    /// acts. Only that confirming Enter lifts it (text entry §5): a later
+    /// revision never does, even one after which nothing answers, so that
+    /// a moved choice disabled and enabled again is still shown first.
     confirm_first: bool,
     /// Enter in a text entry found the first choice not shown: the frames
     /// page to it, rather than to the entry's caret, until the next key
@@ -825,13 +825,14 @@ impl DocumentController {
     /// makes the answer is taken by the first Enter once a frame has drawn
     /// it, as MailClient's Send enabled by the text typed. When another
     /// choice answered, the revision moved the target by itself (KG-08d):
-    /// the next Enter only shows it. A revision that changes no answer, as
-    /// a letter typed and echoed, changes nothing, a move not confirmed yet
-    /// included.
+    /// the next Enter only shows it. A move not confirmed yet stays until
+    /// the confirming Enter ([`Self::entry_enter`]): no revision lifts it,
+    /// neither one that changes no answer, as a letter typed and echoed,
+    /// nor one after which nothing answers.
     fn follow_answer(&mut self, document: &Document) {
         let answer = answer_of(document, &self.screen);
         if answer != self.answer {
-            self.confirm_first = self.answer.is_some() && answer.is_some();
+            self.confirm_first |= self.answer.is_some() && answer.is_some();
             self.answer = answer;
         }
     }
