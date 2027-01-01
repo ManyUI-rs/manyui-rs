@@ -448,7 +448,8 @@ pub(crate) fn area_lines(
 }
 
 /// What a paste gives a text area (TA-11, TA-13): CR LF, CR, NEL, U+2028
-/// and U+2029 turned into LF, every other control removed, then cut at
+/// and U+2029 turned into LF, each TAB turned into one space (the owner,
+/// 2026-12-31), every other control removed, then cut at
 /// grapheme-cluster boundaries into inserts of at most `limit` bytes, in
 /// order. A cluster longer than `limit` alone is cut between its scalar
 /// values.
@@ -464,6 +465,7 @@ pub(crate) fn paste_inserts(text: &str, limit: usize) -> Vec<String> {
                 normal.push('\n');
             }
             '\n' | '\u{85}' | '\u{2028}' | '\u{2029}' => normal.push('\n'),
+            '\t' => normal.push(' '),
             c if manyui_core::is_escaped_control(c) => {}
             c => normal.push(c),
         }
@@ -492,7 +494,8 @@ pub(crate) fn paste_inserts(text: &str, limit: usize) -> Vec<String> {
 }
 
 /// What a paste gives a text entry (MUI-048): one insert, its line breaks
-/// turned into spaces and its other controls removed, or nothing when it is
+/// and each TAB turned into one space (the owner, 2026-12-31), its other
+/// controls removed, or nothing when it is
 /// empty or longer than an insert holds, since a paste is never cut.
 pub(crate) fn paste_into_entry(text: &str) -> Option<String> {
     let mut one = String::with_capacity(text.len());
@@ -505,7 +508,9 @@ pub(crate) fn paste_into_entry(text: &str) -> Option<String> {
                 }
                 one.push(' ');
             }
-            '\n' | '\u{B}' | '\u{C}' | '\u{85}' | '\u{2028}' | '\u{2029}' => one.push(' '),
+            '\t' | '\n' | '\u{B}' | '\u{C}' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
+                one.push(' ');
+            }
             c if manyui_core::is_escaped_control(c) => {}
             c => one.push(c),
         }
@@ -652,7 +657,7 @@ mod tests {
     fn a_paste_is_normalised_to_lf_and_split_at_clusters() {
         assert_eq!(
             paste_inserts("a\r\nb\rc\u{85}d\u{2028}e\u{2029}f\tg\u{7}", 100),
-            vec!["a\nb\nc\nd\ne\nfg".to_owned()]
+            vec!["a\nb\nc\nd\ne\nf g".to_owned()]
         );
         assert_eq!(paste_inserts("", 10), Vec::<String>::new());
         assert_eq!(paste_inserts("\u{7}", 10), Vec::<String>::new());
@@ -667,7 +672,41 @@ mod tests {
             inserts.iter().map(String::len).collect::<Vec<_>>(),
             vec![65_536, 65_536, 1]
         );
-        assert_eq!(paste_into_entry("a\r\nb\tc"), Some("a bc".to_owned()));
+        assert_eq!(paste_into_entry("a\r\nb\tc"), Some("a b c".to_owned()));
         assert_eq!(paste_into_entry(&"x".repeat(1025)), None);
+    }
+
+    #[test]
+    fn a_pasted_tab_becomes_one_space() {
+        // TA-11 and MUI-048, the owner's decision of 2026-12-31: a TAB
+        // keeps the words apart instead of joining them.
+        let area = |text| paste_inserts(text, 100);
+        assert_eq!(area("name\tsize"), vec!["name size".to_owned()]);
+        assert_eq!(paste_into_entry("name\tsize"), Some("name size".to_owned()));
+        // Each TAB is one space, never collapsed.
+        assert_eq!(area("a\t\tb"), vec!["a  b".to_owned()]);
+        assert_eq!(paste_into_entry("a\t\tb"), Some("a  b".to_owned()));
+        // At the end, and alone: kept as a space, so a paste of a TAB is
+        // not empty.
+        assert_eq!(area("name\t"), vec!["name ".to_owned()]);
+        assert_eq!(paste_into_entry("name\t"), Some("name ".to_owned()));
+        assert_eq!(area("\t"), vec![" ".to_owned()]);
+        assert_eq!(paste_into_entry("\t"), Some(" ".to_owned()));
+        // Beside a line break: the area keeps both, a space then LF or LF
+        // then a space; the entry turns both into spaces.
+        assert_eq!(area("a\t\r\nb\n\tc"), vec!["a \nb\n c".to_owned()]);
+        assert_eq!(
+            paste_into_entry("a\t\r\nb\n\tc"),
+            Some("a  b  c".to_owned())
+        );
+        // Other controls are still removed, and the result is an insert
+        // the core accepts.
+        assert_eq!(area("a\u{7}\tb\u{1B}"), vec!["a b".to_owned()]);
+        assert_eq!(paste_into_entry("a\u{7}\tb\u{1B}"), Some("a b".to_owned()));
+        for text in area("x\ty\u{0}\t\r\n").iter().map(String::as_str) {
+            assert!(!text
+                .chars()
+                .any(|c| c != '\n' && manyui_core::is_escaped_control(c)));
+        }
     }
 }

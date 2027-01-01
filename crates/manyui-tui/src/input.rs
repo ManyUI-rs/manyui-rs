@@ -1888,13 +1888,16 @@ impl DocumentController {
     /// MUI-048), in order, to be handed to [`Self::handle`] one by one, as
     /// for the terminal's bracketed paste (`Event::Paste`, once the host
     /// has enabled it with crossterm's `EnableBracketedPaste`): into a
-    /// text area, CR LF, CR, NEL, U+2028 and U+2029 turned into LF, every
-    /// other control removed, cut at grapheme-cluster boundaries into
-    /// inserts of at most [`manyui_core::MAX_AREA_INSERT_BYTES`] (TA-11,
-    /// TA-13); into a text entry, one insert, its line breaks turned into
-    /// spaces and its other controls removed, or nothing when it is longer
+    /// text area, CR LF, CR, NEL, U+2028 and U+2029 turned into LF, each
+    /// TAB turned into one space, every other control removed, cut at
+    /// grapheme-cluster boundaries into inserts of at most
+    /// [`manyui_core::MAX_AREA_INSERT_BYTES`] (TA-11, TA-13); into a text
+    /// entry, one insert, its line breaks and each TAB turned into one
+    /// space and its other controls removed, or nothing when it is longer
     /// than [`manyui_core::MAX_INSERT_BYTES`], since a paste is never cut
-    /// there (MUI-048). Nothing elsewhere, nor while a row menu is open.
+    /// there (MUI-048). So `"name\tsize"` gives `"name size"` in both,
+    /// never `"namesize"` (the owner, 2026-12-31). Nothing elsewhere, nor
+    /// while a row menu is open.
     ///
     /// Without bracketed paste, a terminal types a paste as keys, and each
     /// line break in it arrives as Enter: harmless in a text area, where

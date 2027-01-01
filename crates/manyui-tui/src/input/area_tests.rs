@@ -425,13 +425,14 @@ fn a_text_area_scrolls_to_keep_the_caret_in_view() {
 fn a_paste_is_normalised_and_split_at_clusters() {
     let doc = screen(1, vec![area("body", "", 0), choice("send")]);
     let mut c = DocumentController::new(&doc);
-    // CR LF, CR, NEL and U+2028 become LF, other controls go.
+    // CR LF, CR, NEL and U+2028 become LF, a TAB one space, other
+    // controls go.
     let keys = c.decode_paste("Hello,\r\nthe logs:\rone\u{85}two\u{2028}\u{7}three\u{1B}[2J\t!");
-    assert_eq!(keys, [insert("Hello,\nthe logs:\none\ntwo\nthree[2J!")]);
+    assert_eq!(keys, [insert("Hello,\nthe logs:\none\ntwo\nthree[2J !")]);
     assert_eq!(
         sent(c.handle(&doc, keys[0].clone()), 1),
         Some(TextEdit::Insert(
-            "Hello,\nthe logs:\none\ntwo\nthree[2J!".into()
+            "Hello,\nthe logs:\none\ntwo\nthree[2J !".into()
         ))
     );
     // A long paste is cut into inserts of at most 65,536 bytes, never
@@ -469,6 +470,43 @@ fn a_paste_is_normalised_and_split_at_clusters() {
     let doc = screen(1, vec![choice("send")]);
     let c = DocumentController::new(&doc);
     assert_eq!(c.decode_paste("x"), []);
+}
+
+#[test]
+fn a_pasted_tab_becomes_one_space_in_an_area_and_an_entry() {
+    // TA-11 and MUI-048, the owner's decision of 2026-12-31: a TAB keeps
+    // the words apart, and the insert sent is one the core accepts.
+    let doc = screen(1, vec![area("body", "", 0), choice("send")]);
+    let mut c = DocumentController::new(&doc);
+    let keys = c.decode_paste("name\tsize");
+    assert_eq!(keys, [insert("name size")]);
+    let edit = sent(c.handle(&doc, keys[0].clone()), 1);
+    assert_eq!(edit, Some(TextEdit::Insert("name size".into())));
+    assert_eq!(c.decode_paste("name\t"), [insert("name ")]);
+    assert_eq!(c.decode_paste("a\t\r\n\tb"), [insert("a \n b")]);
+
+    let entry = Widget::TextEntry {
+        id: "subject".into(),
+        label: "Subject".into(),
+        value: String::new(),
+        caret: 0,
+        max_length: 63,
+        enabled: true,
+        error: None,
+    };
+    let doc = screen(1, vec![entry, area("body", "", 0)]);
+    let mut c = DocumentController::new(&doc);
+    assert_eq!(c.focused_entry(), Some("subject"));
+    let keys = c.decode_paste("name\tsize");
+    assert_eq!(keys, [insert("name size")]);
+    let Ok(Outcome::Entry(intent)) = c.handle(&doc, keys[0].clone()) else {
+        panic!("no entry intent");
+    };
+    assert_eq!(intent.widget, "subject");
+    assert_eq!(intent.edit, TextEdit::Insert("name size".into()));
+    assert_eq!(doc.check_entry_intent(&intent), Ok(()));
+    assert_eq!(c.decode_paste("name\t"), [insert("name ")]);
+    assert_eq!(c.decode_paste("a\t\r\n\tb"), [insert("a   b")]);
 }
 
 #[test]
