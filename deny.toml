@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: 2027 ManyUI-rs contributors
+# SPDX-License-Identifier: MIT
+
+[advisories]
+# Fail on every unmaintained crate, whatever the cargo-deny version's default.
+unmaintained = "all"
+ignore = [
+    # Revisit when ratatui drops it, or by 2027-04-01.
+    { id = "RUSTSEC-2024-0436", reason = "paste, a macro crate pulled in by ratatui 0.29 (manyui-tui, manyui-cells); no maintained version or safe upgrade; revisit when ratatui drops it, or by 2027-04-01" },
+]
+
+# MUI-054: permissive licences only, checked with `cargo deny check licenses`.
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+]
+confidence-threshold = 0.93
+# The list is the policy, not the current graph.
+unused-allowed-license = "allow"
+
+[bans]
+# No dependency on the archived GPL adapter, under any name.
+deny = [{ crate = "manyui-slint" }, { crate = "slint" }]
+
+[sources]
+# Every dependency comes from crates.io; no git source is allowed.
+unknown-git = "deny"
