@@ -273,9 +273,20 @@ pub struct DocumentController {
     /// one, when it was disabled or when it was not drawn whole. Enter in a
     /// text entry takes the first choice only while it is this one, so that
     /// a revision that puts another choice first, or enables it, and a
-    /// choice paged out of view, are shown before Enter acts on them
-    /// (MUI-052, KG-08a, KG-08d).
+    /// choice paged out of view, are drawn before Enter acts on them
+    /// (MUI-052, KG-08a).
     shown_first: Option<String>,
+    /// What Enter in a text entry answers on the document followed
+    /// ([`answer_of`]): its first choice, by ID, when it is marked OK and
+    /// that choice is enabled and not an action; else `None`.
+    answer: Option<String>,
+    /// A revision put another choice first while one already answered
+    /// (KG-08e, the owner, 2027-01-01): a KG-08d move, so the next Enter in
+    /// a text entry only shows the new first choice, and the one after
+    /// acts. A revision after which nothing answers lifts it, so that a
+    /// first choice enabled later is taken at once, as when nothing
+    /// answered before.
+    confirm_first: bool,
     /// Enter in a text entry found the first choice not shown: the frames
     /// page to it, rather than to the entry's caret, until the next key
     /// (KG-08a).
@@ -444,6 +455,17 @@ fn enabled_entries(document: &Document) -> Vec<String> {
         .collect()
 }
 
+/// What Enter in a text entry answers on `document`, whose choices are
+/// `screen`'s (MUI-052): the first choice, by ID, when the document is
+/// marked OK and that choice is enabled and not an action (CA-03).
+fn answer_of(document: &Document, screen: &Screen) -> Option<String> {
+    screen
+        .choices
+        .first()
+        .filter(|first| document.has_ok() && first.enabled && !document.is_action(&first.id))
+        .map(|first| first.id.clone())
+}
+
 /// The IDs of the text areas of `document` (MUI-059), in the body only.
 fn area_ids(document: &Document) -> Vec<String> {
     document
@@ -514,6 +536,7 @@ impl DocumentController {
             }
         }
         let menus = has_menus(document);
+        let answer = answer_of(document, &screen);
         let regions = document.regions().len();
         let memory = if regions == 0 {
             Vec::new()
@@ -553,6 +576,8 @@ impl DocumentController {
             viewing: None,
             linux_console: false,
             shown_first: None,
+            answer,
+            confirm_first: false,
             reveal_first: false,
             areas: area_ids(document),
             area_scrolls: Vec::new(),
@@ -685,6 +710,7 @@ impl DocumentController {
                 }
             }
             self.follow_choices(document);
+            self.follow_answer(document);
             self.bindings = ShortcutBindings::new(document, keys::standard_key);
             self.case_pairs = keys::case_pairs(document);
             // A new revision lifts the guard against repeats (IA-15).
@@ -789,6 +815,24 @@ impl DocumentController {
         let back = self.zone.is_some() || self.navigation.focused().is_some();
         if restoring && back && self.has_regions() {
             self.unrevealed = true;
+        }
+    }
+
+    /// What Enter in a text entry answers on a new revision (MUI-052,
+    /// KG-08e, the owner, 2027-01-01), judged against the document on
+    /// screen before it. When nothing answered before (the first choice
+    /// disabled, an action, or no choice), a first choice the revision
+    /// makes the answer is taken by the first Enter once a frame has drawn
+    /// it, as MailClient's Send enabled by the text typed. When another
+    /// choice answered, the revision moved the target by itself (KG-08d):
+    /// the next Enter only shows it. A revision that changes no answer, as
+    /// a letter typed and echoed, changes nothing, a move not confirmed yet
+    /// included.
+    fn follow_answer(&mut self, document: &Document) {
+        let answer = answer_of(document, &self.screen);
+        if answer != self.answer {
+            self.confirm_first = self.answer.is_some() && answer.is_some();
+            self.answer = answer;
         }
     }
 
@@ -1927,10 +1971,15 @@ impl DocumentController {
     /// choice when that choice is enabled and is not an action (CA-03), and
     /// otherwise gives nothing, never a later choice. It acts only on the
     /// first choice the last frame drew enabled and whole in view
-    /// ([`Self::render`]): a revision that puts another choice first, and a
-    /// first choice paged out of view, are shown first. Enter on such a
-    /// choice asks the next frame to page to it and gives nothing; the next
-    /// Enter, once it is drawn, takes it (KG-08a). The choice
+    /// ([`Self::render`]): a first choice a revision enabled or put first is
+    /// taken once drawn, and one paged out of view is shown first. Enter on
+    /// such a choice asks the next frame to page to it and gives nothing;
+    /// the next Enter, once it is drawn, takes it (KG-08a). When a revision
+    /// put another choice first while one already answered, the next Enter
+    /// only shows the new one in the same way, even drawn, and the one
+    /// after takes it (KG-08e, the owner, 2027-01-01); when nothing
+    /// answered before, as a first choice disabled, then enabled, the first
+    /// Enter once drawn takes it. The choice
     /// the choices keep is not taken: no frame draws it focused while an
     /// entry has the focus. This renderer has no `confirm` outcome, so on a
     /// screen marked OK without choices Enter gives nothing either, and a
@@ -1942,7 +1991,12 @@ impl DocumentController {
         }
         match self.screen.choices.first() {
             Some(first) if first.enabled && !document.is_action(&first.id) => {
-                if self.shown_first.as_deref() == Some(first.id.as_str()) {
+                if std::mem::take(&mut self.confirm_first) {
+                    // A revision moved the answer (KG-08e): shown, whole in
+                    // view; the next Enter acts.
+                    self.reveal_first = true;
+                    Outcome::Continue
+                } else if self.shown_first.as_deref() == Some(first.id.as_str()) {
                     Outcome::Select(Select {
                         screen_id: self.screen.id.clone(),
                         choice_id: first.id.clone(),
