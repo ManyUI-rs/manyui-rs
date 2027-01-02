@@ -21,7 +21,8 @@
 //! and Undo, Ctrl+X, Ctrl+V, Ctrl+A and Ctrl+Z (SC-05), and every
 //! Ctrl+letter shortcut of a host, need it.
 use manyui_core::{
-    bare_shortcut_refused, commands_act, Document, Shortcut, ShortcutKey, StandardCommand,
+    bare_shortcut_refused, commands_act, ok_takes_shortcut, Document, Shortcut, ShortcutKey,
+    StandardCommand,
 };
 
 /// What the terminal's keyboard input tells apart, which decides the
@@ -104,6 +105,9 @@ impl KeyInput {
     ///   takes for its own paste (MK-10a);
     /// - never Alt (MK-14), never Ctrl with Shift, and never Ctrl or Shift
     ///   with a digit;
+    /// - never Ctrl+Enter, which arrives as Enter or as a line feed, the
+    ///   bytes of Ctrl+J (MK-07c-4, MK-12): its hint is hidden, and the
+    ///   person reaches its action by Tab;
     /// - in [`Self::LegacyScreen`], never Ctrl+A, GNU screen's prefix key.
     ///
     /// With the kitty protocol ([`Self::Kitty`], MK-15), every shortcut of
@@ -118,7 +122,9 @@ impl KeyInput {
     ///   received; Ctrl with Shift on a function key, Delete or Insert is;
     /// - Shift with a digit, which types another character, sent as text;
     /// - Shift+Insert, and Alt+Shift+Insert, which the terminal takes for its
-    ///   own paste (MK-10a).
+    ///   own paste (MK-10a);
+    /// - Enter with any modifiers but Ctrl alone, which no document binds:
+    ///   Ctrl+Enter is received (MK-07c-4).
     ///
     /// This assumes raw mode, with `ISIG` and `IEXTEN` off, as crossterm's
     /// `enable_raw_mode` sets it: outside it Ctrl+C sends SIGINT, Ctrl+Z
@@ -190,6 +196,9 @@ fn legacy_receives(shortcut: &Shortcut, parameters: bool) -> bool {
         ShortcutKey::F(number) if (1..=12).contains(&number) => parameters || !(primary || shift),
         ShortcutKey::Delete => parameters || !(primary || shift),
         ShortcutKey::Insert => !shift && (parameters || !primary),
+        // Ctrl+Enter arrives as Enter or as a line feed, Ctrl+J (MK-07c-4,
+        // MK-12): never received without a keyboard protocol.
+        ShortcutKey::Enter => false,
         _ => false,
     }
 }
@@ -215,13 +224,17 @@ fn kitty_receives(shortcut: &Shortcut) -> bool {
         ShortcutKey::Delete => true,
         // Shift+Insert is the terminal's paste (MK-10a).
         ShortcutKey::Insert => !shift || primary,
+        // Ctrl+Enter arrives as its own escape code (MK-07c-4, MK-15), the
+        // only form of Enter a document binds.
+        ShortcutKey::Enter => primary && !shift && !alt,
         _ => false,
     }
 }
 
 /// The shortcut a crossterm key event names, before [`KeyInput::receives`]
 /// says whether it can be told apart: Ctrl, Alt and Shift with a letter, a
-/// digit, F1 to F12, Delete or Insert. The character typed tells Shift on
+/// digit, F1 to F12, Delete or Insert, and Ctrl with Enter (MK-07c). The
+/// character typed tells Shift on
 /// a letter, since some terminals report Shift with an upper-case
 /// character and some do not; Ctrl or Alt with Shift keeps it, since the
 /// kitty protocol reports the letter in lower case with Shift. A key with
@@ -247,6 +260,8 @@ pub(crate) fn decode_shortcut(event: &ratatui::crossterm::event::KeyEvent) -> Op
         KeyCode::F(number) if (1..=12).contains(&number) => (ShortcutKey::F(number), shift),
         KeyCode::Delete => (ShortcutKey::Delete, shift),
         KeyCode::Insert => (ShortcutKey::Insert, shift),
+        // Only with Ctrl: Enter alone is the gate's, and the text area's.
+        KeyCode::Enter if primary => (ShortcutKey::Enter, shift),
         _ => return None,
     };
     Some(Shortcut {
@@ -259,7 +274,8 @@ pub(crate) fn decode_shortcut(event: &ratatui::crossterm::event::KeyEvent) -> Op
 
 // A shortcut's hint as `manyui-tui` writes it (MUI-068 MK-19): the core's,
 // so that every renderer writes the same. With `Labels::english` it is
-// ASCII: `Ctrl+R`, `Shift+F2`, `Del`, `Ins`, and a letter alone as typed.
+// ASCII: `Ctrl+R`, `Shift+F2`, `Del`, `Ins`, `Ctrl+Enter`, and a letter
+// alone as typed.
 pub use manyui_core::shortcut_hint;
 
 /// The key `manyui-tui` itself gives the standard command `command`
@@ -355,12 +371,14 @@ pub(crate) fn received(input: KeyInput, document: &Document, shortcut: &Shortcut
 /// Whether the shortcut `shortcut`, declared by `document`, acts there with
 /// `input`, and so whether its hint is shown (MUI-068 MK-06, MK-12,
 /// IA-13, IA-16): on a screen where commands act ([`commands_act`]),
-/// [`received`], and not refused alone on literal or untrusted text
-/// ([`bare_shortcut_refused`]).
+/// [`received`], not refused alone on literal or untrusted text
+/// ([`bare_shortcut_refused`]), and not OK's Primary+Enter on a screen
+/// marked OK ([`ok_takes_shortcut`], MK-07c-2).
 pub(crate) fn acts(input: KeyInput, document: &Document, shortcut: &Shortcut) -> bool {
     commands_act(document)
         && received(input, document, shortcut)
         && !bare_shortcut_refused(document, shortcut)
+        && !ok_takes_shortcut(document, shortcut)
 }
 
 #[cfg(test)]
@@ -384,6 +402,7 @@ mod tests {
         let delete = Shortcut::new(ShortcutKey::Delete);
         let insert = Shortcut::new(ShortcutKey::Insert);
         let digit = |digit| Shortcut::new(ShortcutKey::Digit(digit));
+        let enter = Shortcut::new(ShortcutKey::Enter);
         vec![
             (ctrl('r'), true, true),
             (ctrl('l'), true, true),
@@ -427,6 +446,8 @@ mod tests {
             // The terminal's own paste (MK-10a).
             (insert.with_shift(), false, false),
             (insert.with_primary(), false, true),
+            // Ctrl+Enter sends Enter or a line feed (MK-07c-4, MK-12).
+            (enter.with_primary(), false, false),
         ]
     }
 
@@ -488,6 +509,7 @@ mod tests {
         let delete = Shortcut::new(ShortcutKey::Delete);
         let insert = Shortcut::new(ShortcutKey::Insert);
         let digit = |digit| Shortcut::new(ShortcutKey::Digit(digit));
+        let enter = Shortcut::new(ShortcutKey::Enter);
         let kitty = KeyInput::Kitty;
         let received = [
             // Tab, Enter, Backspace and a line feed are keys of their own.
@@ -504,6 +526,8 @@ mod tests {
             f(5).with_primary().with_shift(),
             delete.with_shift().with_primary(),
             insert.with_shift().with_primary(),
+            // Ctrl+Enter, the one form of Enter a document binds (MK-07c-4).
+            enter.with_primary(),
         ];
         for shortcut in received {
             assert!(kitty.receives(&shortcut), "{shortcut:?}");
@@ -523,6 +547,12 @@ mod tests {
             insert.with_shift().with_alt(),
             f(13),
             f(0),
+            // Enter alone and with other modifiers stays the gate's.
+            enter,
+            enter.with_shift(),
+            enter.with_alt(),
+            enter.with_primary().with_shift(),
+            enter.with_primary().with_alt(),
         ];
         for shortcut in never {
             assert!(!kitty.receives(&shortcut), "{shortcut:?}");
@@ -586,6 +616,11 @@ mod tests {
             (ctrl('n').with_shift(), "Ctrl+Shift+N"),
             (letter('x').with_alt(), "Alt+X"),
             (Shortcut::new(ShortcutKey::Digit(3)), "3"),
+            // MK-07c-7: the key's name in `Labels`.
+            (
+                Shortcut::new(ShortcutKey::Enter).with_primary(),
+                "Ctrl+Enter",
+            ),
         ] {
             assert_eq!(shortcut_hint(&shortcut, &english).as_deref(), Some(hint));
         }
@@ -624,6 +659,23 @@ mod tests {
         };
         let hint = shortcut_hint(&insert.with_primary(), &german);
         assert_eq!(hint.as_deref(), Some("Strg+Einfg"));
+        // MK-07c-7: a host on macOS names Primary and Enter itself, joined
+        // with `+` as every text renderer joins them.
+        let mac = Labels {
+            key_ctrl: "⌘",
+            key_enter: "↩",
+            ..Labels::english()
+        };
+        let send = Shortcut::new(ShortcutKey::Enter).with_primary();
+        assert_eq!(shortcut_hint(&send, &mac).as_deref(), Some("⌘+↩"));
+        let french = Labels {
+            key_enter: "Entrée",
+            ..Labels::english()
+        };
+        assert_eq!(
+            shortcut_hint(&send, &french).as_deref(),
+            Some("Ctrl+Entrée")
+        );
     }
 
     #[test]
@@ -749,6 +801,7 @@ mod tests {
         let control = KeyModifiers::CONTROL;
         let alt = KeyModifiers::ALT;
         let digit = |digit| Shortcut::new(ShortcutKey::Digit(digit));
+        let enter = Shortcut::new(ShortcutKey::Enter);
         for (code, modifiers, expected) in [
             (KeyCode::Char('i'), control, ctrl('i')),
             (KeyCode::Char('m'), control, ctrl('m')),
@@ -763,9 +816,22 @@ mod tests {
             (KeyCode::Char('r'), control | shift, ctrl('r').with_shift()),
             (KeyCode::Char('1'), control, digit(1).with_primary()),
             (KeyCode::Char('1'), alt, digit(1).with_alt()),
+            // `CSI 13 ; 5 u`, Ctrl+Enter apart from Enter (MK-07c-4).
+            (KeyCode::Enter, control, enter.with_primary()),
+            (
+                KeyCode::Enter,
+                control | shift,
+                enter.with_primary().with_shift(),
+            ),
         ] {
             let event = KeyEvent::new(code, modifiers);
             assert_eq!(decode_shortcut(&event), Some(expected), "{event:?}");
+        }
+        // Enter without Ctrl is never a shortcut: the gate's, or the
+        // text area's line break.
+        for modifiers in [KeyModifiers::NONE, shift, alt] {
+            let event = KeyEvent::new(KeyCode::Enter, modifiers);
+            assert_eq!(decode_shortcut(&event), None, "{event:?}");
         }
         let mut caps = KeyEvent::new(KeyCode::Char('r'), alt);
         caps.state = KeyEventState::CAPS_LOCK;

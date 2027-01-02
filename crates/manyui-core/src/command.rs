@@ -118,7 +118,13 @@ impl Shortcut {
     /// - Alt with a function key, F10 and Shift+F10 (the menu), F6 and
     ///   Shift+F6 (regions), and Primary with Delete (delete a word);
     /// - Shift+Insert and Primary+Insert, except as Paste's and Copy's own
-    ///   standard command shortcut.
+    ///   standard command shortcut;
+    /// - Enter alone and with any modifiers but Primary alone (IA-11 as
+    ///   amended by MK-07c). Primary+Enter is not reserved, but only an
+    ///   action takes it ([`ShortcutProblem::Key`] elsewhere, MK-07c-5),
+    ///   and never on a screen marked OK (MK-07c-2), which
+    ///   [`Document::with_shortcut`] and [`Document::validate`] refuse as
+    ///   reserved.
     ///
     /// The list may grow; a host that lets the person choose a key asks
     /// here rather than keeping its own copy.
@@ -150,6 +156,15 @@ pub enum ShortcutKey {
     F(u8),
     Delete,
     Insert,
+    /// Enter (MUI-068 MK-07c): only as Primary+Enter, with no other
+    /// modifier, and only on an action ([`Document::with_shortcut`]), so
+    /// that an action such as Send acts from every field of a screen not
+    /// marked OK. Refused on a screen marked OK
+    /// ([`DocumentError::ReservedShortcut`], MK-07c-2), on an item command
+    /// and on a standard command ([`ShortcutProblem::Key`], MK-07c-5);
+    /// with any other modifiers, or alone, it stays the gate's
+    /// ([`DocumentError::ReservedShortcut`], IA-11).
+    Enter,
 }
 
 /// A command of ManyUI whose keys each renderer owns, by platform (MUI-068
@@ -278,7 +293,8 @@ pub enum StandardProblem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShortcutProblem {
     /// A letter that is not ASCII, a digit beyond 9, or a function key
-    /// outside F1 to F12 (MK-07).
+    /// outside F1 to F12 (MK-07); or Primary+Enter for anything but an
+    /// action: an item command or a standard command (MK-07c-5).
     Key,
     /// An upper-case letter: a letter is written in lower case, with
     /// `shift` for Shift (MK-08).
@@ -425,15 +441,44 @@ pub(crate) fn bare(shortcut: &Shortcut) -> bool {
         && matches!(shortcut.key, ShortcutKey::Letter(_) | ShortcutKey::Digit(_))
 }
 
+/// What a shortcut is declared for: an action, an item command or a
+/// standard command, each of which takes its own keys (MUI-068 MK-07c,
+/// MK-10a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Owner {
+    /// A choice marked as an action (IA-10).
+    Action,
+    /// An item command of a tree, table or tiles (IA-01).
+    Command,
+    /// A standard command's host shortcut (SC-01).
+    Standard(StandardCommand),
+}
+
+impl Owner {
+    /// The standard command, for the CUA clipboard keys (MK-10a).
+    fn standard(self) -> Option<StandardCommand> {
+        match self {
+            Self::Standard(command) => Some(command),
+            _ => None,
+        }
+    }
+}
+
+/// Whether `shortcut` is Primary+Enter with no other modifier (MUI-068
+/// MK-07c): the one form of [`ShortcutKey::Enter`] a document may bind, and
+/// only to an action.
+pub(crate) fn primary_enter(shortcut: &Shortcut) -> bool {
+    shortcut.key == ShortcutKey::Enter && shortcut.primary && !shortcut.shift && !shortcut.alt
+}
+
 /// A shortcut's refusal for the widget or choice `widget`: its key
-/// (MK-07, MK-08), then whether it is reserved (IA-11, MK-10, MK-10a).
-/// `standard` is the standard command the shortcut is declared for, `None`
-/// for an item command or an action. `table` says whether the screen
-/// holds a table.
+/// (MK-07, MK-08, MK-07c-5), then whether it is reserved (IA-11, MK-10,
+/// MK-10a). `owner` is what the shortcut is declared for. `table` says
+/// whether the screen holds a table.
 pub(crate) fn shortcut_refusal(
     widget: &str,
     shortcut: &Shortcut,
-    standard: Option<StandardCommand>,
+    owner: Owner,
     table: bool,
 ) -> Option<DocumentError> {
     let problem = match shortcut.key {
@@ -445,6 +490,12 @@ pub(crate) fn shortcut_refusal(
             Some(ShortcutProblem::Key)
         }
         ShortcutKey::Delete | ShortcutKey::Insert => None,
+        // Primary+Enter only on an action (MK-07c, MK-07c-5); with other
+        // modifiers, Enter is reserved, below.
+        ShortcutKey::Enter if primary_enter(shortcut) && owner != Owner::Action => {
+            Some(ShortcutProblem::Key)
+        }
+        ShortcutKey::Enter => None,
     };
     if let Some(problem) = problem {
         return Some(DocumentError::InvalidShortcut {
@@ -452,7 +503,7 @@ pub(crate) fn shortcut_refusal(
             problem,
         });
     }
-    reserved(shortcut, standard, table).then(|| DocumentError::ReservedShortcut {
+    reserved(shortcut, owner.standard(), table).then(|| DocumentError::ReservedShortcut {
         widget: widget.to_owned(),
     })
 }
@@ -461,9 +512,9 @@ pub(crate) fn shortcut_refusal(
 /// `shortcut` on at least one renderer (MUI-061 IA-11, MUI-068 MK-10,
 /// MUI-070 LR-24), so that no document may bind it, for the standard
 /// command `standard` or, with `None`, for an item command or an action.
-/// Keys outside the vocabulary (Tab, Enter, Escape, Space, Backspace, the
-/// arrows, Page Up and Down, Home, End, the Menu key) cannot be written at
-/// all. Primary with I, M, H and J is not reserved: renderers that cannot
+/// Keys outside the vocabulary (Tab, Escape, Space, Backspace, the arrows,
+/// Page Up and Down, Home, End, the Menu key) cannot be written at all;
+/// Enter is reserved but as Primary+Enter (IA-11 as amended, MK-07c). Primary with I, M, H and J is not reserved: renderers that cannot
 /// receive it hide its hint (MK-12).
 fn reserved(shortcut: &Shortcut, standard: Option<StandardCommand>, table: bool) -> bool {
     // A CUA clipboard key is only its own standard command's (MK-10a,
@@ -510,6 +561,9 @@ fn reserved(shortcut: &Shortcut, standard: Option<StandardCommand>, table: bool)
         ShortcutKey::F(6) => !primary,
         // Primary with Delete deletes a word (MK-10).
         ShortcutKey::Delete => primary,
+        // Enter is the gate's and the text area's, alone and with every
+        // modifier but Primary alone (IA-11, amended by MK-07c).
+        ShortcutKey::Enter => !(primary && !shift && !alt),
         _ => false,
     }
 }

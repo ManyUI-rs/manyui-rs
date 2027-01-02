@@ -163,7 +163,7 @@
       "additionalProperties": {
         "$ref": "#/$defs/shortcut"
       },
-      "description": "Shortcuts of choices marked as actions, by choice ID (MUI-061): pressing one gives the choice, checked as a click on it. The decoder refuses a choice that is not an action (shortcut.target) and any shortcut on a document holding a secret entry (shortcut.secret-entry). Absent when there are none; never an empty object."
+      "description": "Shortcuts of choices marked as actions, by choice ID (MUI-061): pressing one gives the choice, checked as a click on it. Only an action takes primary with enter, and never on a document marked ok, whatever the order of the members (shortcut.reserved, MK-07c-2). The decoder refuses a choice that is not an action (shortcut.target) and any shortcut on a document holding a secret entry (shortcut.secret-entry). Absent when there are none; never an empty object."
     },
     "standard_commands": {
       "type": "object",
@@ -1574,7 +1574,7 @@
       "properties": {
         "key": {
           "type": "string",
-          "pattern": "^([a-z0-9]|f([1-9]|1[0-2])|delete|insert)$"
+          "pattern": "^([a-z0-9]|f([1-9]|1[0-2])|delete|insert|enter)$"
         },
         "primary": {
           "const": true
@@ -1590,7 +1590,7 @@
         "key"
       ],
       "additionalProperties": false,
-      "description": "One key with modifiers (MUI-061, MUI-068): a lower-case ASCII letter, a digit, f1 to f12, delete or insert; primary is Ctrl, or Cmd on macOS. Each modifier is present only as true. The decoder refuses another key (shortcut.key), an upper-case letter (shortcut.case), a key that the gate, text editing, a terminal or a console keeps, such as primary with c, v, x, a, z, y or q, primary with alt, alt with a function key, f10 or f6, alone or with shift, or b, j, k, g alone (shortcut.reserved), a shortcut given twice on one screen (shortcut.duplicate), and a letter or digit alone, or with shift, for a destructive item command (shortcut.bare-destructive)."
+      "description": "One key with modifiers (MUI-061, MUI-068): a lower-case ASCII letter, a digit, f1 to f12, delete, insert or enter; primary is Ctrl, or Cmd on macOS. Each modifier is present only as true. enter is taken only with primary and no other modifier, and only by an action in shortcuts (MK-07c). The decoder refuses another key (shortcut.key), an upper-case letter (shortcut.case), primary with enter for an item command or a standard command (shortcut.key), a key that the gate, text editing, a terminal or a console keeps, such as primary with c, v, x, a, z, y or q, primary with alt, alt with a function key, f10 or f6, alone or with shift, b, j, k, g alone, enter alone or with any modifiers but primary alone, or primary with enter on a document marked ok (shortcut.reserved), a shortcut given twice on one screen (shortcut.duplicate), and a letter or digit alone, or with shift, for a destructive item command (shortcut.bare-destructive)."
     }
   }
 }

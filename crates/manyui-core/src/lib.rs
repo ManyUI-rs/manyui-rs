@@ -85,8 +85,8 @@ pub use on_screen::{
 pub use presentation::{Presentation, PresentationProblem};
 pub use region::{RegionProblem, RegionRole, SplitHint, SplitIntent, SplitProblem};
 pub use shortcut::{
-    acts_in_entry, binds_shortcut, route_shortcut, route_standard, ShortcutBindings, ShortcutFocus,
-    ShortcutRoute, StandardSource,
+    acts_in_entry, binds_shortcut, ok_takes_shortcut, route_shortcut, route_standard,
+    ShortcutBindings, ShortcutFocus, ShortcutRoute, StandardSource,
 };
 pub use untrusted::{
     escape_controls, escape_untrusted, is_escaped_control, is_escaped_in_untrusted, whole_escapes,

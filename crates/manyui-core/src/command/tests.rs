@@ -1375,3 +1375,141 @@ fn a_command_outside_the_items_set_is_not_applicable() {
         Err(IntentError::UnsupportedTarget)
     );
 }
+
+fn primary_enter() -> Shortcut {
+    key(ShortcutKey::Enter).with_primary()
+}
+
+/// MUI-068 MK-07c, MK-07c-5, IA-11 as amended: Enter is taken only as
+/// Primary+Enter, with no other modifier, and only by an action.
+#[test]
+fn primary_enter_is_an_actions_key_only() {
+    let send = files(Vec::new())
+        .with_shortcut("quit", primary_enter())
+        .unwrap();
+    assert_eq!(send.shortcut("quit"), Some(primary_enter()));
+    assert_eq!(send.validate(), Ok(()));
+    assert!(!primary_enter().is_reserved(None, true));
+    // Enter alone, and with any other modifiers, stays the gate's (IA-11).
+    let enter = key(ShortcutKey::Enter);
+    for shortcut in [
+        enter,
+        enter.with_shift(),
+        enter.with_alt(),
+        enter.with_alt().with_shift(),
+        primary_enter().with_shift(),
+        primary_enter().with_alt(),
+        primary_enter().with_alt().with_shift(),
+    ] {
+        assert_eq!(
+            files(Vec::new()).with_shortcut("quit", shortcut),
+            Err(DocumentError::ReservedShortcut {
+                widget: "quit".into()
+            }),
+            "{shortcut:?}"
+        );
+        assert!(shortcut.is_reserved(None, false), "{shortcut:?}");
+        assert_eq!(
+            files(Vec::new()).with_item_commands("files", vec![command("open", Some(shortcut))]),
+            Err(DocumentError::ReservedShortcut {
+                widget: "files".into()
+            }),
+            "{shortcut:?}"
+        );
+    }
+    // Only on an action (MK-07c-5): an item command and a standard command
+    // refuse it as a key they cannot take.
+    assert_eq!(
+        files(Vec::new()).with_item_commands("files", vec![command("open", Some(primary_enter()))]),
+        Err(shortcut_error("files", ShortcutProblem::Key))
+    );
+    for standard in [
+        StandardCommand::Copy,
+        StandardCommand::Cut,
+        StandardCommand::Paste,
+        StandardCommand::Undo,
+        StandardCommand::Back,
+        StandardCommand::Forward,
+    ] {
+        let declared = StandardDecl {
+            command: standard,
+            enabled: true,
+            shortcut: Some(primary_enter()),
+        };
+        assert_eq!(
+            files(Vec::new()).with_standard_commands("files", vec![declared]),
+            Err(shortcut_error("files", ShortcutProblem::Key)),
+            "{standard:?}"
+        );
+    }
+    // Unique on the screen, as every shortcut is (IA-12).
+    assert_eq!(
+        send.with_shortcut("help", primary_enter()),
+        Err(shortcut_error("help", ShortcutProblem::Duplicate))
+    );
+}
+
+/// MUI-068 MK-07c-2: a screen marked OK refuses Primary+Enter as an
+/// action's shortcut, whichever of `with_ok` and `with_shortcut` comes
+/// first, and the core's binding rule leaves the key to OK.
+#[test]
+fn a_screen_marked_ok_refuses_primary_enter_whatever_the_order() {
+    let reserved = DocumentError::ReservedShortcut {
+        widget: "quit".into(),
+    };
+    // OK first: the builder refuses.
+    let ok_first = files(Vec::new())
+        .with_ok()
+        .with_shortcut("quit", primary_enter());
+    assert_eq!(ok_first, Err(reserved.clone()));
+    // OK after: `with_ok` cannot refuse, so validation does.
+    let ok_after = files(Vec::new())
+        .with_shortcut("quit", primary_enter())
+        .unwrap()
+        .with_ok();
+    assert!(ok_after.has_ok());
+    assert_eq!(ok_after.validate(), Err(reserved.clone()));
+    // And it is never bound nor routed there: OK wins.
+    assert!(crate::ok_takes_shortcut(&ok_after, &primary_enter()));
+    let bindings = crate::ShortcutBindings::new(&ok_after, |_| None);
+    for focus in [crate::ShortcutFocus::Elsewhere, crate::ShortcutFocus::Entry] {
+        assert!(!bindings.binds(focus, &primary_enter()));
+        assert_eq!(
+            crate::route_shortcut(&ok_after, focus, &primary_enter(), |_| None),
+            None
+        );
+    }
+    // A later builder refuses it too, naming the action.
+    assert_eq!(
+        ok_after.with_shortcut("help", key(ShortcutKey::F(1))),
+        Err(reserved)
+    );
+    // Another key is kept on a screen marked OK, in either order.
+    let f2 = key(ShortcutKey::F(2));
+    let before = files(Vec::new())
+        .with_ok()
+        .with_shortcut("quit", f2)
+        .unwrap();
+    let after = files(Vec::new())
+        .with_shortcut("quit", f2)
+        .unwrap()
+        .with_ok();
+    assert_eq!(before, after);
+    assert_eq!(after.validate(), Ok(()));
+    assert!(!crate::ok_takes_shortcut(&after, &f2));
+    // Without OK, nothing takes it from the action.
+    let send = files(Vec::new())
+        .with_shortcut("quit", primary_enter())
+        .unwrap();
+    assert!(!crate::ok_takes_shortcut(&send, &primary_enter()));
+}
+
+/// MUI-068 MK-07c-3, MK-05: no shortcut at all with a secret entry,
+/// Primary+Enter included.
+#[test]
+fn primary_enter_is_refused_with_a_secret_entry() {
+    assert_eq!(
+        files(vec![secret()]).with_shortcut("quit", primary_enter()),
+        Err(DocumentError::ShortcutWithSecretEntry)
+    );
+}

@@ -2787,6 +2787,91 @@ mod commands {
             assert_eq!(document.check_command_intent(&intent), Ok(()));
         }
     }
+
+    /// MUI-068 MK-07c: an action's Primary+Enter round trips as
+    /// `{"key": "enter", "primary": true}` and matches the schema.
+    #[test]
+    fn primary_enter_round_trips_on_an_action() {
+        let send = Shortcut::new(ShortcutKey::Enter).with_primary();
+        let document = folder().with_shortcut("quit", send).unwrap();
+        let json = encode(&document).unwrap();
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            value["shortcuts"],
+            json!({"quit": {"key": "enter", "primary": true}})
+        );
+        assert_eq!(decode(&json).unwrap(), document);
+        assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+        assert!(schema_errors(&value).is_empty(), "{json}");
+    }
+
+    /// MUI-068 MK-07c-2: the decoder refuses Primary+Enter on a document
+    /// marked OK whatever the order of its members, and the encoder
+    /// refuses to write a document marked OK after the shortcut.
+    #[test]
+    fn primary_enter_is_refused_on_a_screen_marked_ok_in_either_order() {
+        let send = Shortcut::new(ShortcutKey::Enter).with_primary();
+        let json = encode(&folder().with_shortcut("quit", send).unwrap()).unwrap();
+        let body = json.strip_prefix('{').unwrap().strip_suffix('}').unwrap();
+        // `ok` before `shortcuts`, and after it.
+        for json in [
+            format!(r#"{{"ok":true,{body}}}"#),
+            format!(r#"{{{body},"ok":true}}"#),
+        ] {
+            assert!(json.find(r#""ok""#).is_some(), "{json}");
+            let error = decode(&json).unwrap_err();
+            assert_eq!(error.code(), "shortcut.reserved", "{json}");
+            assert_eq!(error.widget_id(), Some("quit"), "{json}");
+        }
+        let ok_after = folder().with_shortcut("quit", send).unwrap().with_ok();
+        let error = encode(&ok_after).unwrap_err();
+        assert_eq!(error.code(), "shortcut.reserved");
+        assert_eq!(error.widget_id(), Some("quit"));
+        // Another key on a screen marked OK is kept.
+        let f2 = Shortcut::new(ShortcutKey::F(2));
+        let ok = folder().with_shortcut("quit", f2).unwrap().with_ok();
+        assert_eq!(decode(&encode(&ok).unwrap()).unwrap(), ok);
+    }
+
+    /// MUI-068 MK-07c, MK-07c-5, IA-11: Enter with other modifiers is
+    /// reserved, and Primary+Enter is refused as an item command's or a
+    /// standard command's key; the schema knows the name, the decoder
+    /// refuses the use.
+    #[test]
+    fn enter_is_refused_but_as_an_actions_primary_enter() {
+        let mut cases: Vec<(Value, &str, &str)> = Vec::new();
+        for shortcut in [
+            json!({"key": "enter"}),
+            json!({"key": "enter", "shift": true}),
+            json!({"key": "enter", "alt": true}),
+            json!({"key": "enter", "primary": true, "shift": true}),
+            json!({"key": "enter", "primary": true, "alt": true}),
+        ] {
+            let mut value = marked_value();
+            value["shortcuts"]["quit"] = shortcut;
+            cases.push((value, "shortcut.reserved", "quit"));
+        }
+        let mut value = marked_value();
+        value["item_commands"]["files"][0]["shortcut"] = json!({"key": "enter", "primary": true});
+        cases.push((value, "shortcut.key", "files"));
+        let mut value = marked_value();
+        value["standard_commands"]["files"][0]["shortcut"] =
+            json!({"key": "enter", "primary": true});
+        cases.push((value, "shortcut.key", "files"));
+        for (value, code, widget) in cases {
+            assert_eq!(
+                code_and_widget(&value),
+                (code, Some(widget.to_owned())),
+                "{value}"
+            );
+            assert!(schema_errors(&value).is_empty(), "{value}");
+        }
+        // A name the schema does not know.
+        let mut value = marked_value();
+        value["shortcuts"]["quit"] = json!({"key": "return", "primary": true});
+        assert_eq!(code_and_widget(&value).0, "shortcut.key");
+        assert!(!schema_errors(&value).is_empty());
+    }
 }
 
 mod regions {

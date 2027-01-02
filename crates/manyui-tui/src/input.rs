@@ -2385,7 +2385,8 @@ impl DocumentController {
     /// the line feed a terminal sends for Ctrl+Enter. Ctrl+Enter reported
     /// with Ctrl, and Ctrl+J under [`KeyInput::Kitty`], a real Ctrl+J, give
     /// nothing, so that neither changes meaning when Ctrl+Enter becomes
-    /// OK or an action's key (TA-23, TA-60); Up, Down, Page Up and Page Down
+    /// OK (TA-23, TA-60); Ctrl+Enter is an action's key only as a shortcut
+    /// the screen binds, below (MK-07c); Up, Down, Page Up and Page Down
     /// stay [`DocumentKey::Previous`], [`DocumentKey::Next`],
     /// [`DocumentKey::PageUp`] and [`DocumentKey::PageDown`], and Home and
     /// End are [`DocumentKey::Top`] and [`DocumentKey::Bottom`], which
@@ -2408,7 +2409,11 @@ impl DocumentController {
     /// which arrive as Tab, Enter, Backspace and a line feed, is never a
     /// shortcut, nor is a modifier that the terminal did not report
     /// (MK-12). With it ([`KeyInput::Kitty`], MK-15), they are, and so is
-    /// Alt with a letter; Alt+Left and Alt+Right give
+    /// Alt with a letter, and Ctrl+Enter, an action's Primary+Enter
+    /// (MK-07c-4), in a text entry and a text area too; bound, it is
+    /// consumed even when its action is disabled, never a line break nor
+    /// Enter (MK-07c-6). Without it, Ctrl+Enter is never a shortcut, and
+    /// arrives as before. Alt+Left and Alt+Right give
     /// [`DocumentKey::Standard`] Back and Forward while a tree, table or
     /// tiles that declares the command has the focus (SC-05).
     ///
@@ -4126,3 +4131,6 @@ mod need_tests;
 
 #[cfg(test)]
 mod area_tests;
+
+#[cfg(test)]
+mod enter_tests;
