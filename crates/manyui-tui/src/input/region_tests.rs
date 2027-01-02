@@ -379,6 +379,336 @@ fn a_focus_shortcut_reaches_another_region_as_f6_does() {
     assert_eq!(c.focused_item(), Some(("place-list", "home")));
 }
 
+fn ctrl_l() -> Shortcut {
+    Shortcut::new(manyui_core::ShortcutKey::Letter('l')).with_primary()
+}
+
+fn insert_x() -> DocumentKey {
+    DocumentKey::Edit(TextEdit::Insert("x".into()))
+}
+
+fn is_edit(outcome: Result<Outcome, StaleScreen>) -> bool {
+    matches!(outcome, Ok(Outcome::Entry(_)))
+}
+
+/// IA-18c (Installer's review of `51948ae`): the host moves the focus to
+/// a choice of a region no frame shows yet, then the person's own move,
+/// Shift+Tab or a focus shortcut, reaches a text entry of that same
+/// region: a relative edit typed before a frame is sent, as after a move
+/// into the region.
+#[test]
+fn the_persons_move_after_the_hosts_in_the_same_region_sends_an_edit() {
+    let root = group(
+        "root",
+        "",
+        vec![
+            group("bar", "Location", vec![entry("filter"), choice("go")]),
+            group("files", "Files", vec![table("file-list", &["a1", "b7"])]),
+        ],
+    );
+    let doc = Document::new("b".into(), "H".into(), root)
+        .unwrap()
+        .with_regions(&[("bar", RegionRole::Navigation), ("files", RegionRole::Main)])
+        .unwrap()
+        .with_focus_shortcut("filter", ctrl_l())
+        .unwrap();
+    for key in [DocumentKey::PreviousZone, DocumentKey::Shortcut(ctrl_l())] {
+        for host in [false, true] {
+            let mut c = DocumentController::new(&doc).with_key_input(KeyInput::Kitty);
+            frame(&mut c, &doc).0.unwrap();
+            if host {
+                c.set_focused_choice(&doc, Some("go")).unwrap();
+                // The host's move: nothing is sent on the choice.
+                assert_eq!(c.focused_choice(), Some("go"));
+            }
+            for _ in 0..3 {
+                if c.focused_entry() != Some("filter") {
+                    c.handle(&doc, key.clone()).unwrap();
+                }
+            }
+            assert_eq!(c.focused_entry(), Some("filter"), "{key:?} {host}");
+            assert!(is_edit(c.handle(&doc, insert_x())), "{key:?} {host}");
+        }
+    }
+}
+
+/// IA-18c, LR-20: Tab and Shift+Tab across regions are the person's own
+/// moves, from a region drawn and from a region shown read-only: the
+/// relative edits typed before a frame are sent, an insert, Home and End;
+/// not a caret move to an offset, nor an edit of stage 2 (TA-60).
+#[test]
+fn tab_into_a_region_not_shown_yet_sends_the_relative_edits() {
+    let doc = marked();
+    let mut c = DocumentController::new(&doc).with_key_input(KeyInput::Kitty);
+    frame(&mut c, &doc).0.unwrap();
+    // To the places, drawn, then to the path bar.
+    c.handle(&doc, DocumentKey::PreviousZone).unwrap();
+    assert_eq!(c.focused_item(), Some(("place-list", "home")));
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::PreviousZone).unwrap();
+    assert_eq!(c.focused_entry(), Some("path"));
+    let caret = |to| DocumentKey::Edit(TextEdit::Caret(to));
+    for key in [
+        insert_x(),
+        DocumentKey::Edit(TextEdit::Backspace),
+        caret(CaretMove::Home),
+        caret(CaretMove::End),
+        caret(CaretMove::Left),
+        DocumentKey::Top,
+        DocumentKey::Bottom,
+        DocumentKey::Left,
+    ] {
+        assert!(is_edit(c.handle(&doc, key.clone())), "{key:?}");
+    }
+    for key in [
+        caret(CaretMove::To(0)),
+        DocumentKey::Edit(TextEdit::Undo),
+        caret(CaretMove::SelectAll),
+        DocumentKey::Activate,
+    ] {
+        assert_eq!(
+            c.handle(&doc, key.clone()),
+            Ok(Outcome::Continue),
+            "{key:?}"
+        );
+    }
+    // From the preview, shown read-only and drawn, Tab to the path bar.
+    let mut c = DocumentController::new(&doc).with_key_input(KeyInput::Kitty);
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    assert_eq!((c.focused_entry(), c.focused_item()), (None, None));
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::NextZone).unwrap();
+    assert_eq!(c.focused_entry(), Some("path"));
+    assert!(is_edit(c.handle(&doc, insert_x())));
+}
+
+/// IA-18c, LR-20: a focus the host's revision gave back, not the
+/// person's move, still waits for a frame: the path bar disabled then
+/// enabled again by two revisions, after the person reached it with
+/// Shift+F6 and before any frame, takes no edit until drawn.
+#[test]
+fn a_focus_given_back_by_a_revision_takes_no_edit_before_a_frame() {
+    let with_path = |revision, enabled| {
+        let path = Widget::TextEntry {
+            id: "path".into(),
+            label: "Path".into(),
+            value: "/home".into(),
+            caret: 5,
+            max_length: 1024,
+            enabled,
+            error: None,
+        };
+        let root = group(
+            "root",
+            "",
+            vec![
+                group("bar", "Location", vec![path]),
+                group("places", "Places", vec![table("place-list", &["home"])]),
+                group("files", "Files", vec![table("file-list", &["a1", "b7"])]),
+            ],
+        );
+        Document::new("browser".into(), "Home".into(), root)
+            .unwrap()
+            .with_revision(revision)
+            .with_regions(&ROLES[..3])
+            .unwrap()
+    };
+    let doc = with_path(1, true);
+    let mut c = DocumentController::new(&doc).with_key_input(KeyInput::Kitty);
+    frame(&mut c, &doc).0.unwrap();
+    for _ in 0..2 {
+        c.handle(&doc, DocumentKey::PreviousRegion).unwrap();
+    }
+    assert_eq!(c.focused_entry(), Some("path"));
+    // The host takes it away, then gives it back.
+    c.release(&with_path(2, false)).unwrap();
+    assert_eq!(c.focused_entry(), None);
+    let three = with_path(3, true);
+    c.release(&three).unwrap();
+    assert_eq!(c.focused_entry(), Some("path"));
+    assert_eq!(c.handle(&three, insert_x()), Ok(Outcome::Continue));
+    frame(&mut c, &three).0.unwrap();
+    assert!(is_edit(c.handle(&three, insert_x())));
+}
+
+/// IA-18c, LR-18, LR-20: a region shown read-only that a revision takes
+/// away sends the focus back to `Main`, the host's move, not the
+/// person's: an entry there takes no edit before a frame, although the
+/// person's F6 reached the region shown read-only.
+#[test]
+fn main_given_back_by_a_revision_takes_no_edit_before_a_frame() {
+    let preview = Widget::Text {
+        id: "details".into(),
+        text: "a1: 4 KiB".into(),
+    };
+    let screen = |revision, with_preview: bool| {
+        let mut children = vec![
+            group("bar", "Location", vec![entry("path")]),
+            group("files", "Files", vec![entry("name")]),
+        ];
+        let mut roles = vec![("bar", RegionRole::Toolbar), ("files", RegionRole::Main)];
+        if with_preview {
+            children.push(group("preview", "Preview", vec![preview.clone()]));
+            roles.push(("preview", RegionRole::Aside));
+        }
+        Document::new("browser".into(), "Home".into(), group("root", "", children))
+            .unwrap()
+            .with_revision(revision)
+            .with_regions(&roles)
+            .unwrap()
+    };
+    let doc = screen(1, true);
+    let mut c = DocumentController::new(&doc).with_key_input(KeyInput::Kitty);
+    frame(&mut c, &doc).0.unwrap();
+    assert_eq!(c.focused_entry(), Some("name"));
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    assert_eq!(c.focused_entry(), None);
+    // The host takes the preview away before a frame.
+    let two = screen(2, false);
+    c.release(&two).unwrap();
+    assert_eq!(c.focused_entry(), Some("name"));
+    assert_eq!(c.handle(&two, insert_x()), Ok(Outcome::Continue));
+    frame(&mut c, &two).0.unwrap();
+    assert!(is_edit(c.handle(&two, insert_x())));
+    // The host's focus on a choice, after the person's move and before a
+    // frame, is the host's too; the person's next move sends again.
+    let bar = group("bar", "Location", vec![entry("path"), choice("go")]);
+    let files = group("files", "Files", vec![entry("name")]);
+    let doc = Document::new(
+        "browser".into(),
+        "Home".into(),
+        group("root", "", vec![bar, files]),
+    )
+    .unwrap()
+    .with_revision(1)
+    .with_regions(&[("bar", RegionRole::Toolbar), ("files", RegionRole::Main)])
+    .unwrap();
+    let mut c = DocumentController::new(&doc).with_key_input(KeyInput::Kitty);
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::PreviousRegion).unwrap();
+    assert_eq!(c.focused_entry(), Some("path"));
+    c.set_focused_choice(&doc, Some("go")).unwrap();
+    assert_eq!(c.handle(&doc, insert_x()), Ok(Outcome::Continue));
+    c.handle(&doc, DocumentKey::PreviousZone).unwrap();
+    assert_eq!(c.focused_entry(), Some("path"));
+    assert!(is_edit(c.handle(&doc, insert_x())));
+}
+
+/// TA-21, IA-18c: in a text area the person's move reached in a region
+/// not shown yet, a relative edit is sent, but Home, End, Up and Down,
+/// computed from the layout of a frame, wait for one that shows it, even
+/// when an earlier frame laid the area out.
+#[test]
+fn a_computed_move_in_an_area_waits_for_the_frame() {
+    let notes = Widget::TextArea {
+        id: "notes".into(),
+        label: "Notes".into(),
+        value: "one\ntwo".into(),
+        caret: 5,
+        anchor: 5,
+        max_length: 1000,
+        max_lines: 10,
+        enabled: true,
+        error: None,
+        marks: Vec::new(),
+    };
+    let root = group(
+        "root",
+        "",
+        vec![
+            group("places", "Places", vec![table("place-list", &["home"])]),
+            group("files", "Files", vec![notes]),
+        ],
+    );
+    // Without revisions, so that no edit is in flight to hold a move.
+    let doc = Document::new("notes".into(), "Notes".into(), root)
+        .unwrap()
+        .with_regions(&[
+            ("places", RegionRole::Navigation),
+            ("files", RegionRole::Main),
+        ])
+        .unwrap();
+    let mut c = DocumentController::new(&doc).with_key_input(KeyInput::Kitty);
+    // Side by side: both regions drawn, the area laid out focused.
+    frame_at(&mut c, &doc, 120, 40).0.unwrap();
+    assert_eq!(c.focused_area(), Some("notes"));
+    assert!(is_edit(c.handle(&doc, DocumentKey::Top)));
+    frame_at(&mut c, &doc, 120, 40).0.unwrap();
+    // Away and back before a frame.
+    c.handle(&doc, DocumentKey::PreviousRegion).unwrap();
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    assert_eq!(c.focused_area(), Some("notes"));
+    for key in [
+        DocumentKey::Top,
+        DocumentKey::Bottom,
+        DocumentKey::Previous,
+        DocumentKey::Next,
+    ] {
+        assert_eq!(
+            c.handle(&doc, key.clone()),
+            Ok(Outcome::Continue),
+            "{key:?}"
+        );
+    }
+    for key in [
+        insert_x(),
+        DocumentKey::Left,
+        DocumentKey::Edit(TextEdit::Backspace),
+    ] {
+        assert!(is_edit(c.handle(&doc, key.clone())), "{key:?}");
+    }
+}
+
+/// LR-19, IA-18c: a focus shortcut out of a region remembers the zone it
+/// left there, as F6 does: F6 back into that region reaches it, not the
+/// region's first.
+#[test]
+fn a_focus_shortcut_out_of_a_region_remembers_its_zone() {
+    let places = group(
+        "places",
+        "Places",
+        vec![table("place-list", &["home"]), entry("find")],
+    );
+    let root = group(
+        "root",
+        "",
+        vec![
+            group("bar", "Location", vec![entry("path")]),
+            places,
+            group("files", "Files", vec![table("file-list", &["a1", "b7"])]),
+        ],
+    );
+    let doc = Document::new("browser".into(), "Home".into(), root)
+        .unwrap()
+        .with_regions(&ROLES[..3])
+        .unwrap()
+        .with_focus_shortcut("path", ctrl_l())
+        .unwrap();
+    let mut c = DocumentController::new(&doc).with_key_input(KeyInput::Kitty);
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::PreviousRegion).unwrap();
+    let first = (
+        c.focused_entry().map(str::to_owned),
+        c.focused_item().map(|(w, _)| w.to_owned()),
+    );
+    c.handle(&doc, DocumentKey::NextZone).unwrap();
+    let second = (
+        c.focused_entry().map(str::to_owned),
+        c.focused_item().map(|(w, _)| w.to_owned()),
+    );
+    assert_ne!(first, second);
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::Shortcut(ctrl_l())).unwrap();
+    assert_eq!(c.focused_entry(), Some("path"));
+    c.handle(&doc, DocumentKey::NextRegion).unwrap();
+    let back = (
+        c.focused_entry().map(str::to_owned),
+        c.focused_item().map(|(w, _)| w.to_owned()),
+    );
+    assert_eq!(back, second);
+}
+
 /// §4, LR-07, LR-09, LR-25: from 100 columns, `Navigation`, `Main` and
 /// `Aside` stand side by side, one column apart, under their titles, the
 /// path bar above them; nothing is collapsed, so there is no region bar.

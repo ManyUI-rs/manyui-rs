@@ -397,3 +397,112 @@ fn a_focus_shortcut_does_nothing_while_a_menu_is_open() {
     key(&mut c, &doc, SEARCH);
     assert_eq!(focused(&c), Some("search"));
 }
+
+/// Whether `doc` could be drawn by `c` in a terminal of `width` × `height`.
+fn drawn_at(c: &mut DocumentController, doc: &Document, width: u16, height: u16) -> bool {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    let mut result = None;
+    terminal
+        .draw(|frame| {
+            result = Some(c.render(frame, frame.area(), doc, &Labels::english()));
+        })
+        .unwrap();
+    result.unwrap().is_ok()
+}
+
+/// IA-18c, IA-18d, MK-03 (Installer's review of `51948ae`): a focus
+/// shortcut pressed between the host's answer and its frame moves, as
+/// Shift+Tab does there, so that the next characters go to the widget it
+/// reached, never to the one it left. It is read against the last frame
+/// drawn: the same key to the same widget.
+#[test]
+fn a_focus_shortcut_moves_between_a_revision_and_its_frame() {
+    let doc = mail();
+    let mut c = on(&doc, KeyInput::Kitty);
+    key(&mut c, &doc, MESSAGE);
+    draw(&mut c, &doc);
+    match c.handle(&doc, insert("x")).unwrap() {
+        Outcome::Entry(intent) => assert_eq!(intent.widget, "message"),
+        outcome => panic!("{outcome:?}"),
+    }
+    // The host's answer, not drawn yet.
+    let two = mail().with_revision(2);
+    assert_eq!(key(&mut c, &two, SEARCH), Outcome::Continue);
+    assert_eq!(focused(&c), Some("search"));
+    match c.handle(&two, insert("y")).unwrap() {
+        Outcome::Entry(intent) => assert_eq!(intent.widget, "search"),
+        outcome => panic!("{outcome:?}"),
+    }
+}
+
+/// IA-18c, MK-03: a key the last frame drawn did not show for that widget
+/// does nothing until a frame shows it: a focus shortcut a revision adds,
+/// or one it gives to another widget; once drawn, it moves.
+#[test]
+fn a_focus_shortcut_a_revision_changes_waits_for_its_frame() {
+    let doc = mail();
+    let mut c = on(&doc, KeyInput::Kitty);
+    key(&mut c, &doc, MESSAGE);
+    // Ctrl+F now goes to the table, and Ctrl+K to the tree.
+    let ctrl_k = Shortcut::new(ShortcutKey::Letter('k')).with_primary();
+    let two = unmarked()
+        .with_revision(2)
+        .with_focus_shortcut("files", SEARCH)
+        .unwrap()
+        .with_focus_shortcut("folders", ctrl_k)
+        .unwrap()
+        .with_focus_shortcut("message", MESSAGE)
+        .unwrap();
+    for shortcut in [SEARCH, ctrl_k] {
+        assert_eq!(key(&mut c, &two, shortcut), Outcome::Continue);
+        assert_eq!(focused(&c), Some("message"), "{shortcut:?}");
+    }
+    // Nor one the revision no longer binds.
+    assert_eq!(key(&mut c, &two, FILES), Outcome::Continue);
+    assert_eq!(focused(&c), Some("message"));
+    // What both show moves.
+    c.set_focused_choice(&two, Some("quit")).unwrap();
+    key(&mut c, &two, MESSAGE);
+    assert_eq!(focused(&c), Some("message"));
+    draw(&mut c, &two);
+    key(&mut c, &two, SEARCH);
+    assert_eq!(focused(&c), Some("files"));
+    key(&mut c, &two, ctrl_k);
+    assert_eq!(focused(&c), Some("folders"));
+}
+
+/// IA-18c, MK-03: nothing before the first frame, and nothing after a
+/// frame that failed, until one is drawn.
+#[test]
+fn a_focus_shortcut_does_nothing_after_a_frame_that_failed() {
+    let doc = mail();
+    let mut c = on(&doc, KeyInput::Kitty);
+    key(&mut c, &doc, MESSAGE);
+    assert!(!drawn_at(&mut c, &doc, 2, 1));
+    assert_eq!(key(&mut c, &doc, SEARCH), Outcome::Continue);
+    assert_eq!(focused(&c), Some("message"));
+    assert!(drawn_at(&mut c, &doc, 60, 30));
+    key(&mut c, &doc, SEARCH);
+    assert_eq!(focused(&c), Some("search"));
+}
+
+/// IA-18c, IF-19: without regions, the host's initial focus waits for a
+/// frame that shows it; Tab before that frame is the person's own move,
+/// and the relative edit typed in the entry it reached is sent.
+#[test]
+fn tab_before_the_first_frame_sends_an_edit_to_the_entry_reached() {
+    let doc = mail().with_initial_focus("files").unwrap();
+    let mut c = DocumentController::new(&doc).with_key_input(KeyInput::Kitty);
+    assert_eq!(c.focused_item(), Some(("files", "a1")));
+    // The host's focus: nothing acts there before a frame.
+    assert_eq!(
+        c.handle(&doc, DocumentKey::Activate).unwrap(),
+        Outcome::Continue
+    );
+    c.handle(&doc, DocumentKey::NextZone).unwrap();
+    assert_eq!(focused(&c), Some("search"));
+    match c.handle(&doc, insert("x")).unwrap() {
+        Outcome::Entry(intent) => assert_eq!(intent.widget, "search"),
+        outcome => panic!("{outcome:?}"),
+    }
+}

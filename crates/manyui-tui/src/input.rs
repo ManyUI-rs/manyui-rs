@@ -264,8 +264,18 @@ pub struct DocumentController {
     /// The focus [`Self::unrevealed`] holds was reached by the person's
     /// own move, a focus shortcut, Tab, Shift+Tab or F6, not by the host
     /// or a revision: a relative edit to a text entry or text area there is
-    /// sent at once, in key order (MUI-061 IA-18c, LR-20's exception).
+    /// sent at once, in key order (MUI-061 IA-18c, LR-20's exception). Set
+    /// by every such move while a focus waits to be shown, one the host
+    /// gave in the same region included; cleared by the host's moves and a
+    /// revision's, and by a frame drawn.
     reached_by_person: bool,
+    /// The focus shortcuts of the last frame drawn, by widget ID (MUI-061
+    /// IA-18c, IA-18d): a revision not drawn yet does not clear them, so
+    /// that a focus shortcut pressed between a revision and its frame still
+    /// moves, as Tab does, and the characters typed after it go to the
+    /// widget it reached. Empty before the first frame and after a frame
+    /// that failed.
+    shown_focus: Vec<(String, Shortcut)>,
     /// The region shown read-only, by group ID: one with no focus zone that
     /// F6 reached in the region bar, one at a time (MUI-070 LR-18). While
     /// it is shown, no zone has the focus and only scroll keys, F6, Tab,
@@ -580,6 +590,7 @@ impl DocumentController {
             // acts there once a frame has shown it (IF-19).
             unrevealed: marked.is_some(),
             reached_by_person: false,
+            shown_focus: Vec::new(),
             viewing: None,
             linux_console: false,
             shown_first: None,
@@ -1122,6 +1133,7 @@ impl DocumentController {
                     self.chosen_in = None;
                 }
                 self.drawn = true;
+                self.shown_focus = document.focus_shortcuts().to_vec();
                 self.drawn_item = self
                     .focused_item()
                     .map(|(widget, item)| (widget.to_owned(), item.to_owned()));
@@ -1147,6 +1159,7 @@ impl DocumentController {
             Err(error) => {
                 self.page = None;
                 self.drawn = false;
+                self.shown_focus.clear();
                 self.drawn_item = None;
                 self.shown_first = None;
                 self.area_moves = None;
@@ -1596,6 +1609,11 @@ impl DocumentController {
             && !(self.lists.is_empty() && self.entries.is_empty())
         {
             self.next_zone(key == DocumentKey::NextZone);
+            // The person's own move, while a focus no frame has shown yet
+            // waits, the host's initial focus included (IA-18c).
+            if self.unrevealed {
+                self.reached_by_person = true;
+            }
             return Ok(Outcome::Continue);
         }
         if let Some(index) = self.entry_zone() {
@@ -1805,20 +1823,26 @@ impl DocumentController {
     /// A focus shortcut (MUI-061 IA-18c, IA-18d), routed by the core
     /// ([`route_shortcut`], [`ShortcutRoute::Focus`]): the focus moves to
     /// its widget as Tab reaching it does, and nothing is given, neither an
-    /// answer nor an activation. Only on a drawn frame, and only a key this
-    /// input tells apart (MK-03, MK-12, IA-18f). Nothing on a disabled text
+    /// answer nor an activation. Only a key this input tells apart (MK-03,
+    /// MK-12, IA-18f), and only when the document followed routes it to the
+    /// widget the last frame drawn showed it for ([`Self::shown_focus`]):
+    /// nothing before the first frame, nor after a frame that failed, but a
+    /// revision not drawn yet does not stop it, as it does not stop Tab, so
+    /// that the characters typed after it go where it moved. Nothing on a disabled text
     /// entry or text area, nor on the widget that already has the focus,
     /// which every frame keeps in view. Into another region, the next frame
     /// shows it before a key acts there (LR-20), but for a relative edit to
     /// a text entry or text area ([`Self::relative_edit`]).
     fn focus_shortcut(&mut self, document: &Document, shortcut: Shortcut) -> Outcome {
-        if !self.drawn || !keys::received(self.key_input, document, &shortcut) {
+        if !keys::received(self.key_input, document, &shortcut) {
             return Outcome::Continue;
         }
         let focus = self.shortcut_focus();
         let route = route_shortcut(document, focus, &shortcut, keys::standard_key);
         if let Some(ShortcutRoute::Focus(widget)) = route {
-            self.focus_widget(document, &widget);
+            if self.shown_focus.contains(&(widget.clone(), shortcut)) {
+                self.focus_widget(document, &widget);
+            }
         }
         Outcome::Continue
     }
@@ -1848,8 +1872,12 @@ impl DocumentController {
                     self.remember(from);
                 }
                 self.unrevealed = true;
-                self.reached_by_person = true;
             }
+        }
+        // The person's own move, into a region not shown yet, the one the
+        // host moved to included (IA-18c).
+        if self.unrevealed {
+            self.reached_by_person = true;
         }
         self.viewing = None;
         self.zone = Some(index);
@@ -2447,6 +2475,10 @@ impl DocumentController {
                 self.remember(region);
             }
             self.unrevealed = true;
+        }
+        // The person's own move, into a region not shown yet, the one the
+        // host moved to included (IA-18c).
+        if self.unrevealed {
             self.reached_by_person = true;
         }
         self.enter(document, &regions, next_region, stop);

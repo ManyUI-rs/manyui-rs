@@ -527,7 +527,8 @@ pub(crate) fn shortcut_refusal(
 /// command `standard` or, with `None`, for an item command or an action.
 /// Keys outside the vocabulary (Tab, Escape, Space, Backspace, the arrows,
 /// Page Up and Down, Home, End, the Menu key) cannot be written at all;
-/// Enter is reserved but as Primary+Enter (IA-11 as amended, MK-07c). Primary with I, M, H and J is not reserved: renderers that cannot
+/// Enter is reserved but as Primary+Enter (IA-11 as amended, MK-07c).
+/// Primary with I, M, H and J is not reserved: renderers that cannot
 /// receive it hide its hint (MK-12).
 fn reserved(shortcut: &Shortcut, standard: Option<StandardCommand>, table: bool) -> bool {
     // A CUA clipboard key is only its own standard command's (MK-10a,
