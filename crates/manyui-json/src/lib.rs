@@ -612,6 +612,10 @@ pub fn decode(json: &str) -> Result<Document, JsonError> {
         }
         built = built.with_initial_focus(widget)?;
     }
+    // What no builder checks alone (MK-07c-2): `ok` is applied before the
+    // shortcuts, whatever the order of the members, so this refuses nothing
+    // the builders let through today; it keeps the two rules one.
+    built.validate()?;
     Ok(built)
 }
 
@@ -645,10 +649,15 @@ fn keyed<M, V>(
 
 /// Write a document as `manyui-document/1`, compact.
 ///
-/// Refuses a document holding a slot (`on-screen-only`), an integer beyond
-/// [`MAX_SAFE_INTEGER`] (`unsafe-integer`) or groups nested beyond
-/// [`GROUP_DEPTH`] (`too-deep`).
+/// Refuses a document that [`Document::validate`] refuses, such as an
+/// action's Primary+Enter on a screen marked OK (`shortcut.reserved`,
+/// MUI-068 MK-07c-2), a document holding a slot (`on-screen-only`), an
+/// integer beyond [`MAX_SAFE_INTEGER`] (`unsafe-integer`) or groups nested
+/// beyond [`GROUP_DEPTH`] (`too-deep`).
 pub fn encode(document: &Document) -> Result<String, JsonError> {
+    // A document that `decode` would refuse is not written: a screen
+    // marked OK after an action took Primary+Enter (MK-07c-2).
+    document.validate()?;
     let json = DocumentJson {
         version: VERSION.to_owned(),
         screen_id: document.screen_id().to_owned(),

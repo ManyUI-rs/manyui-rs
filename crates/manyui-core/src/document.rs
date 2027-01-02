@@ -10,9 +10,9 @@ use crate::collections::{
     TableRow, Tile, TreeRow, Window, ITEM_ID_BYTES,
 };
 use crate::command::{
-    bare, commandable, shortcut_refusal, CommandProblem, CommandSetProblem, ItemCommand,
-    ItemCommandSet, Shortcut, ShortcutProblem, StandardCommand, StandardDecl, StandardProblem,
-    MAX_ITEM_COMMANDS,
+    bare, commandable, primary_enter, shortcut_refusal, CommandProblem, CommandSetProblem,
+    ItemCommand, ItemCommandSet, Owner, Shortcut, ShortcutProblem, StandardCommand, StandardDecl,
+    StandardProblem, MAX_ITEM_COMMANDS,
 };
 use crate::drawing::{check_drawing, DrawingProblem, Stroke};
 use crate::entry::{check_entry, EntryProblem};
@@ -105,6 +105,10 @@ pub struct Labels<'a> {
     pub key_insert: &'a str,
     /// What comes before a function key's number: `"F"`, for `F2`.
     pub key_function: &'a str,
+    /// The Enter key, in the hint of an action's Primary+Enter (MUI-068
+    /// MK-07c-7): `"Enter"`, for `Ctrl+Enter`; a host on macOS gives `"↩"`
+    /// with its own Primary name, for `⌘↩` or similar.
+    pub key_enter: &'a str,
     /// The entries of a row menu for the standard commands Copy, Cut and
     /// Paste (MUI-068 SC-11): `"Copy"`, `"Cut"`, `"Paste"`. See
     /// [`Labels::standard`].
@@ -181,6 +185,7 @@ impl Labels<'static> {
             key_delete: "Del",
             key_insert: "Ins",
             key_function: "F",
+            key_enter: "Enter",
             copy: "Copy",
             cut: "Cut",
             paste: "Paste",
@@ -1786,7 +1791,7 @@ impl Document {
             commands
                 .iter()
                 .filter_map(|command| command.shortcut.as_ref())
-                .map(|shortcut| (shortcut, None)),
+                .map(|shortcut| (shortcut, Owner::Command)),
         )?;
         // A letter or digit alone never gives a destructive command (IA-13,
         // condition 3).
@@ -1938,6 +1943,14 @@ impl Document {
     /// reserved ([`DocumentError::ReservedShortcut`]) or already another
     /// command's or action's on this screen. Refused on a document holding
     /// a secret entry ([`DocumentError::ShortcutWithSecretEntry`], MK-05).
+    ///
+    /// Primary+Enter ([`crate::ShortcutKey::Enter`], MUI-068 MK-07c) is
+    /// taken only here, by an action, and is refused as reserved on a
+    /// screen marked OK ([`Self::with_ok`]), where Enter and Primary+Enter
+    /// are OK's (MK-07c-2). Since [`Self::with_ok`] cannot refuse, a screen marked
+    /// OK after the shortcut is refused by [`Self::validate`], and the
+    /// core's binding rule never binds the key there
+    /// ([`crate::ShortcutBindings`], [`crate::route_shortcut`]).
     pub fn with_shortcut(
         mut self,
         choice: &str,
@@ -1952,9 +1965,38 @@ impl Document {
         if self.has_secret_entry() {
             return Err(DocumentError::ShortcutWithSecretEntry);
         }
-        self.check_new_shortcuts(choice, core::iter::once((&shortcut, None)))?;
+        self.check_new_shortcuts(choice, core::iter::once((&shortcut, Owner::Action)))?;
         self.shortcuts.push((choice.to_owned(), shortcut));
+        self.validate()?;
         Ok(self)
+    }
+
+    /// Check what no builder can check alone, since a builder that cannot
+    /// refuse, such as [`Self::with_ok`], may come after the one it
+    /// conflicts with. Today: no action's shortcut is Primary+Enter on a
+    /// screen marked OK ([`DocumentError::ReservedShortcut`], naming the
+    /// action, MUI-068 MK-07c-2), so that one key never has two meanings,
+    /// whichever of [`Self::with_ok`] and [`Self::with_shortcut`] came
+    /// first.
+    ///
+    /// `manyui-json` calls it on every document it decodes and encodes. A
+    /// host that builds documents in Rust calls it once built. A renderer
+    /// that is given such a document anyway never binds Primary+Enter
+    /// there ([`crate::ok_takes_shortcut`]): OK wins.
+    pub fn validate(&self) -> Result<(), DocumentError> {
+        if !self.ok {
+            return Ok(());
+        }
+        match self
+            .shortcuts
+            .iter()
+            .find(|(_, shortcut)| primary_enter(shortcut))
+        {
+            Some((choice, _)) => Err(DocumentError::ReservedShortcut {
+                widget: choice.clone(),
+            }),
+            None => Ok(()),
+        }
     }
 
     /// The shortcut of the action `choice`, if it has one.
@@ -2022,7 +2064,7 @@ impl Document {
             widget,
             declarations.iter().filter_map(|declared| {
                 let shortcut = declared.shortcut.as_ref()?;
-                Some((shortcut, Some(declared.command)))
+                Some((shortcut, Owner::Standard(declared.command)))
             }),
         )?;
         self.standard_commands
@@ -2064,22 +2106,21 @@ impl Document {
     }
 
     /// Check shortcuts about to be declared for `widget` (a tree, table or
-    /// tiles, or an action), each with the standard command it is declared
-    /// for, `None` for an item command or an action: each valid (MK-07,
-    /// MK-08), not reserved (IA-11, MK-10, MK-10a), and none already
-    /// declared on this screen, nor twice among them (IA-12).
+    /// tiles, or an action), each with what it is declared for: each valid
+    /// (MK-07, MK-08, MK-07c-5), not reserved (IA-11, MK-10, MK-10a), and
+    /// none already declared on this screen, nor twice among them (IA-12).
     fn check_new_shortcuts<'a>(
         &self,
         widget: &str,
-        new: impl Iterator<Item = (&'a Shortcut, Option<StandardCommand>)>,
+        new: impl Iterator<Item = (&'a Shortcut, Owner)>,
     ) -> Result<(), DocumentError> {
         let table = self
             .entries()
             .iter()
             .any(|entry| matches!(entry.widget, Widget::Table { .. }));
         let mut seen: Vec<Shortcut> = self.declared_shortcuts().collect();
-        for (shortcut, standard) in new {
-            if let Some(error) = shortcut_refusal(widget, shortcut, standard, table) {
+        for (shortcut, owner) in new {
+            if let Some(error) = shortcut_refusal(widget, shortcut, owner, table) {
                 return Err(error);
             }
             if seen.contains(shortcut) {

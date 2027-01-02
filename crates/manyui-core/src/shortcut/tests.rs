@@ -927,3 +927,42 @@ fn the_keys_of_back_and_forward_are_bound_for_the_whole_screen() {
         }
     }
 }
+
+fn primary_enter() -> Shortcut {
+    key(ShortcutKey::Enter).with_primary()
+}
+
+/// MUI-068 MK-07c-1, MK-07c-6: an action's Primary+Enter acts from
+/// anywhere on the screen, a text entry included, since it has Primary; a
+/// disabled one is still bound, and so consumed, and gives nothing.
+#[test]
+fn primary_enter_acts_from_every_field_and_a_disabled_one_is_consumed() {
+    let send = screen(Vec::new())
+        .with_shortcut("next", primary_enter())
+        .unwrap();
+    let bindings = ShortcutBindings::new(&send, platform);
+    assert!(acts_in_entry(&primary_enter()));
+    for focus in [ELSEWHERE, ENTRY, on("a")] {
+        assert!(bindings.binds(focus, &primary_enter()), "{focus:?}");
+        assert_eq!(
+            route(&send, focus, primary_enter()),
+            activate(&send, "next")
+        );
+    }
+    // Send disabled: bound on every focus, the entry's included, so that a
+    // renderer consumes the key rather than giving it Enter's meaning.
+    let disabled = screen(Vec::new())
+        .with_shortcut("close", primary_enter())
+        .unwrap();
+    let bindings = ShortcutBindings::new(&disabled, platform);
+    for focus in [ELSEWHERE, ENTRY, on("a")] {
+        assert!(bindings.binds(focus, &primary_enter()), "{focus:?}");
+        assert_eq!(route(&disabled, focus, primary_enter()), None);
+    }
+    // Enter alone, and Primary+Enter on a screen that binds nothing, are
+    // not shortcuts.
+    let enter = key(ShortcutKey::Enter);
+    assert!(!bindings.binds(ELSEWHERE, &enter));
+    let plain = ShortcutBindings::new(&screen(Vec::new()), platform);
+    assert!(!plain.binds(ENTRY, &primary_enter()));
+}

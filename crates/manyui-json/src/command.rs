@@ -203,6 +203,7 @@ pub(crate) fn shortcut_to(shortcut: &Shortcut, widget: &str) -> Result<ShortcutJ
         ShortcutKey::F(number) => format!("f{number}"),
         ShortcutKey::Delete => "delete".to_owned(),
         ShortcutKey::Insert => "insert".to_owned(),
+        ShortcutKey::Enter => "enter".to_owned(),
         // A key this version does not know has no name here.
         _ => return Err(JsonError::widget("shortcut.key", widget)),
     };
@@ -231,11 +232,12 @@ pub(crate) fn shortcut_from(json: ShortcutJson, widget: &str) -> Result<Shortcut
 
 /// A key by its name: one character for a letter or a digit, `f1` to
 /// `f12` (any number, for the core to refuse, but written without a
-/// leading zero), `delete` or `insert`.
+/// leading zero), `delete`, `insert` or `enter` (MUI-068 MK-07c).
 fn key_from(name: &str) -> Option<ShortcutKey> {
     match name {
         "delete" => return Some(ShortcutKey::Delete),
         "insert" => return Some(ShortcutKey::Insert),
+        "enter" => return Some(ShortcutKey::Enter),
         _ => {}
     }
     let mut characters = name.chars();

@@ -577,6 +577,7 @@ mod tests {
             key_delete: "Suppr",
             key_insert: "Inser",
             key_function: "F",
+            key_enter: "Entrée",
             copy: "Copier",
             cut: "Couper",
             paste: "Coller",

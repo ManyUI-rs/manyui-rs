@@ -25,7 +25,7 @@
 //! bound to nothing keeps its own meaning on every renderer alike.
 use alloc::{borrow::ToOwned, vec::Vec};
 
-use crate::command::bare;
+use crate::command::{bare, primary_enter};
 use crate::{
     bare_shortcut_refused, commands_act, CommandIntent, CommandName, CommandTarget, Document,
     Interaction, ItemAction, ItemIntent, Select, Shortcut, ShortcutKey, StandardCommand,
@@ -117,6 +117,8 @@ impl ShortcutRoute {
 ///
 /// - on a screen where no command acts ([`commands_act`]): one holding a
 ///   secret entry or a slot (MK-06);
+/// - for Primary+Enter on a screen marked OK, whose key it is
+///   ([`ok_takes_shortcut`], MK-07c-2);
 /// - for a letter or digit alone, or with Shift, that
 ///   [`bare_shortcut_refused`] refuses on `document` (IA-13, condition 3);
 /// - in a text entry, for a key that does not [`acts_in_entry`] (IA-14,
@@ -143,7 +145,10 @@ pub fn route_shortcut(
     shortcut: &Shortcut,
     standard_key: impl Fn(StandardCommand) -> Option<Shortcut>,
 ) -> Option<ShortcutRoute> {
-    if !commands_act(document) || bare_shortcut_refused(document, shortcut) {
+    if !commands_act(document)
+        || bare_shortcut_refused(document, shortcut)
+        || ok_takes_shortcut(document, shortcut)
+    {
         return None;
     }
     if matches!(focus, ShortcutFocus::Entry) && !acts_in_entry(shortcut) {
@@ -320,8 +325,12 @@ impl ShortcutBindings {
     /// it never acts (IA-13, condition 4). Back and Forward declared by a
     /// tree, table or tiles of the body also bind the renderer's own keys
     /// outside the vocabulary ([`Self::binds_standard`]). Disabled actions
-    /// and commands bind their keys, which give nothing (CM-07). None on a
-    /// screen where no command acts ([`commands_act`], MK-06).
+    /// and commands bind their keys, which give nothing (CM-07): a disabled
+    /// action's Primary+Enter is consumed, never a line break in a text
+    /// area nor Enter in a text entry (MK-07c-6). Never Primary+Enter on a
+    /// screen marked OK, where it is OK's ([`ok_takes_shortcut`],
+    /// MK-07c-2). None on a screen where no command acts ([`commands_act`],
+    /// MK-06).
     pub fn new(
         document: &Document,
         standard_key: impl Fn(StandardCommand) -> Option<Shortcut>,
@@ -329,10 +338,12 @@ impl ShortcutBindings {
         if !commands_act(document) {
             return Self::default();
         }
+        // OK's Primary+Enter is never an action's (MK-07c-2).
         let actions = document
             .shortcuts()
             .iter()
             .map(|(_, shortcut)| *shortcut)
+            .filter(|shortcut| !ok_takes_shortcut(document, shortcut))
             .collect();
         let mut widgets: Vec<Shortcut> = document
             .item_command_marks()
@@ -410,6 +421,17 @@ pub fn binds_shortcut(
 ) -> bool {
     let bindings = ShortcutBindings::new(document, standard_key);
     bindings.binds(focus, shortcut)
+}
+
+/// Whether `shortcut` is OK's own key on `document` rather than an
+/// action's (MUI-068 MK-07c-2): Primary+Enter on a screen marked OK
+/// ([`Document::with_ok`]), which the core refuses as an action's shortcut
+/// ([`Document::with_shortcut`], [`Document::validate`]). A document built
+/// with the shortcut before the mark, and not validated, still never binds
+/// it: [`ShortcutBindings`] and [`route_shortcut`] leave it to OK, and a
+/// renderer shows no hint for it, so that OK wins whatever the order.
+pub fn ok_takes_shortcut(document: &Document, shortcut: &Shortcut) -> bool {
+    document.has_ok() && primary_enter(shortcut)
 }
 
 /// Whether `shortcut` acts while a text entry has the focus (MUI-061

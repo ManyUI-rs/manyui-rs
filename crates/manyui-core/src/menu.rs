@@ -268,7 +268,7 @@ pub fn menu_title(document: &Document, widget: &str, item: &str) -> Option<MenuT
 /// A shortcut's hint (MUI-061 IA-17, MUI-068 MK-19), with the key names of
 /// `labels` joined by `+`, the modifiers in the order Ctrl, Alt, Shift:
 /// with [`Labels::english`], in ASCII, `Ctrl+R`, `Shift+F2`, `Del`,
-/// `Ctrl+Ins`, and a letter alone as typed, `r`; with French names,
+/// `Ctrl+Ins`, `Ctrl+Enter` (MK-07c-7), and a letter alone as typed, `r`; with French names,
 /// `Maj+F2` and `Suppr`. A host on macOS gives its own key names in its
 /// labels. `None` for a key outside [`ShortcutKey`]'s vocabulary, which no
 /// document binds.
@@ -288,6 +288,7 @@ pub fn shortcut_hint(shortcut: &Shortcut, labels: &Labels<'_>) -> Option<String>
         }
         ShortcutKey::Delete => labels.key_delete.to_owned(),
         ShortcutKey::Insert => labels.key_insert.to_owned(),
+        ShortcutKey::Enter => labels.key_enter.to_owned(),
         _ => return None,
     };
     let mut hint = String::new();
