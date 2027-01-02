@@ -966,3 +966,108 @@ fn primary_enter_acts_from_every_field_and_a_disabled_one_is_consumed() {
     let plain = ShortcutBindings::new(&screen(Vec::new()), platform);
     assert!(!plain.binds(ENTRY, &primary_enter()));
 }
+
+fn area(id: &str) -> Widget {
+    Widget::TextArea {
+        id: id.into(),
+        label: "Message".into(),
+        value: "".into(),
+        caret: 0,
+        anchor: 0,
+        max_length: 1000,
+        max_lines: 10,
+        enabled: true,
+        error: None,
+        marks: Vec::new(),
+    }
+}
+
+fn disabled_entry(id: &str) -> Widget {
+    Widget::TextEntry {
+        id: id.into(),
+        label: "Filter".into(),
+        value: String::new(),
+        caret: 0,
+        max_length: 63,
+        enabled: false,
+        error: None,
+    }
+}
+
+/// [`declared`] with a message area and a disabled filter, and focus
+/// shortcuts: Ctrl+F the name entry, Alt+M the area, Ctrl+L the file list,
+/// F9 the filter.
+fn with_focus() -> Document {
+    declared(vec![area("message"), disabled_entry("filter")])
+        .with_focus_shortcut("name", ctrl('f'))
+        .unwrap()
+        .with_focus_shortcut("message", letter('m').with_alt())
+        .unwrap()
+        .with_focus_shortcut("files", ctrl('l'))
+        .unwrap()
+        .with_focus_shortcut("filter", f(9))
+        .unwrap()
+}
+
+fn focus_to(widget: &str) -> Option<ShortcutRoute> {
+    Some(ShortcutRoute::Focus(widget.into()))
+}
+
+/// MUI-061 IA-18c, IA-18e: a focus shortcut routes to its widget wherever
+/// the focus is, a text entry included, and gives no intent: the route
+/// names the widget and no item. A disabled entry's key gives nothing.
+#[test]
+fn a_focus_shortcut_routes_to_its_widget_from_anywhere() {
+    let document = with_focus();
+    for focus in [ELSEWHERE, ENTRY, on("a"), on(".."), in_widget("map")] {
+        assert_eq!(route(&document, focus, ctrl('f')), focus_to("name"));
+        assert_eq!(
+            route(&document, focus, letter('m').with_alt()),
+            focus_to("message")
+        );
+        assert_eq!(route(&document, focus, ctrl('l')), focus_to("files"));
+        assert_eq!(route(&document, focus, f(9)), None, "{focus:?}");
+    }
+    assert_eq!(focus_to("files").unwrap().item(), None);
+    // The other shortcuts are as before.
+    assert_eq!(
+        route(&document, ELSEWHERE, ctrl('r')),
+        activate(&document, "reload")
+    );
+}
+
+/// MUI-061 IA-18e, MUI-068 MK-16a: the focus shortcuts are part of the one
+/// binding rule, for the whole screen, in a text entry too; none where no
+/// command acts (MK-06).
+#[test]
+fn focus_shortcuts_are_bound_on_the_whole_screen_and_in_an_entry() {
+    let document = with_focus();
+    let bindings = ShortcutBindings::new(&document, platform);
+    for shortcut in [ctrl('f'), letter('m').with_alt(), ctrl('l'), f(9)] {
+        for focus in [ELSEWHERE, ENTRY, on("a"), in_widget("map")] {
+            assert!(bindings.binds(focus, &shortcut), "{focus:?} {shortcut:?}");
+            assert!(binds_shortcut(&document, focus, &shortcut, platform));
+        }
+        assert!(bindings.binds_focus(&shortcut), "{shortcut:?}");
+    }
+    // An action's or a command's key is no focus shortcut.
+    for shortcut in [ctrl('r'), f(2), letter('n')] {
+        assert!(!bindings.binds_focus(&shortcut), "{shortcut:?}");
+    }
+    // Only focus shortcuts: the screen binds them.
+    let only = screen(Vec::new())
+        .with_focus_shortcut("files", ctrl('l'))
+        .unwrap();
+    let bindings = ShortcutBindings::new(&only, platform);
+    assert!(!bindings.is_empty());
+    assert!(bindings.binds(ENTRY, &ctrl('l')));
+    // Where no command acts, nothing is bound nor routed (MK-06): a slot
+    // here, since a secret entry refuses every shortcut.
+    let slot = screen(vec![Widget::Slot { id: "key".into() }])
+        .with_focus_shortcut("files", ctrl('l'))
+        .unwrap();
+    let bindings = ShortcutBindings::new(&slot, platform);
+    assert!(bindings.is_empty());
+    assert!(!bindings.binds_focus(&ctrl('l')));
+    assert_eq!(route(&slot, ELSEWHERE, ctrl('l')), None);
+}

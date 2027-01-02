@@ -266,6 +266,7 @@ impl From<DocumentError> for JsonError {
                     ShortcutProblem::Duplicate => "shortcut.duplicate",
                     ShortcutProblem::Target => "shortcut.target",
                     ShortcutProblem::BareDestructive => "shortcut.bare-destructive",
+                    ShortcutProblem::FocusKey => "shortcut.focus-key",
                     _ => "shortcut.invalid",
                 },
                 &widget,
@@ -603,6 +604,12 @@ pub fn decode(json: &str) -> Result<Document, JsonError> {
     for (widget, presentation) in present(document.presentations, |_| false)? {
         built = built.with_presentation(&widget, presentation_from(presentation, &widget)?)?;
     }
+    // Focus shortcuts by widget ID (MUI-061 IA-18), apart from the
+    // actions' `shortcuts` by choice ID, so that a widget ID is never read
+    // as a choice ID; checked against every other shortcut (IA-12).
+    for (widget, shortcut) in present(document.focus_shortcuts, |_| false)? {
+        built = built.with_focus_shortcut(&widget, shortcut_from(shortcut, &widget)?)?;
+    }
     // Last, once every widget, region and split hint is in place (MUI-075
     // IF-09); present only when set, never as an empty string, so that
     // decoding then encoding gives back the same bytes.
@@ -727,6 +734,7 @@ pub fn encode(document: &Document) -> Result<String, JsonError> {
         })?,
         presentations: keyed(document.presentations(), presentation_to)?,
         initial_focus: document.initial_focus().map(str::to_owned),
+        focus_shortcuts: keyed(document.focus_shortcuts(), shortcut_to)?,
     };
     serde_json::to_string(&json).map_err(json_error)
 }
@@ -834,6 +842,10 @@ struct DocumentJson {
         deserialize_with = "present_string"
     )]
     initial_focus: Option<String>,
+    /// Focus shortcuts by text entry, text area, tree, table or tiles ID
+    /// (MUI-061 IA-18), absent when there are none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    focus_shortcuts: Option<Keyed<ShortcutJson>>,
 }
 
 /// A member that is a string when present: `null` is refused as any other

@@ -369,6 +369,20 @@ impl<'d> Shown<'d> {
         keys::shortcut_hint(&shortcut, labels)
     }
 
+    /// The hint of the focus shortcut of `widget`, a text entry, text
+    /// area, tree, table or tiles, with the key names of `labels`, when the
+    /// input receives it and the screen binds it (MUI-061 IA-18f, IA-18g,
+    /// MUI-068 MK-12, MK-19): never in a private view, and never where no
+    /// command acts (MK-06).
+    pub(crate) fn focus_hint(&self, widget: &str, labels: &Labels<'_>) -> Option<String> {
+        let (document, input) = (self.document?, self.hints?);
+        let shortcut = document.focus_shortcut(widget)?;
+        if !keys::acts(input, document, &shortcut) {
+            return None;
+        }
+        keys::shortcut_hint(&shortcut, labels)
+    }
+
     /// Public text, prepared and reordered.
     pub(crate) fn public(&self) -> bool {
         self.document.is_some()
@@ -822,6 +836,24 @@ enum Laid<'w> {
     Deferred { at: usize, row: usize },
 }
 
+/// The row above a tree, table or tiles `widget` that shows its focus
+/// shortcut's hint, `(Ctrl+L)`, since the widget has no label to show it
+/// beside (MUI-061 IA-18g); `None` without a hint to show.
+fn focus_hint_row<'a>(
+    shown: &Shown<'_>,
+    widget: &str,
+    labels: &Labels<'_>,
+    indent: &str,
+) -> Option<Row<'a>> {
+    let hint = shown.focus_hint(widget, labels)?;
+    Some(Row {
+        text: shown.console(&format!("{indent}({})", shown.field(&hint, false))),
+        choice: None,
+        item: None,
+        kind: RowKind::Normal,
+    })
+}
+
 /// The item IDs of a tree's or table's rows, in order.
 fn item_ids(widget: &Widget) -> Vec<&str> {
     match widget {
@@ -1026,6 +1058,9 @@ pub(crate) fn shown_rows_in<'a>(
                 Some(Focus::Item { widget, item }) if widget == id => Some(item),
                 _ => selected.as_deref(),
             };
+            if let Some(row) = focus_hint_row(shown, id, &presentation.labels, &indent) {
+                result.push(row);
+            }
             result.push(Row {
                 text: shown.console(&format!("{indent}{}", field(fallback))),
                 choice: None,
@@ -1066,9 +1101,14 @@ pub(crate) fn shown_rows_in<'a>(
                 return Err(RenderError::UnsupportedWidget);
             }
             let focused = matches!(focus, Some(Focus::Entry(widget)) if widget == id && *enabled);
+            // Its focus shortcut beside its label (MUI-061 IA-18g).
+            let hint = match shown.focus_hint(id, &presentation.labels) {
+                Some(hint) => format!(" ({})", shown.field(&hint, false)),
+                None => String::new(),
+            };
             result.push(Row {
                 text: shown.console(&format!(
-                    "{indent}{}{}",
+                    "{indent}{}{hint}{}",
                     field(label),
                     bidi::trim_end(labels.separator)
                 )),
@@ -1120,6 +1160,16 @@ pub(crate) fn shown_rows_in<'a>(
         } = entry.widget
         {
             let focused = matches!(focus, Some(Focus::Entry(widget)) if widget == id && *enabled);
+            // Its focus shortcut beside its label (MUI-061 IA-18g), as part
+            // of the label, so that the caret is placed after both.
+            let hinted;
+            let label = match shown.focus_hint(id, &presentation.labels) {
+                Some(hint) => {
+                    hinted = format!("{label} ({hint})");
+                    &hinted
+                }
+                None => label,
+            };
             let (text, kind) = if shown.public() {
                 // One field on one line, a line feed escaped: the caret is
                 // on its character as drawn, or after the field.
@@ -1221,7 +1271,12 @@ pub(crate) fn shown_rows_in<'a>(
             continue;
         }
         // A tree or table: the rows of line mode (MUI-031), aligned by
-        // terminal columns as drawn, the focused row marked `>`.
+        // terminal columns as drawn, the focused row marked `>`. It has no
+        // label: its focus shortcut's hint is a row of its own above it
+        // (MUI-061 IA-18g).
+        if let Some(row) = focus_hint_row(shown, entry.widget.id(), &presentation.labels, &indent) {
+            result.push(row);
+        }
         let marked: Vec<usize> = untrusted
             .iter()
             .filter(|(widget, _)| widget == entry.widget.id())

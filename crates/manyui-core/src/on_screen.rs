@@ -73,8 +73,9 @@ pub enum OnScreenError {
     /// The document holds a text area (MUI-059 TA-04), which is never in a
     /// private view; names the area's public widget ID.
     AreaInPrivateView { widget: String },
-    /// The document declares an item command, a shortcut, a standard
-    /// command or an item command set (MUI-068 MK-04, SC-02): a private
+    /// The document declares an item command, a shortcut, a focus
+    /// shortcut (MUI-061 IA-18a), a standard command or an item command
+    /// set (MUI-068 MK-04, SC-02): a private
     /// view has no menu and takes no shortcut. Names the public ID of the
     /// widget or choice declaring the first one.
     ShortcutInPrivateView { widget: String },
@@ -272,6 +273,7 @@ impl PrivateView {
             .iter()
             .map(|(widget, _)| widget)
             .chain(document.shortcuts().iter().map(|(choice, _)| choice))
+            .chain(document.focus_shortcuts().iter().map(|(widget, _)| widget))
             .chain(
                 document
                     .standard_command_marks()

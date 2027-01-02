@@ -1197,6 +1197,9 @@ pub struct Document {
     /// Shortcuts of actions (MUI-061): choice ID and shortcut, in the order
     /// given.
     shortcuts: Vec<(String, Shortcut)>,
+    /// Focus shortcuts (MUI-061 IA-18): text entry, text area, tree, table
+    /// or tiles ID and shortcut, in the order given.
+    focus_shortcuts: Vec<(String, Shortcut)>,
     /// Standard commands (MUI-068): tree, table or tiles ID and its
     /// declarations, in the order declared.
     standard_commands: Vec<(String, Vec<StandardDecl>)>,
@@ -1263,6 +1266,9 @@ impl core::fmt::Debug for Document {
         if !self.shortcuts.is_empty() {
             out.field("shortcuts", &self.shortcuts);
         }
+        if !self.focus_shortcuts.is_empty() {
+            out.field("focus_shortcuts", &self.focus_shortcuts);
+        }
         if !self.standard_commands.is_empty() {
             out.field("standard_commands", &self.standard_commands);
         }
@@ -1319,6 +1325,7 @@ impl Document {
             full_view: false,
             item_commands: Vec::new(),
             shortcuts: Vec::new(),
+            focus_shortcuts: Vec::new(),
             standard_commands: Vec::new(),
             item_command_sets: Vec::new(),
             regions: Vec::new(),
@@ -2012,6 +2019,87 @@ impl Document {
         &self.shortcuts
     }
 
+    /// Give the text entry, text area, tree, table or tiles `widget` of the
+    /// body a focus shortcut (MUI-061 IA-18): pressing it moves the focus
+    /// to that widget, as Tab reaching it does, and gives no intent of its
+    /// own (IA-18c). A widget has at most one. It is a document mark by
+    /// widget ID, beside [`Self::with_shortcut`]'s marks by choice ID, so
+    /// that a widget ID is never read as a choice ID. The host configures
+    /// it from the person's settings, as every shortcut (IA-10).
+    ///
+    /// Refused ([`DocumentError::InvalidShortcut`]) for an ID that names no
+    /// widget of the body, a widget of another kind (text, image,
+    /// separator, drawing, instrument, secret entry, choice) or of the
+    /// footer, and a widget that already has a focus shortcut
+    /// ([`ShortcutProblem::Target`], IA-18a); on a document holding a
+    /// secret entry ([`DocumentError::ShortcutWithSecretEntry`], MK-05);
+    /// for a key that is invalid, reserved ([`DocumentError::ReservedShortcut`])
+    /// or Primary+Enter, an action's only ([`ShortcutProblem::Key`],
+    /// MK-07c-5); for a key that does not act while a text entry or text
+    /// area has the focus, as [`crate::acts_in_entry`] decides it
+    /// ([`ShortcutProblem::FocusKey`], IA-18b), so that the key acts from
+    /// the field it leaves; and for a key already another action's, item
+    /// command's, standard command's or focus shortcut's on this screen
+    /// ([`ShortcutProblem::Duplicate`], IA-12). A private view refuses a
+    /// document with one ([`crate::OnScreenError::ShortcutInPrivateView`],
+    /// MK-04).
+    pub fn with_focus_shortcut(
+        mut self,
+        widget: &str,
+        shortcut: Shortcut,
+    ) -> Result<Self, DocumentError> {
+        let invalid = |problem| DocumentError::InvalidShortcut {
+            widget: widget.to_owned(),
+            problem,
+        };
+        let focusable = self.entries().into_iter().any(|entry| {
+            entry.widget.id() == widget
+                && matches!(
+                    entry.widget,
+                    Widget::TextEntry { .. }
+                        | Widget::TextArea { .. }
+                        | Widget::Tree { .. }
+                        | Widget::Table { .. }
+                        | Widget::Tiles { .. }
+                )
+        });
+        if !focusable || self.focus_shortcut(widget).is_some() {
+            return Err(invalid(ShortcutProblem::Target));
+        }
+        if self.has_secret_entry() {
+            return Err(DocumentError::ShortcutWithSecretEntry);
+        }
+        let table = self
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry.widget, Widget::Table { .. }));
+        if let Some(error) = shortcut_refusal(widget, &shortcut, Owner::Focus, table) {
+            return Err(error);
+        }
+        // The core's own rule, so that the two cannot drift (IA-18b).
+        if !crate::acts_in_entry(&shortcut) {
+            return Err(invalid(ShortcutProblem::FocusKey));
+        }
+        self.check_new_shortcuts(widget, core::iter::once((&shortcut, Owner::Focus)))?;
+        self.focus_shortcuts.push((widget.to_owned(), shortcut));
+        Ok(self)
+    }
+
+    /// The focus shortcut of `widget`, if it has one (MUI-061 IA-18): what
+    /// a renderer shows beside its label (IA-18g) and gives assistive
+    /// technology as the widget's keyboard shortcut (IA-18h).
+    pub fn focus_shortcut(&self, widget: &str) -> Option<Shortcut> {
+        self.focus_shortcuts
+            .iter()
+            .find(|(id, _)| id == widget)
+            .map(|(_, shortcut)| *shortcut)
+    }
+
+    /// The focus shortcuts, by widget ID, in the order given.
+    pub fn focus_shortcuts(&self) -> &[(String, Shortcut)] {
+        &self.focus_shortcuts
+    }
+
     /// Declare which standard commands the tree, table or tiles `widget`
     /// of the body supports (MUI-068 SC-01), each at most once and enabled
     /// or not: each renderer gives them on its platform's keys (SC-05) and
@@ -2134,8 +2222,8 @@ impl Document {
         Ok(())
     }
 
-    /// Every shortcut this document declares: of item commands, actions and
-    /// standard commands.
+    /// Every shortcut this document declares: of item commands, actions,
+    /// standard commands and focus shortcuts (IA-12, IA-18a).
     fn declared_shortcuts(&self) -> impl Iterator<Item = Shortcut> + '_ {
         let commands = self
             .item_commands
@@ -2145,7 +2233,8 @@ impl Document {
             declarations.iter().filter_map(|declared| declared.shortcut)
         });
         let actions = self.shortcuts.iter().map(|(_, shortcut)| *shortcut);
-        commands.chain(actions).chain(standard)
+        let focus = self.focus_shortcuts.iter().map(|(_, shortcut)| *shortcut);
+        commands.chain(actions).chain(standard).chain(focus)
     }
 
     /// Set the screen's base direction (MUI-057, UT-03): the direction of
@@ -2350,7 +2439,7 @@ impl Document {
             {
                 return Err(DocumentError::CommandWithSecretEntry);
             }
-            if !self.shortcuts.is_empty() {
+            if !self.shortcuts.is_empty() || !self.focus_shortcuts.is_empty() {
                 return Err(DocumentError::ShortcutWithSecretEntry);
             }
         }

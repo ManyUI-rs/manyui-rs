@@ -312,7 +312,9 @@ fn one_region_is_drawn_at_a_time_from_80_columns() {
 }
 
 /// LR-20, LR-22: F6 moves the focus only, and until a frame has shown
-/// the region it moved to, a key that would act there acts on nothing.
+/// the region it moved to, a key that would act there acts on nothing, but
+/// a relative edit to a text entry the person's move reached, which is
+/// sent at once (MUI-061 IA-18c, LR-20's exception).
 #[test]
 fn a_region_is_shown_before_a_key_acts_in_it() {
     let doc = marked();
@@ -327,13 +329,54 @@ fn a_region_is_shown_before_a_key_acts_in_it() {
     assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
     assert_eq!(c.handle(&doc, DocumentKey::Next), Ok(Outcome::Continue));
     assert_eq!(c.focused_item(), Some(("place-list", "home")));
-    // In the path bar, an edit waits for the frame too.
+    // In the path bar, reached by Shift+F6, a relative edit is sent at
+    // once, in key order: it commits nothing (IA-18c).
     c.handle(&doc, DocumentKey::PreviousRegion).unwrap();
     assert_eq!(c.focused_entry(), Some("path"));
     let edit = DocumentKey::Edit(TextEdit::Insert("x".into()));
-    assert_eq!(c.handle(&doc, edit.clone()), Ok(Outcome::Continue));
+    assert!(matches!(
+        c.handle(&doc, edit.clone()),
+        Ok(Outcome::Entry(_))
+    ));
     frame(&mut c, &doc).0.unwrap();
     assert!(matches!(c.handle(&doc, edit), Ok(Outcome::Entry(_))));
+}
+
+/// MUI-061 IA-18c, LR-19, LR-20: a focus shortcut into another region
+/// moves the focus as Tab or F6 would, a region shown read-only left; the
+/// region it reached is shown before a key acts there, but for a relative
+/// edit of the text entry it reached, sent at once, in key order.
+#[test]
+fn a_focus_shortcut_reaches_another_region_as_f6_does() {
+    use manyui_core::ShortcutKey;
+    let to_path = Shortcut::new(ShortcutKey::Letter('l')).with_primary();
+    let to_places = Shortcut::new(ShortcutKey::Letter('p')).with_alt();
+    let doc = marked()
+        .with_focus_shortcut("path", to_path)
+        .unwrap()
+        .with_focus_shortcut("place-list", to_places)
+        .unwrap();
+    let mut c = DocumentController::new(&doc).with_key_input(KeyInput::Kitty);
+    frame(&mut c, &doc).0.unwrap();
+    assert_eq!(c.focused_item(), Some(("file-list", "a1")));
+    let shortcut = |c: &mut DocumentController, key| c.handle(&doc, DocumentKey::Shortcut(key));
+    assert_eq!(shortcut(&mut c, to_places), Ok(Outcome::Continue));
+    assert_eq!(c.focused_item(), Some(("place-list", "home")));
+    // Not drawn yet: Enter gives nothing.
+    assert_eq!(c.handle(&doc, DocumentKey::Activate), Ok(Outcome::Continue));
+    let (_, buffer) = frame(&mut c, &doc);
+    assert!(shown(&buffer).contains("[Places]"), "{}", shown(&buffer));
+    // Into the path bar: typing is sent before a frame shows it.
+    assert_eq!(shortcut(&mut c, to_path), Ok(Outcome::Continue));
+    assert_eq!(c.focused_entry(), Some("path"));
+    let edit = DocumentKey::Edit(TextEdit::Insert("x".into()));
+    assert!(matches!(c.handle(&doc, edit), Ok(Outcome::Entry(_))));
+    // From a region shown read-only, the preview, too.
+    frame(&mut c, &doc).0.unwrap();
+    c.handle(&doc, DocumentKey::PreviousRegion).unwrap();
+    assert_eq!((c.focused_entry(), c.focused_item()), (None, None));
+    assert_eq!(shortcut(&mut c, to_places), Ok(Outcome::Continue));
+    assert_eq!(c.focused_item(), Some(("place-list", "home")));
 }
 
 /// §4, LR-07, LR-09, LR-25: from 100 columns, `Navigation`, `Main` and

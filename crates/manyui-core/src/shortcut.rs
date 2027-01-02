@@ -23,12 +23,12 @@
 //! mouse's buttons ([`route_standard`]), and for which keys a renderer
 //! decodes as shortcuts at all ([`ShortcutBindings`]), so that a key
 //! bound to nothing keeps its own meaning on every renderer alike.
-use alloc::{borrow::ToOwned, vec::Vec};
+use alloc::{borrow::ToOwned, string::String, vec::Vec};
 
 use crate::command::{bare, primary_enter};
 use crate::{
     bare_shortcut_refused, commands_act, CommandIntent, CommandName, CommandTarget, Document,
-    Interaction, ItemAction, ItemIntent, Select, Shortcut, ShortcutKey, StandardCommand,
+    Interaction, ItemAction, ItemIntent, Select, Shortcut, ShortcutKey, StandardCommand, Widget,
 };
 
 /// Where the focus is when a shortcut arrives, as the renderer has it
@@ -39,14 +39,16 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShortcutFocus<'a> {
     /// Neither a tree, table or tiles nor a text entry: a choice, a
-    /// button, or nothing. Only an action's shortcut acts.
+    /// button, or nothing. Only an action's shortcut and a focus shortcut
+    /// act.
     Elsewhere,
-    /// A text entry: only an action's shortcut acts, and only one that
-    /// [`acts_in_entry`] (IA-14, MK-17).
+    /// A text entry: only an action's shortcut that [`acts_in_entry`]
+    /// (IA-14, MK-17), and a focus shortcut, which always does (IA-18b).
     Entry,
     /// The tree, table or tiles `widget`, on its focused row or selected
     /// tile `item`, `None` when it has none. An action's shortcut acts,
-    /// then the widget's item commands and standard commands.
+    /// then a focus shortcut, then the widget's item commands and standard
+    /// commands.
     Collection {
         widget: &'a str,
         item: Option<&'a str>,
@@ -75,6 +77,14 @@ pub enum ShortcutRoute {
     /// Back or Forward as [`ItemAction::Back`] or [`ItemAction::Forward`]
     /// on the widget (SC-03), checked with [`Document::check_item_intent`].
     Intent(ItemIntent),
+    /// A focus shortcut (MUI-061 IA-18): the text entry, text area, tree,
+    /// table or tiles, by widget ID, that the renderer moves its focus to,
+    /// as Tab reaching it does. It is no intent: the renderer answers
+    /// nothing and activates nothing, and gives only the select that the
+    /// focus reaching a row already gives, where it gives one (IA-18c).
+    /// Never for a disabled text entry or text area, where the key does
+    /// nothing.
+    Focus(String),
 }
 
 impl ShortcutRoute {
@@ -99,7 +109,9 @@ impl ShortcutRoute {
 /// for in this order:
 ///
 /// 1. the action whose shortcut it is, wherever the focus is:
-///    [`ShortcutRoute::Activate`], when its choice is enabled;
+///    [`ShortcutRoute::Activate`], when its choice is enabled; then the
+///    widget whose focus shortcut it is, wherever the focus is, a text entry
+///    included: [`ShortcutRoute::Focus`], when it is enabled (IA-18);
 /// 2. on a tree, table or tiles, the item command of that widget whose
 ///    shortcut it is: [`ShortcutRoute::Command`] on the focused row or
 ///    tile;
@@ -161,6 +173,15 @@ pub fn route_shortcut(
         .find(|(_, bound)| *bound == shortcut);
     if let Some((choice, _)) = action {
         return activate(document, choice);
+    }
+    // A focus shortcut acts wherever the focus is, a text entry included:
+    // its key acts there (IA-18b, IA-18e).
+    let focus_shortcut = document
+        .focus_shortcuts()
+        .iter()
+        .find(|(_, bound)| *bound == shortcut);
+    if let Some((widget, _)) = focus_shortcut {
+        return focus_target(document, widget);
     }
     let ShortcutFocus::Collection { widget, item } = focus else {
         return None;
@@ -310,6 +331,8 @@ pub fn route_standard(
 pub struct ShortcutBindings {
     /// The actions' shortcuts.
     actions: Vec<Shortcut>,
+    /// The focus shortcuts (MUI-061 IA-18e).
+    focus: Vec<Shortcut>,
     /// The item commands' shortcuts, and the standard commands' keys.
     widgets: Vec<Shortcut>,
     /// Back and Forward, when a widget of the body declares them.
@@ -317,8 +340,9 @@ pub struct ShortcutBindings {
 }
 
 impl ShortcutBindings {
-    /// The shortcuts `document` binds: its actions', its item commands',
-    /// and for each standard command it declares, the host's key and the
+    /// The shortcuts `document` binds: its actions', its focus shortcuts
+    /// (IA-18e), its item commands', and for each standard command it
+    /// declares, the host's key and the
     /// renderer's own, which `standard_key` gives by platform (SC-05), as
     /// for [`route_shortcut`]. A letter or digit alone, or with Shift, of a
     /// standard command that the row menu does not list is not bound, since
@@ -367,8 +391,14 @@ impl ShortcutBindings {
                 }
             }
         }
+        let focus = document
+            .focus_shortcuts()
+            .iter()
+            .map(|(_, shortcut)| *shortcut)
+            .collect();
         Self {
             actions,
+            focus,
             widgets,
             arrows,
         }
@@ -376,14 +406,26 @@ impl ShortcutBindings {
 
     /// Whether the screen binds `shortcut` with the focus at `focus`: in a
     /// text entry, only an action's shortcut that [`acts_in_entry`]
-    /// (IA-14, MK-17), every other key being the entry's; elsewhere, any
+    /// (IA-14, MK-17), and the focus shortcuts, whose keys act there
+    /// (IA-18b, IA-18e), every other key being the entry's; elsewhere, any
     /// shortcut of the screen, whichever widget has the focus.
     pub fn binds(&self, focus: ShortcutFocus<'_>, shortcut: &Shortcut) -> bool {
         let action = self.actions.contains(shortcut);
+        // A focus shortcut's key acts in a text entry (IA-18b), so it is
+        // bound there as everywhere (IA-18e).
+        let moves = self.focus.contains(shortcut);
         match focus {
-            ShortcutFocus::Entry => action && acts_in_entry(shortcut),
-            _ => action || self.widgets.contains(shortcut),
+            ShortcutFocus::Entry => (action && acts_in_entry(shortcut)) || moves,
+            _ => action || moves || self.widgets.contains(shortcut),
         }
+    }
+
+    /// Whether `shortcut` is one of the screen's focus shortcuts (MUI-061
+    /// IA-18e), whatever widget has the focus: a key a renderer takes as a
+    /// focus move, never held behind edits in flight (IA-18d). None on a
+    /// screen where no command acts ([`commands_act`], MK-06).
+    pub fn binds_focus(&self, shortcut: &Shortcut) -> bool {
+        self.focus.contains(shortcut)
     }
 
     /// Whether the screen binds the renderer's own key of the standard
@@ -404,7 +446,10 @@ impl ShortcutBindings {
     /// Whether the screen binds no key at all, such as one where no command
     /// acts: a renderer then decodes every key as before (IA-13).
     pub fn is_empty(&self) -> bool {
-        self.actions.is_empty() && self.widgets.is_empty() && self.arrows.is_empty()
+        self.actions.is_empty()
+            && self.focus.is_empty()
+            && self.widgets.is_empty()
+            && self.arrows.is_empty()
     }
 }
 
@@ -444,6 +489,21 @@ pub fn acts_in_entry(shortcut: &Shortcut) -> bool {
     shortcut.primary
         || shortcut.alt
         || (matches!(shortcut.key, ShortcutKey::F(_)) && !shortcut.shift)
+}
+
+/// The focus move to `widget`, a focus shortcut's target (MUI-061 IA-18c):
+/// `None` for a disabled text entry or text area, where the key does
+/// nothing, and for a widget the document no longer holds.
+fn focus_target(document: &Document, widget: &str) -> Option<ShortcutRoute> {
+    let enabled = document
+        .entries()
+        .into_iter()
+        .find(|entry| entry.widget.id() == widget)
+        .map(|entry| match entry.widget {
+            Widget::TextEntry { enabled, .. } | Widget::TextArea { enabled, .. } => *enabled,
+            _ => true,
+        })?;
+    enabled.then(|| ShortcutRoute::Focus(widget.to_owned()))
 }
 
 /// The selection of the action `choice` (MUI-051), as activating it gives,

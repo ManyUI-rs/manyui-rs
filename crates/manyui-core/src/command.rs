@@ -160,8 +160,9 @@ pub enum ShortcutKey {
     /// modifier, and only on an action ([`Document::with_shortcut`]), so
     /// that an action such as Send acts from every field of a screen not
     /// marked OK. Refused on a screen marked OK
-    /// ([`DocumentError::ReservedShortcut`], MK-07c-2), on an item command
-    /// and on a standard command ([`ShortcutProblem::Key`], MK-07c-5);
+    /// ([`DocumentError::ReservedShortcut`], MK-07c-2), on an item command,
+    /// on a standard command and as a focus shortcut
+    /// ([`ShortcutProblem::Key`], MK-07c-5);
     /// with any other modifiers, or alone, it stays the gate's
     /// ([`DocumentError::ReservedShortcut`], IA-11).
     Enter,
@@ -294,7 +295,8 @@ pub enum StandardProblem {
 pub enum ShortcutProblem {
     /// A letter that is not ASCII, a digit beyond 9, or a function key
     /// outside F1 to F12 (MK-07); or Primary+Enter for anything but an
-    /// action: an item command or a standard command (MK-07c-5).
+    /// action: an item command, a standard command or a focus shortcut
+    /// (MK-07c-5).
     Key,
     /// An upper-case letter: a letter is written in lower case, with
     /// `shift` for Shift (MK-08).
@@ -306,7 +308,9 @@ pub enum ShortcutProblem {
     /// planned follow-up (MUI-068 §8); until then they are refused here.
     Duplicate,
     /// A shortcut for a choice that is not an action, or for an action
-    /// that already has one (IA-10).
+    /// that already has one (IA-10); a focus shortcut for an ID that names
+    /// no text entry, text area, tree, table or tiles of the body, or for a
+    /// widget that already has one (IA-18a).
     Target,
     /// A letter or digit alone, or with Shift, for a destructive item
     /// command (MUI-061 IA-13, condition 3): a key typed by mistake, or
@@ -314,6 +318,12 @@ pub enum ShortcutProblem {
     /// with Primary or Alt and function keys stay, and so does its entry
     /// in the row menu.
     BareDestructive,
+    /// A focus shortcut's key that does not act while a text entry or text
+    /// area has the focus ([`crate::acts_in_entry`], MUI-061 IA-18b): a
+    /// focus shortcut acts from the field it leaves, so it has Primary or
+    /// Alt, or is a function key alone; Shift+F5, a letter alone and
+    /// Delete are refused.
+    FocusKey,
 }
 
 /// A command chosen on one revision of one screen (MUI-061 IA-03, MUI-068
@@ -452,6 +462,9 @@ pub(crate) enum Owner {
     Command,
     /// A standard command's host shortcut (SC-01).
     Standard(StandardCommand),
+    /// A focus shortcut of a text entry, text area, tree, table or tiles
+    /// (MUI-061 IA-18).
+    Focus,
 }
 
 impl Owner {

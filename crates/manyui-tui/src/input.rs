@@ -80,8 +80,9 @@ pub enum DocumentKey {
     /// A shortcut the document may bind (MUI-061 IA-10, MUI-068 MK-02), as
     /// `DocumentController::decode_key` gives it: it gives what the
     /// screen shown binds to it, an action's selection, an item command or
-    /// a standard command, checked as a click on it would be, and nothing
-    /// otherwise. See [`DocumentController::handle`].
+    /// a standard command, checked as a click on it would be, or a focus
+    /// move for a focus shortcut (MUI-061 IA-18c), and nothing otherwise.
+    /// See [`DocumentController::handle`].
     Shortcut(Shortcut),
     /// Open the menu of the focused row or tile (MUI-068 CM-03), as
     /// `DocumentController::decode_key` gives F10, Shift+F10 and the Menu
@@ -260,6 +261,11 @@ pub struct DocumentController {
     /// yet: until one does, only moves between regions and zones, Cancel
     /// and Interrupt do anything (LR-20).
     unrevealed: bool,
+    /// The focus [`Self::unrevealed`] holds was reached by the person's
+    /// own move, a focus shortcut, Tab, Shift+Tab or F6, not by the host
+    /// or a revision: a relative edit to a text entry or text area there is
+    /// sent at once, in key order (MUI-061 IA-18c, LR-20's exception).
+    reached_by_person: bool,
     /// The region shown read-only, by group ID: one with no focus zone that
     /// F6 reached in the region bar, one at a time (MUI-070 LR-18). While
     /// it is shown, no zone has the focus and only scroll keys, F6, Tab,
@@ -573,6 +579,7 @@ impl DocumentController {
             // Arriving on the host's initial focus acts on nothing: a key
             // acts there once a frame has shown it (IF-19).
             unrevealed: marked.is_some(),
+            reached_by_person: false,
             viewing: None,
             linux_console: false,
             shown_first: None,
@@ -815,6 +822,7 @@ impl DocumentController {
         let back = self.zone.is_some() || self.navigation.focused().is_some();
         if restoring && back && self.has_regions() {
             self.unrevealed = true;
+            self.reached_by_person = false;
         }
     }
 
@@ -871,6 +879,7 @@ impl DocumentController {
         if let Some(stop) = self.stop_to_enter(main, &stops) {
             self.enter(document, &regions, main, stop);
             self.unrevealed = true;
+            self.reached_by_person = false;
         }
     }
 
@@ -967,6 +976,7 @@ impl DocumentController {
             // It may be in a region the frame does not show: shown first
             // (MUI-070 LR-20).
             self.unrevealed = self.has_regions();
+            self.reached_by_person = false;
             self.viewing = None;
         }
         Ok(())
@@ -1098,6 +1108,7 @@ impl DocumentController {
                 }
                 // The focus is shown where it moved (LR-20).
                 self.unrevealed = false;
+                self.reached_by_person = false;
                 self.offset = page.offset;
                 self.page = Some(page);
                 // The focused row is now drawn, in view: Enter may act on it.
@@ -1215,6 +1226,20 @@ impl DocumentController {
     ///    and Forward as their [`manyui_core::ItemAction`] in an
     ///    [`Outcome::Intent`].
     ///
+    /// A focus shortcut (MUI-061 IA-18 to IA-18g) is none of these: a
+    /// focus move to its tree, table, tiles, text entry or text area, from
+    /// anywhere, a region shown read-only included, as Tab reaching it is.
+    /// It gives [`Outcome::Continue`] and no intent of its own, a tree's or
+    /// table's select included, since Tab gives none here (IA-18c); it does
+    /// nothing on a disabled entry or area, nor on the widget that already
+    /// has the focus, which every frame keeps in view. It is never held
+    /// behind edits in flight, and it drops a held key, as Tab does
+    /// (IA-18d); the repeat guard below neither stops it nor counts it,
+    /// since a move repeats harmlessly. Into another region, the next frame
+    /// shows the region before a key acts there (LR-20), but for a
+    /// relative edit of the text entry or text area reached (IA-18c), the
+    /// same after Tab and F6.
+    ///
     /// Shortcuts are unique on a screen (IA-12), so at most one of these is
     /// bound. A letter or digit alone, or with Shift, acts beside its drawn
     /// hint (IA-13, condition 4): an action's, drawn beside it, and an item
@@ -1329,17 +1354,23 @@ impl DocumentController {
             DocumentKey::Activate if in_area => DocumentKey::Edit(TextEdit::Insert("\n".into())),
             key => key,
         };
+        // A focus shortcut is a focus move, not held behind edits in flight,
+        // as Tab's is not (MUI-061 IA-18d), so that the characters typed
+        // after it go to the widget it reached, in key order.
+        let focus_move =
+            matches!(&key, DocumentKey::Shortcut(shortcut) if self.bindings.binds_focus(shortcut));
         if self.edits_in_flight == 0 {
             // Held, then not released before this key: the person has gone
             // on, so it is dropped rather than acted on late.
             self.held = None;
-        } else if matches!(
-            key,
-            DocumentKey::Activate
-                | DocumentKey::Back
-                | DocumentKey::Shortcut(_)
-                | DocumentKey::Standard(_)
-        ) || (in_area && computed_move(&key))
+        } else if !focus_move
+            && (matches!(
+                key,
+                DocumentKey::Activate
+                    | DocumentKey::Back
+                    | DocumentKey::Shortcut(_)
+                    | DocumentKey::Standard(_)
+            ) || (in_area && computed_move(&key)))
         {
             // A text area's Up, Down, Page Up, Page Down, Home and End are
             // `Caret(To(n))`, computed from the frame drawn and bound to
@@ -1494,8 +1525,20 @@ impl DocumentController {
         if self.menu.is_some() {
             return Ok(self.menu_key(document, key));
         }
+        // A focus shortcut (MUI-061 IA-18c): a focus move, as Tab is, from
+        // anywhere, a region shown read-only and a focus not shown yet
+        // included; neither guarded against repeats nor using the guard up,
+        // since it is idempotent (MK-12a, IA-18d).
+        if let DocumentKey::Shortcut(shortcut) = &key {
+            if self.bindings.binds_focus(shortcut) {
+                return Ok(self.focus_shortcut(document, *shortcut));
+            }
+        }
         // Moved to a region no frame has shown it in: a key that would act
-        // there acts on nothing until one has (MUI-070 LR-20).
+        // there acts on nothing until one has (MUI-070 LR-20), but a
+        // relative edit to a text entry or text area the person's own move
+        // reached, which commits nothing and is sent in key order (MUI-061
+        // IA-18c).
         let moves = matches!(
             key,
             DocumentKey::NextRegion
@@ -1505,7 +1548,8 @@ impl DocumentController {
                 | DocumentKey::Cancel
                 | DocumentKey::Interrupt
         );
-        if self.unrevealed && !moves {
+        let relative = self.reached_by_person && self.relative_edit(&key);
+        if self.unrevealed && !moves && !relative {
             return Ok(Outcome::Continue);
         }
         // A region shown read-only: F6, Tab, scrolling, Cancel and
@@ -1755,6 +1799,81 @@ impl DocumentController {
             ShortcutRoute::Command(intent) => Outcome::Command(intent),
             ShortcutRoute::Intent(intent) => Outcome::Intent(intent),
             _ => Outcome::Continue,
+        }
+    }
+
+    /// A focus shortcut (MUI-061 IA-18c, IA-18d), routed by the core
+    /// ([`route_shortcut`], [`ShortcutRoute::Focus`]): the focus moves to
+    /// its widget as Tab reaching it does, and nothing is given, neither an
+    /// answer nor an activation. Only on a drawn frame, and only a key this
+    /// input tells apart (MK-03, MK-12, IA-18f). Nothing on a disabled text
+    /// entry or text area, nor on the widget that already has the focus,
+    /// which every frame keeps in view. Into another region, the next frame
+    /// shows it before a key acts there (LR-20), but for a relative edit to
+    /// a text entry or text area ([`Self::relative_edit`]).
+    fn focus_shortcut(&mut self, document: &Document, shortcut: Shortcut) -> Outcome {
+        if !self.drawn || !keys::received(self.key_input, document, &shortcut) {
+            return Outcome::Continue;
+        }
+        let focus = self.shortcut_focus();
+        let route = route_shortcut(document, focus, &shortcut, keys::standard_key);
+        if let Some(ShortcutRoute::Focus(widget)) = route {
+            self.focus_widget(document, &widget);
+        }
+        Outcome::Continue
+    }
+
+    /// Move the focus to the tree, table, tiles, text entry or text area
+    /// `widget`, as Tab reaching it does: the region it leaves remembers
+    /// its zone (LR-19), a region shown read-only is left, and a move into
+    /// another region waits for a frame that shows it (LR-20).
+    fn focus_widget(&mut self, document: &Document, widget: &str) {
+        let list = self.lists.iter().position(|list| list.widget() == widget);
+        let entry = self.entries.iter().position(|entry| entry == widget);
+        let Some(index) = list.or_else(|| entry.map(|index| self.lists.len() + index)) else {
+            return;
+        };
+        if self.zone == Some(index) && self.viewing.is_none() {
+            return;
+        }
+        if self.has_regions() {
+            let regions = regions::ordered(document);
+            let from = match self.viewing {
+                Some(_) => None,
+                None => self.focus_region(document, &regions),
+            };
+            let to = Self::region_of(document, &regions, widget);
+            if from != to || self.viewing.is_some() {
+                if let Some(from) = from {
+                    self.remember(from);
+                }
+                self.unrevealed = true;
+                self.reached_by_person = true;
+            }
+        }
+        self.viewing = None;
+        self.zone = Some(index);
+    }
+
+    /// Whether `key` is a relative edit of the focused text entry or text
+    /// area (MUI-061 IA-18c, MUI-048): an insert, Backspace, Delete, or a
+    /// caret move by one grapheme cluster or to an end of the value, and in
+    /// a text entry Home and End. Not a text area's Up, Down, Page Up, Page
+    /// Down, Home and End, computed from the frame drawn (TA-21), nor an
+    /// absolute caret, nor the edits of stage 2.
+    fn relative_edit(&self, key: &DocumentKey) -> bool {
+        if self.entry_zone().is_none() {
+            return false;
+        }
+        match key {
+            DocumentKey::Edit(edit) if edit.is_stage_two() => false,
+            DocumentKey::Edit(TextEdit::Caret(caret)) => matches!(
+                caret,
+                CaretMove::Left | CaretMove::Right | CaretMove::Home | CaretMove::End
+            ),
+            DocumentKey::Edit(_) | DocumentKey::Left | DocumentKey::Right => true,
+            DocumentKey::Top | DocumentKey::Bottom => self.focused_area().is_none(),
+            _ => false,
         }
     }
 
@@ -2212,6 +2331,7 @@ impl DocumentController {
                 }
             }
             self.unrevealed = true;
+            self.reached_by_person = true;
             return;
         }
     }
@@ -2265,6 +2385,7 @@ impl DocumentController {
                         self.viewing = None;
                         self.enter(document, &regions, region, stop);
                         self.unrevealed = true;
+                        self.reached_by_person = true;
                         break;
                     }
                 }
@@ -2326,6 +2447,7 @@ impl DocumentController {
                 self.remember(region);
             }
             self.unrevealed = true;
+            self.reached_by_person = true;
         }
         self.enter(document, &regions, next_region, stop);
         true
@@ -4134,3 +4256,5 @@ mod area_tests;
 
 #[cfg(test)]
 mod enter_tests;
+#[cfg(test)]
+mod focus_tests;

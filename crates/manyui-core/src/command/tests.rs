@@ -1513,3 +1513,302 @@ fn primary_enter_is_refused_with_a_secret_entry() {
         Err(DocumentError::ShortcutWithSecretEntry)
     );
 }
+
+fn ctrl(letter: char) -> Shortcut {
+    self::letter(letter).with_primary()
+}
+
+fn text_entry(id: &str, enabled: bool) -> Widget {
+    Widget::TextEntry {
+        id: id.into(),
+        label: "Search".into(),
+        value: String::new(),
+        caret: 0,
+        max_length: 63,
+        enabled,
+        error: None,
+    }
+}
+
+fn text_area(id: &str) -> Widget {
+    Widget::TextArea {
+        id: id.into(),
+        label: "Message".into(),
+        value: "".into(),
+        caret: 0,
+        anchor: 0,
+        max_length: 1000,
+        max_lines: 10,
+        enabled: true,
+        error: None,
+        marks: Vec::new(),
+    }
+}
+
+fn folders() -> Widget {
+    Widget::Tree {
+        id: "folders".into(),
+        columns: vec![Column {
+            header: "Name".into(),
+            align: Align::Start,
+        }],
+        rows: vec![crate::TreeRow {
+            id: "home".into(),
+            depth: 0,
+            expandable: false,
+            expanded: false,
+            cells: vec!["home".into()],
+        }],
+        window: None,
+        ancestors: Vec::new(),
+        focused: None,
+    }
+}
+
+/// [`files`] with a search entry, a message area and a folder tree.
+fn focusable() -> Document {
+    files(vec![
+        text_entry("search", true),
+        text_area("message"),
+        folders(),
+    ])
+}
+
+fn target_error(widget: &str) -> DocumentError {
+    shortcut_error(widget, ShortcutProblem::Target)
+}
+
+/// MUI-061 IA-18: a focus shortcut on a text entry, a text area, a tree,
+/// a table or tiles of the body, as a document mark by widget ID, one per
+/// widget, kept in the order given and shown only when set.
+#[test]
+fn a_focus_shortcut_goes_on_an_entry_area_tree_table_or_tiles() {
+    let plain = focusable();
+    assert!(plain.focus_shortcuts().is_empty());
+    assert!(!format!("{plain:?}").contains("focus_shortcuts"));
+    let marked = plain
+        .clone()
+        .with_focus_shortcut("search", ctrl('f'))
+        .unwrap()
+        .with_focus_shortcut("message", ctrl('m'))
+        .unwrap()
+        .with_focus_shortcut("folders", key(ShortcutKey::F(3)))
+        .unwrap()
+        .with_focus_shortcut("files", ctrl('l'))
+        .unwrap()
+        .with_focus_shortcut("map", letter('t').with_alt())
+        .unwrap();
+    assert_eq!(marked.focus_shortcut("search"), Some(ctrl('f')));
+    assert_eq!(marked.focus_shortcut("map"), Some(letter('t').with_alt()));
+    assert_eq!(marked.focus_shortcut("note"), None);
+    let ids: Vec<&str> = marked
+        .focus_shortcuts()
+        .iter()
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert_eq!(ids, ["search", "message", "folders", "files", "map"]);
+    assert!(format!("{marked:?}").contains("focus_shortcuts"));
+    assert_ne!(marked, plain);
+    // A widget ID is never read as a choice ID, nor the other way round.
+    assert_eq!(marked.shortcut("search"), None);
+    assert_eq!(marked.validate(), Ok(()));
+    // At most one per widget.
+    assert_eq!(
+        marked.with_focus_shortcut("search", key(ShortcutKey::F(4))),
+        Err(target_error("search"))
+    );
+}
+
+/// MUI-061 IA-18a: refused on an ID that names no widget, a widget of
+/// another kind, and a widget of the footer.
+#[test]
+fn a_focus_shortcut_is_refused_on_a_widget_that_takes_no_focus() {
+    let drawing = Widget::Drawing {
+        id: "sketch".into(),
+        name: "Sketch".into(),
+        text: "empty".into(),
+        strokes: Vec::new(),
+    };
+    let field = Widget::Field {
+        id: "size".into(),
+        label: "Size".into(),
+        value: crate::FieldValue::Known("4 KiB".into()),
+    };
+    let document = files(vec![drawing, field]);
+    for widget in ["missing", "note", "quit", "body", "sketch", "size", ""] {
+        assert_eq!(
+            document.clone().with_focus_shortcut(widget, ctrl('f')),
+            Err(target_error(widget)),
+            "{widget:?}"
+        );
+    }
+    // A text entry of the footer.
+    let footer = files(Vec::new())
+        .with_footer(vec![text_entry("filter", true)])
+        .unwrap();
+    assert_eq!(
+        footer.with_focus_shortcut("filter", ctrl('f')),
+        Err(target_error("filter"))
+    );
+    // A secret entry takes no focus shortcut, nor any shortcut (MK-05).
+    let secret_screen = files(vec![secret(), text_entry("search", true)]);
+    assert_eq!(
+        secret_screen
+            .clone()
+            .with_focus_shortcut("passphrase", ctrl('f')),
+        Err(target_error("passphrase"))
+    );
+    assert_eq!(
+        secret_screen.with_focus_shortcut("search", ctrl('f')),
+        Err(DocumentError::ShortcutWithSecretEntry)
+    );
+    // A secret entry added to the footer afterwards is refused too.
+    let marked = focusable()
+        .with_focus_shortcut("search", ctrl('f'))
+        .unwrap();
+    assert_eq!(
+        marked.with_footer(vec![secret()]),
+        Err(DocumentError::ShortcutWithSecretEntry)
+    );
+}
+
+/// MUI-061 IA-18b: a focus shortcut is a key that acts in a text entry,
+/// as `acts_in_entry` decides it; every other check of a shortcut applies
+/// as for actions (IA-11, MK-07, MK-08, MK-10, MK-07c-5).
+#[test]
+fn a_focus_shortcut_is_a_key_that_acts_in_a_text_entry() {
+    let accepted = [
+        ctrl('f'),
+        ctrl('f').with_shift(),
+        letter('s').with_alt(),
+        key(ShortcutKey::F(5)),
+        key(ShortcutKey::F(5)).with_primary(),
+        key(ShortcutKey::Delete).with_alt(),
+        key(ShortcutKey::Digit(1)).with_primary(),
+    ];
+    for shortcut in accepted {
+        assert!(crate::acts_in_entry(&shortcut), "{shortcut:?}");
+        let marked = focusable().with_focus_shortcut("search", shortcut);
+        assert_eq!(marked.unwrap().focus_shortcut("search"), Some(shortcut));
+    }
+    let focus_key = [
+        letter('r'),
+        letter('r').with_shift(),
+        key(ShortcutKey::Digit(1)),
+        key(ShortcutKey::Delete),
+        key(ShortcutKey::Delete).with_shift(),
+        key(ShortcutKey::Insert),
+        // A function key with Shift alone is the entry's (IA-14, MK-17).
+        key(ShortcutKey::F(5)).with_shift(),
+    ];
+    for shortcut in focus_key {
+        assert!(!crate::acts_in_entry(&shortcut), "{shortcut:?}");
+        assert_eq!(
+            focusable().with_focus_shortcut("search", shortcut),
+            Err(shortcut_error("search", ShortcutProblem::FocusKey)),
+            "{shortcut:?}"
+        );
+    }
+    let reserved = DocumentError::ReservedShortcut {
+        widget: "search".into(),
+    };
+    for shortcut in [
+        ctrl('c'),
+        ctrl('v'),
+        letter('b'),
+        key(ShortcutKey::F(10)),
+        key(ShortcutKey::F(6)),
+        key(ShortcutKey::F(1)).with_alt(),
+        ctrl('r').with_alt(),
+        key(ShortcutKey::Enter),
+    ] {
+        assert_eq!(
+            focusable().with_focus_shortcut("search", shortcut),
+            Err(reserved.clone()),
+            "{shortcut:?}"
+        );
+    }
+    // Primary+Enter is an action's only (MK-07c-5), though it acts in an
+    // entry.
+    let primary_enter = key(ShortcutKey::Enter).with_primary();
+    assert!(crate::acts_in_entry(&primary_enter));
+    assert_eq!(
+        focusable().with_focus_shortcut("search", primary_enter),
+        Err(shortcut_error("search", ShortcutProblem::Key))
+    );
+    assert_eq!(
+        focusable().with_focus_shortcut("search", letter('F').with_primary()),
+        Err(shortcut_error("search", ShortcutProblem::Case))
+    );
+    assert_eq!(
+        focusable().with_focus_shortcut("search", key(ShortcutKey::F(13))),
+        Err(shortcut_error("search", ShortcutProblem::Key))
+    );
+}
+
+/// MUI-061 IA-12, IA-18a: a shortcut is unique across the screen's
+/// actions, item commands, standard commands and focus shortcuts, in
+/// whichever order they are declared.
+#[test]
+fn a_focus_shortcut_is_unique_across_the_screen() {
+    let f = ctrl('f');
+    let duplicate = |widget: &str| Err(shortcut_error(widget, ShortcutProblem::Duplicate));
+    let with_action = focusable().with_shortcut("quit", f).unwrap();
+    assert_eq!(
+        with_action.with_focus_shortcut("search", f),
+        duplicate("search")
+    );
+    let with_focus = focusable().with_focus_shortcut("search", f).unwrap();
+    assert_eq!(
+        with_focus.clone().with_shortcut("quit", f),
+        duplicate("quit")
+    );
+    assert_eq!(
+        with_focus
+            .clone()
+            .with_item_commands("files", vec![command("open", Some(f))]),
+        duplicate("files")
+    );
+    let copy = StandardDecl {
+        command: StandardCommand::Copy,
+        enabled: true,
+        shortcut: Some(f),
+    };
+    assert_eq!(
+        with_focus
+            .clone()
+            .with_standard_commands("files", vec![copy]),
+        duplicate("files")
+    );
+    assert_eq!(
+        with_focus.with_focus_shortcut("message", f),
+        duplicate("message")
+    );
+    let with_command = focusable()
+        .with_item_commands("files", vec![command("open", Some(f))])
+        .unwrap();
+    assert_eq!(
+        with_command.with_focus_shortcut("search", f),
+        duplicate("search")
+    );
+}
+
+/// MUI-068 MK-04: a private view takes no focus shortcut. It takes no
+/// entry either, so the shortcut goes on a tree.
+#[test]
+fn a_private_view_has_no_focus_shortcut() {
+    let slot = Widget::Slot { id: "key".into() };
+    let marked = files(vec![slot, folders()])
+        .with_focus_shortcut("folders", ctrl('f'))
+        .unwrap();
+    let view = PrivateView::new(
+        marked,
+        vec![("key".into(), OnScreen::text("ABCD-EFGH".into()))],
+    );
+    assert_eq!(
+        view.unwrap_err(),
+        OnScreenError::ShortcutInPrivateView {
+            widget: "folders".into()
+        }
+    );
+}

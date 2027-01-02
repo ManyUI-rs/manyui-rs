@@ -2874,6 +2874,223 @@ mod commands {
     }
 }
 
+mod focus_shortcuts {
+    use super::*;
+    use manyui_core::{Shortcut, ShortcutKey};
+
+    fn schema_errors(value: &Value) -> Vec<String> {
+        validator()
+            .iter_errors(value)
+            .map(|error| error.to_string())
+            .collect()
+    }
+
+    fn ctrl(letter: char) -> Shortcut {
+        Shortcut::new(ShortcutKey::Letter(letter)).with_primary()
+    }
+
+    /// A search entry, a message area, a file table, a label and a quit
+    /// action, without marks.
+    fn mail() -> Document {
+        let search = Widget::TextEntry {
+            id: "search".into(),
+            label: "Search".into(),
+            value: String::new(),
+            caret: 0,
+            max_length: 63,
+            enabled: true,
+            error: None,
+        };
+        let message = Widget::TextArea {
+            id: "message".into(),
+            label: "Message".into(),
+            value: "".into(),
+            caret: 0,
+            anchor: 0,
+            max_length: 1000,
+            max_lines: 10,
+            enabled: true,
+            error: None,
+            marks: Vec::new(),
+        };
+        let files = Widget::Table {
+            id: "files".into(),
+            columns: vec![Column {
+                header: "Name".into(),
+                align: Align::Start,
+            }],
+            sort: None,
+            rows: vec![TableRow {
+                id: "a1".into(),
+                cells: vec!["a1".into()],
+            }],
+            window: None,
+            focused: None,
+        };
+        let note = Widget::Text {
+            id: "note".into(),
+            text: "Note".into(),
+        };
+        let quit = Widget::Choice(Choice {
+            id: "quit".into(),
+            label: "Quit".into(),
+            enabled: true,
+        });
+        let root = Widget::Group {
+            id: "body".into(),
+            label: String::new(),
+            children: vec![search, message, files, note, quit],
+        };
+        Document::new("mail".into(), "Mail".into(), root)
+            .unwrap()
+            .with_action("quit")
+            .unwrap()
+    }
+
+    /// The mail screen with a focus shortcut on the entry, the area and
+    /// the table, and an action's shortcut.
+    fn marked() -> Document {
+        mail()
+            .with_focus_shortcut("search", ctrl('f'))
+            .unwrap()
+            .with_focus_shortcut(
+                "message",
+                Shortcut::new(ShortcutKey::Letter('m')).with_alt(),
+            )
+            .unwrap()
+            .with_focus_shortcut("files", ctrl('l'))
+            .unwrap()
+            .with_shortcut("quit", ctrl('w'))
+            .unwrap()
+    }
+
+    fn marked_value() -> Value {
+        serde_json::from_str(&encode(&marked()).unwrap()).unwrap()
+    }
+
+    fn code_and_widget(value: &Value) -> (&'static str, Option<String>) {
+        let error = refused(value);
+        (error.code(), error.widget_id().map(str::to_owned))
+    }
+
+    /// MUI-061 IA-18, IA-18e: focus shortcuts round trip by widget ID, in
+    /// their order, apart from the actions' shortcuts, and last.
+    #[test]
+    fn focus_shortcuts_round_trip_and_match_the_schema() {
+        let document = marked();
+        let json = encode(&document).unwrap();
+        assert_eq!(decode(&json).unwrap(), document);
+        assert_eq!(encode(&decode(&json).unwrap()).unwrap(), json);
+        let value: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            value["focus_shortcuts"],
+            json!({
+                "search": {"key": "f", "primary": true},
+                "message": {"key": "m", "alt": true},
+                "files": {"key": "l", "primary": true}
+            })
+        );
+        assert_eq!(
+            value["shortcuts"],
+            json!({"quit": {"key": "w", "primary": true}})
+        );
+        let at = |member: &str| json.find(member).unwrap();
+        assert!(at(r#""shortcuts":"#) < at(r#""focus_shortcuts":"#));
+        assert!(
+            json.ends_with(r#""files":{"key":"l","primary":true}}}"#),
+            "{json}"
+        );
+        assert!(schema_errors(&value).is_empty(), "{json}");
+        assert_eq!(
+            decode(&json).unwrap().focus_shortcut("files"),
+            Some(ctrl('l'))
+        );
+    }
+
+    /// MUI-061 IA-18: a screen without focus shortcuts writes no member,
+    /// and an empty one is refused by shape.
+    #[test]
+    fn the_member_is_absent_when_there_are_none() {
+        let json = encode(&mail()).unwrap();
+        assert!(!json.contains("focus_shortcuts"), "{json}");
+        assert_eq!(decode(&json).unwrap(), mail());
+        let mut value = marked_value();
+        value["focus_shortcuts"] = json!({});
+        assert_eq!(refused(&value).code(), "json.shape");
+        assert!(!schema_errors(&value).is_empty());
+        let mut value = marked_value();
+        value["focus_shortcuts"]["search"]["primary"] = json!(false);
+        assert_eq!(refused(&value).code(), "json.shape");
+        assert!(!schema_errors(&value).is_empty());
+    }
+
+    /// MUI-061 IA-18, IA-18a, IA-18b, MK-07c-5, IA-12: the decoder refuses
+    /// what the builder refuses, with the builder's code.
+    #[test]
+    fn invalid_focus_shortcuts_are_refused_with_their_code() {
+        let mut cases: Vec<(Value, &str, &str)> = Vec::new();
+        // No such widget, a widget that takes no focus, an action.
+        for widget in ["nowhere", "note", "quit", "body"] {
+            let mut value = marked_value();
+            value["focus_shortcuts"][widget] = json!({"key": "g", "primary": true});
+            cases.push((value, "shortcut.target", widget));
+        }
+        // A bare letter and Shift+letter act as typing in an entry.
+        for shortcut in [
+            json!({"key": "m"}),
+            json!({"key": "m", "shift": true}),
+            json!({"key": "4"}),
+            json!({"key": "f7", "shift": true}),
+        ] {
+            let mut value = marked_value();
+            value["focus_shortcuts"]["files"] = shortcut;
+            cases.push((value, "shortcut.focus-key", "files"));
+        }
+        // F6 moves between regions already, and a bare `g` scrolls;
+        // Primary+Enter is an action's.
+        for shortcut in [json!({"key": "f6", "shift": true}), json!({"key": "g"})] {
+            let mut value = marked_value();
+            value["focus_shortcuts"]["files"] = shortcut;
+            cases.push((value, "shortcut.reserved", "files"));
+        }
+        let mut value = marked_value();
+        value["focus_shortcuts"]["files"] = json!({"key": "enter", "primary": true});
+        cases.push((value, "shortcut.key", "files"));
+        // One binding across the screen.
+        let mut value = marked_value();
+        value["focus_shortcuts"]["files"] = json!({"key": "w", "primary": true});
+        cases.push((value, "shortcut.duplicate", "files"));
+        // Between two focus shortcuts, the one decoded second is named:
+        // `serde_json` writes a value's members by name.
+        let mut value = marked_value();
+        value["focus_shortcuts"]["search"] = json!({"key": "l", "primary": true});
+        cases.push((value, "shortcut.duplicate", "search"));
+        for (value, code, widget) in cases {
+            assert_eq!(
+                code_and_widget(&value),
+                (code, Some(widget.to_owned())),
+                "{value}"
+            );
+        }
+    }
+
+    /// MUI-061 IA-18: at most one focus shortcut per widget; a repeated
+    /// member is refused.
+    #[test]
+    fn a_widget_takes_one_focus_shortcut() {
+        let json = encode(&marked()).unwrap();
+        let repeated = json.replacen(
+            r#""files":{"key":"l","primary":true}"#,
+            r#""files":{"key":"l","primary":true},"files":{"key":"k","primary":true}"#,
+            1,
+        );
+        assert_ne!(repeated, json);
+        let error = decode(&repeated).unwrap_err();
+        assert_eq!(error.code(), "shortcut.target");
+        assert_eq!(error.widget_id(), Some("files"));
+    }
+}
+
 mod regions {
     use super::*;
     use manyui_core::{IntentError, RegionRole, SplitHint, SplitIntent};
